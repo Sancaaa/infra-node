@@ -279,7 +279,7 @@ To be chosen later by the owner:
 - Roles scoped to groups: a viewer or operator for group `web` only, as in headnode.
 - 2FA.
 - ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Dropped by OD-23: headnode is the one place that notifies.
-- Working with headnode (OD-23): a headnode URL in Settings, **Open in headnode** on a host row, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only, checked like typed input, sent only by Add host).
+- [x] Working with headnode (OD-23, OD-41): a headnode URL in Settings (OD-34), **Open in headnode** on a host row and Details dialog, `#/hosts?q=` filter with empty-state actions, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only with lowercase name normalization, checked like typed input, sent only by Add host).
 - Proxmox VMs, not only containers.
 - Proxmox snapshots before risky changes.
 - Other Terraform providers (Cloudflare DNS, a cloud VPS).

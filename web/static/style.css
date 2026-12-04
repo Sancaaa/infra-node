@@ -548,3 +548,9 @@ textarea.input.editor { min-height: 320px; line-height: 1.5; tab-size: 2; white-
 
 /* IM7: Proxmox settings form width. */
 .settings-form { max-width: 560px; }
+
+/* Hosts filter bar and deep-link empty state actions (OD-23). */
+.hosts-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 0 12px; }
+.hosts-filters .hosts-search { width: 240px; margin-top: 0; }
+.empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.empty-actions .btn { margin-top: 0; }

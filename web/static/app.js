@@ -119,6 +119,18 @@ function otherDashboardLinks() {
 }
 // kit:end links
 
+// A path on headnode when an admin set headnode_url in Settings (OD-23, OD-34).
+function headnodeLink(path) {
+  const base = safeDashboardURL(me && me.links && me.links.headnode_url);
+  return base ? base + path : '';
+}
+
+// Host names in infra-node are lowercase only (remote.CheckName), so deep-links
+// normalize incoming names to lowercase.
+function normalizeHostName(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
 const ICON_CLOSE = 'M4 4l8 8M12 4l-8 8';
 
 function iconOnly(label, pathData, onClick) {
@@ -631,7 +643,16 @@ function authorizeCommand(publicKey) {
     quoted + ' >> ~/.ssh/authorized_keys';
 }
 
-async function hostsPage(container) {
+function filterHosts(hosts, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return hosts;
+  return hosts.filter((host) =>
+    host.name.toLowerCase().includes(needle) ||
+    host.address.toLowerCase().includes(needle) ||
+    (host.groups || []).some((g) => g.toLowerCase().includes(needle)));
+}
+
+async function hostsPage(container, parsed) {
   const r = await api('GET', '/api/hosts');
   if (!r.ok) {
     container.replaceChildren(pageHead('Hosts'), notice(r.data.error));
@@ -640,19 +661,70 @@ async function hostsPage(container) {
   const hosts = r.data.hosts;
   const checkComp = canOperate() && hosts.some((x) => x.config && (x.config.state === 'applied' || x.config.state === 'drifted'))
     ? button('Check compliance', 'btn', runComplianceCheck) : null;
-  const add = isAdmin() ? button('Add host', 'btn btn-primary', addHostDialog) : null;
+  const add = isAdmin() ? button('Add host', 'btn btn-primary', () => addHostDialog()) : null;
+
+  let query = (parsed && parsed.params.get('q')) || '';
+  const searchInput = h('input', {
+    class: 'input input-small hosts-search', type: 'search', value: query,
+    placeholder: 'Filter hosts…', 'aria-label': 'Filter hosts', 'data-keep-focus': '1',
+  });
+  const filterStatus = h('span', { class: 'sub' });
+  const clearBtn = button('Clear', 'link-button', () => {
+    searchInput.value = '';
+    applyFilter('');
+    searchInput.focus();
+  });
+  const filterBar = h('div', { class: 'hosts-filters' }, searchInput, filterStatus, clearBtn);
+  const tableWrap = h('div');
+
+  function applyFilter(raw, syncHash = true) {
+    query = raw;
+    const trimmed = raw.trim();
+    if (syncHash) {
+      history.replaceState(null, '', trimmed ? '#/hosts?q=' + encodeURIComponent(trimmed) : '#/hosts');
+    }
+    const filtered = filterHosts(hosts, trimmed);
+    filterBar.hidden = hosts.length === 0 && !trimmed;
+    clearBtn.hidden = !trimmed;
+    filterStatus.textContent = trimmed ? filtered.length + ' of ' + hosts.length + ' hosts' : '';
+
+    if (hosts.length === 0 && !trimmed) {
+      tableWrap.replaceChildren(h('div', { class: 'empty' },
+        h('div', { class: 'name' }, 'No hosts yet'),
+        h('div', {}, isAdmin() ? 'Add the first one: its address, a user and a password.' : 'Hosts that an admin adds will show up here, with their status.'),
+        add));
+      return;
+    }
+    if (filtered.length === 0) {
+      const normalized = normalizeHostName(trimmed);
+      tableWrap.replaceChildren(h('div', { class: 'empty' },
+        h('div', { class: 'name' }, 'No host matches "' + trimmed + '"'),
+        h('div', {}, isAdmin()
+          ? 'This machine is not registered in infra-node yet.'
+          : 'No matching host is registered in infra-node yet.'),
+        h('div', { class: 'empty-actions' },
+          button('Show all hosts', 'btn', () => {
+            searchInput.value = '';
+            applyFilter('');
+          }),
+          isAdmin() ? button(normalized ? 'Add "' + normalized + '"…' : 'Add host', 'btn btn-primary',
+            () => addHostDialog(normalized ? { name: normalized } : {})) : null)));
+      return;
+    }
+    tableWrap.replaceChildren(h('table', {},
+      h('thead', {}, h('tr', {}, th('Name'), th('Address'), th('Groups', 'col-hide'), th('Status'), th('Configuration', 'col-hide'), th('OS', 'col-hide'), th('Load', 'col-hide'), th('RAM', 'col-hide'), th('Disk', 'col-hide'), th('', 'col-act'))),
+      h('tbody', {}, filtered.map(hostRow))));
+  }
+
+  searchInput.addEventListener('input', () => applyFilter(searchInput.value, true));
+  applyFilter(query, false);
 
   container.replaceChildren(...[
     pageHead('Hosts', 'The machines this dashboard manages and configures.', checkComp, add),
+    parsed && parsed.sub === 'add' && !isAdmin() ? notice('Only administrators can add hosts.') : null,
     ...hosts.filter((host) => host.status === 'key_changed').map(keyChangedNotice),
-    hosts.length === 0
-      ? h('div', { class: 'empty' },
-        h('div', { class: 'name' }, 'No hosts yet'),
-        h('div', {}, isAdmin() ? 'Add the first one: its address, a user and a password.' : 'Hosts that an admin adds will show up here, with their status.'),
-        add)
-      : h('table', {},
-        h('thead', {}, h('tr', {}, th('Name'), th('Address'), th('Groups', 'col-hide'), th('Status'), th('Configuration', 'col-hide'), th('OS', 'col-hide'), th('Load', 'col-hide'), th('RAM', 'col-hide'), th('Disk', 'col-hide'), th('', 'col-act'))),
-        h('tbody', {}, hosts.map(hostRow))),
+    filterBar,
+    tableWrap,
   ].filter(Boolean));
 }
 
@@ -683,6 +755,7 @@ function hostRow(host) {
     if (health.updates > 0) tags.push(h('span', { class: 'tag' }, health.updates + ' updates'));
   }
 
+  const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   return h('tr', {},
     h('td', { class: 'name' }, host.name,
       host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
@@ -701,6 +774,7 @@ function hostRow(host) {
       ? usage(100 * health.disk_used_kb / health.disk_size_kb, gigabytes(health.disk_used_kb * 1024) + ' / ' + gigabytes(health.disk_size_kb * 1024)) : '—'),
     h('td', { class: 'col-act' }, rowMenu([
       { label: 'Details', run: () => detailsDialog(host) },
+      headnodeURL && { label: 'Open in headnode ↗', run: () => window.open(headnodeURL, '_blank', 'noopener,noreferrer') },
       canOperate() && { label: 'Check now', run: () => checkNow(host) },
       canOperate() && { label: 'Restart a service…', run: () => restartDialog(host) },
       canOperate() && { label: 'Service logs…', run: () => logsDialog(host) },
@@ -761,8 +835,12 @@ function showWarnings(title, warnings) {
   if (warnings && warnings.length) infoDialog(title, warnings.map((w) => h('p', {}, w)));
 }
 
-function addHostDialog() {
-  const f = hostFields({ port: 22 });
+function addHostDialog(prefill = {}) {
+  const f = hostFields({
+    name: prefill.name || '',
+    address: prefill.address || '',
+    port: prefill.port || 22,
+  });
   const method = h('select', { class: 'input' },
     h('option', { value: 'password' }, 'Password (used once)'),
     h('option', { value: 'key' }, 'I added the key myself'));
@@ -889,6 +967,7 @@ function insideSections(f, health, ports) {
 
 function detailsDialog(host) {
   const status = STATUS[host.status] || STATUS.unknown;
+  const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   const live = h('div', {}, h('div', { class: 'sub' }, 'Reading the host…'));
   openDialog({
     title: host.name,
@@ -904,6 +983,8 @@ function detailsDialog(host) {
         ['sudo', host.sudo_ok ? 'Works without a password'
           : 'Not available. The host can be looked at, but configuring it will not work. Edit the host to let the dashboard use sudo without a password, or give that user passwordless sudo.'],
       ]),
+      headnodeURL ? h('div', { class: 'toolbar' },
+        h('a', { class: 'btn', href: headnodeURL, target: '_blank', rel: 'noopener noreferrer' }, 'Open in headnode ↗')) : null,
       live,
     ],
   });
@@ -3272,9 +3353,20 @@ function visiblePages() {
   return pages.filter((p) => (!p.adminOnly || isAdmin()) && (!p.operatorOnly || canOperate()));
 }
 
-function currentPage() {
-  const id = location.hash.replace(/^#\/?/, '');
-  return visiblePages().find((p) => p.id === id) || pages[0];
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const qAt = raw.indexOf('?');
+  const path = qAt >= 0 ? raw.slice(0, qAt) : raw;
+  const params = new URLSearchParams(qAt >= 0 ? raw.slice(qAt + 1) : '');
+  const parts = path.split('/').filter(Boolean);
+  return { id: parts[0] || '', sub: parts[1] || '', params };
+}
+
+function currentPage(parsed = parseHash()) {
+  const pageId = parsed.sub
+    ? (parsed.id === 'hosts' && parsed.sub === 'add' ? 'hosts' : '')
+    : parsed.id;
+  return visiblePages().find((p) => p.id === pageId) || pages[0];
 }
 
 let drawing = 0; // a page that finishes loading after another was opened must not draw
@@ -3285,28 +3377,42 @@ async function route() {
   clearTimeout(refreshTimer);
   if (!me) return;
   closeMenu();
-  const page = currentPage();
+  const parsed = parseHash();
+  const page = currentPage(parsed);
   // Every navigation passes here, and currentPage() already falls back to the
   // first page, so the tab title always matches what is on screen.
   document.title = page.title + ' · infra-node';
   nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.page === page.id));
   const ticket = ++drawing;
   const container = h('div');
-  await page.render(container);
+  await page.render(container, parsed);
   if (ticket === drawing && me) {
     view.replaceChildren(...container.childNodes);
+    if (page.id === 'hosts' && parsed.sub === 'add') {
+      // Clear the deep-link once consumed so submitting or refreshing does not reopen it.
+      history.replaceState(null, '', '#/hosts');
+      if (isAdmin()) {
+        const portNum = Number(parsed.params.get('port'));
+        addHostDialog({
+          name: normalizeHostName(parsed.params.get('name')),
+          address: (parsed.params.get('address') || '').trim(),
+          port: Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 22,
+        });
+      }
+    }
     if (page.refresh) scheduleRefresh();
   }
 }
 
 let refreshTimer = null;
 
-// Draws the page again in 15 seconds, unless a menu or a dialog is open (it
-// would close under the person's hands), in which case it asks again later.
+// Draws the page again in 15 seconds, unless a menu, a dialog, or a search
+// input being typed into is active, in which case it asks again later.
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
-    if (openMenu || document.querySelector('dialog[open]')) scheduleRefresh();
+    const active = document.activeElement;
+    if (openMenu || document.querySelector('dialog[open]') || (active && active.dataset.keepFocus)) scheduleRefresh();
     else route();
   }, 15000);
 }
