@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
@@ -6,17 +8,17 @@ import (
 	"strings"
 )
 
-// Secure keeps other websites from using this dashboard through your browser.
+// Secure keeps other websites from using this tool through your browser.
 // A request that changes something (anything but GET and HEAD) must come from
 // this very address: the browser must not mark it as cross-site, and its Origin
 // header must be this host. Otherwise a page somewhere on the internet could
-// make a logged-in browser press "Apply" for you.
+// make a logged-in browser press a button for you.
 //
 // Reading (GET) is let through: nothing that changes anything is a GET, and
 // another site cannot read the answer anyway.
 //
-// It is not the login. The login and the roles come in IM1 and are a second,
-// separate check; this one stays. Behind Caddy the Host header reaches us as the
+// It is not the login. The login and the roles (auth.go, permissions.go) are a
+// second, separate check; this one stays. Behind Caddy the Host header reaches us as the
 // browser sent it, so Origin and Host still match. Same idea as headnode's D-22.
 func Secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +26,17 @@ func Secure(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// No Referer is sent anywhere: the addresses of pages, and signed download
+		// addresses, must not leak to other sites.
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		// No tool needs camera, microphone or location, so no page may ask.
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		// API answers hold users, sessions and the tool's own state and must not stay in
+		// the browser cache. Static files may be cached. A handler that sets its
+		// own Cache-Control later simply overwrites this.
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if !sameOrigin(r) {
 			writeError(w, http.StatusForbidden, "Requests from other sites are not allowed.")
 			return

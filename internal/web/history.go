@@ -1,10 +1,12 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
 	"net/http"
 	"strconv"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 // history lists History, newest first, a page at a time: ?before=<id of the

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 // userCommand handles local account administration: creating the first admin

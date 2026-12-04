@@ -23,6 +23,21 @@ func TestSecureWrapsTheHandler(t *testing.T) {
 	if get.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("no X-Content-Type-Options: nosniff")
 	}
+	if get.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Error("no Referrer-Policy: no-referrer")
+	}
+	if get.Header().Get("Permissions-Policy") != "camera=(), microphone=(), geolocation=()" {
+		t.Errorf("Permissions-Policy = %q", get.Header().Get("Permissions-Policy"))
+	}
+	if cc := get.Header().Get("Cache-Control"); cc != "" {
+		t.Errorf("a page answer has Cache-Control %q, want none", cc)
+	}
+
+	api := httptest.NewRecorder()
+	h.ServeHTTP(api, httptest.NewRequest("GET", "http://infra.example.com/api/me", nil))
+	if cc := api.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("an /api/ answer has Cache-Control %q, want no-store", cc)
+	}
 
 	reached = false
 	post := httptest.NewRecorder()

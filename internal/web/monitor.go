@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
 )
 
 const (

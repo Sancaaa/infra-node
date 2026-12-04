@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // Drift check, Adopt and State backups / Restore (IM8). Every Terraform command

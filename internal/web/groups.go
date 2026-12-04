@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/store"
 )
 
 // Groups, and the variables of groups and hosts. What is written here is the

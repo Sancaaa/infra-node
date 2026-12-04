@@ -8,9 +8,9 @@ import (
 	"sort"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
 )
 
 // Patching: "Update packages" on a group or a host, one host at a time, and then

@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/store"
 )
 
 // Profiles: what each host is configured with, and whether it is. A profile is a

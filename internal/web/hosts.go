@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
 )
 
 // The Hosts page. A host is added with a form: where it is, who to log in as,

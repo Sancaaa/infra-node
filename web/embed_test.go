@@ -27,7 +27,7 @@ func TestStaticServesThePageAndItsFiles(t *testing.T) {
 		t.Errorf("a POST to the page: code %d, want 405", post.Code)
 	}
 
-	for _, path := range []string{"/app.js", "/style.css", "/headnode-mark.svg"} {
+	for _, path := range []string{"/app.js", "/style.css", "/infra-node-mark.svg"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		if rec.Code != 200 || rec.Body.Len() == 0 {

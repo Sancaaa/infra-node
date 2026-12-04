@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
 )
 
 // The quick actions of the Hosts page. Details, services and logs only read.

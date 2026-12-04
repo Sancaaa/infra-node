@@ -19,11 +19,11 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/remote"
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/ansible"
+	"infra-node/internal/remote"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // Proxmox machines and Terraform plan/apply (IM7). Desired state lives in

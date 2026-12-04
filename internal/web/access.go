@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/store"
 )
 
 // Access: the SSH public keys of people, and the groups and hosts each may log

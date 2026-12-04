@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -109,7 +111,7 @@ func TestGenerateTOTPSecretAndURI(t *testing.T) {
 	}
 
 	uri := TOTPURI(TOTPIssuer, "ada", s1)
-	want := "otpauth://totp/infra-node:ada?secret=" + s1 + "&issuer=infra-node"
+	want := "otpauth://totp/" + TOTPIssuer + ":ada?secret=" + s1 + "&issuer=" + TOTPIssuer
 	if uri != want {
 		t.Errorf("TOTPURI = %q, want %q", uri, want)
 	}

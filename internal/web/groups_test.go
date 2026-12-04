@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
 )
 
 // A stand-in for the ansible program. It does what the real one would do with

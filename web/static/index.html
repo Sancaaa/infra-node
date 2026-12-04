@@ -5,23 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>infra-node</title>
-<link rel="icon" type="image/svg+xml" href="/headnode-mark.svg">
+<link rel="icon" type="image/svg+xml" href="/infra-node-mark.svg">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
-<body>
+<!-- "logged-out" hides the sidebar until app.js knows who is logged in -->
+<body class="logged-out">
 <div class="app">
 
   <aside class="sidebar">
     <div class="org">
-      <img class="org-logo" src="/headnode-mark.svg" alt="">
+      <img class="org-logo" src="/infra-node-mark.svg" alt="">
       <div class="org-text">
         <div>infra-node</div>
+        <!-- app.js fills in "0.1.0 · up 3h 12m" -->
+        <div class="org-version sub" id="server-line"></div>
       </div>
     </div>
     <!-- app.js fills in the links -->
     <nav class="nav" id="nav"></nav>
-    <!-- app.js fills in who is logged in, and Sign out -->
+    <!-- app.js fills in who is logged in, and Log out -->
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
 

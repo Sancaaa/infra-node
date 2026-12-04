@@ -278,9 +278,15 @@ To be chosen later by the owner:
 - **Proxmox itself as a configuration target**: the Proxmox node added as a host, with Proxmox roles (storage, bridges, downloading templates with `pveam`, `vzdump` backup schedules, API users and tokens).
 - Roles scoped to groups: a viewer or operator for group `web` only, as in headnode.
 - 2FA.
-- Notifications (Telegram or email) for offline hosts, failed applies and drift.
+- ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Dropped by OD-23: headnode is the one place that notifies.
+- Working with headnode (OD-23): a headnode URL in Settings, **Open in headnode** on a host row, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only, checked like typed input, sent only by Add host).
 - Proxmox VMs, not only containers.
 - Proxmox snapshots before risky changes.
 - Other Terraform providers (Cloudflare DNS, a cloud VPS).
 - Community roles from Ansible Galaxy.
 - A web terminal (headnode already does this).
+- Building, testing, releasing and deploying app code (OD-25): that is GitHub Actions, started from `factory-node`. `infra-node` configures the machines that code runs on.
+- **Backups (OD-27)**: a `backup` role applied per group. It installs restic, a systemd timer, the paths, pre-hooks that dump databases (and `age` encryption for very sensitive dumps), and the retention. Each host has its own `rest:` repository and its own password, kept in the vault.
+  - A **`backup-gateway` role** for the one machine that runs `rclone serve restic --append-only --private-repos` in front of Google Drive. It writes one htpasswd user per host, and runs the pruning and the weekly `restic copy` of the small, critical repositories to the USB disk.
+  - A **restore test** playbook, run on a schedule (`restic check --read-data-subset`, then a restore into a temporary folder).
+  - The Drive token and the recovery passwords are the owner's to set up by hand: they are never generated or stored by `infra-node`.

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
 )
 
 func timeNowForTest() time.Time { return time.Now() }

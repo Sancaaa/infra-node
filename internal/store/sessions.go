@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -12,8 +14,8 @@ import (
 
 // SessionLifetime is absolute: seven days after logging in, a person logs in
 // again. There is no renewal while they work, which keeps the rule easy to
-// explain (the same as headnode's D-23), and for a dashboard that holds the key
-// to every host a short life is the safer choice.
+// explain (the same as headnode's D-23), and for a tool that holds keys or
+// tokens a short life is the safer choice.
 const SessionLifetime = 7 * 24 * time.Hour
 
 // TokenID is what the database keeps of a session token: its SHA-256. A fast

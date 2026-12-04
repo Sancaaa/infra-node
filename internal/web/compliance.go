@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
 )
 
 // Compliance checks and the background scheduler (IM9).

@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
@@ -8,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 func TestTOTPEnrollmentNormalLoginAndReplayRejection(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/run"
+	"infra-node/internal/run"
 )
 
 // Secrets are encrypted with ansible-vault, as Ansible expects them. The

@@ -2,10 +2,12 @@
    warm-gray admin console with a sidebar, tables without boxes, one blue accent,
    and a light and a dark theme that follow the system.
 
-   The tokens in the two blocks below are copied from headnode's web/style.css.
-   Rule: no hex color outside these blocks. Everything else says var(--...), so
-   both themes keep working. */
+   The marked regions (tokens, base, small screens, account) come from
+   otherDashboard/kit (OD-36); the tokens are headnode's. Rule: no hex color
+   outside the tokens. Everything else says var(--...), so both themes keep
+   working. A rule of this tool's own that changes a kit rule comes after it. */
 
+/* kit:begin tokens — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync */
 :root {
   --bg: #ffffff;
   --bg-app: #f7f5f4;
@@ -63,7 +65,9 @@
     --shadow-button: 0 1px 1px rgba(0, 0, 0, 0.3);
   }
 }
+/* kit:end tokens */
 
+/* kit:begin base — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync */
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
@@ -99,6 +103,7 @@ svg {
 .org { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; font-weight: 600; }
 .org-logo { width: 28px; height: 28px; flex: none; }
 .org-text { line-height: 1.2; min-width: 0; }
+/* the server's version and uptime, one quiet line under the tool's name (OD-33) */
 .org-version { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .org-version:empty { display: none; }
 .nav { flex: 1; padding: 4px 8px; display: flex; flex-direction: column; gap: 2px; }
@@ -192,7 +197,7 @@ td.wrap { word-break: break-word; }
 td.message { word-break: break-word; max-width: 520px; }
 tr.warning-event td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 
-/* The facts of the Cluster page: a label and a value on each line. */
+/* Facts: a label and a value on each line. */
 .facts { display: grid; grid-template-columns: 200px 1fr; margin: 8px 0 0; }
 .facts dt, .facts dd { margin: 0; padding: 10px 4px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .facts dt { color: var(--text-muted); }
@@ -297,7 +302,7 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
 }
 .code-block pre { margin: 0; font: 13px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; }
 
-/* The output of a task or of kubectl: dark in both themes, like a terminal. */
+/* The output of a task: dark in both themes, like a terminal. */
 .log {
   height: 50vh; margin: 12px 0 0; padding: 12px; overflow: auto;
   background: var(--terminal-bg); color: var(--terminal-text);
@@ -310,9 +315,11 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
 
 /* kept off screen, only used to copy text when the clipboard API is not allowed */
 .clipboard-helper { position: fixed; left: -9999px; top: 0; }
+/* kit:end base */
 
 /* ------------------------------------------------------------ small screens */
 
+/* kit:begin small — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync */
 @media (max-width: 1024px) {
   .app { flex-direction: column; }
   .sidebar { position: static; width: auto; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
@@ -326,6 +333,7 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
   .facts { grid-template-columns: 120px 1fr; }
   .row, .row.three { grid-template-columns: 1fr; }
 }
+/* kit:end small */
 
 /* ------------------------------------------------- show-command mode (OD-02) */
 
@@ -341,7 +349,6 @@ body.hide-commands .cmd { display: none !important; }
 .by-hand { max-width: 760px; margin-top: 16px; }
 .cmd-note { margin-top: 4px; font-size: 12px; }
 .log.log-short { height: auto; max-height: 40vh; }
-.sidebar-foot { border-top: 1px solid var(--border); padding: 12px 18px; }
 .toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); cursor: pointer; }
 .toggle input { margin: 0; }
 
@@ -436,18 +443,57 @@ details.attrs > summary { cursor: pointer; color: var(--text-muted); }
 
 /* ---------------------------------------------------- login and the account (IM1) */
 
-/* Before anybody is known there is nothing to navigate: the login page has no sidebar. */
+/* kit:begin account — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync */
+/* Copied from headnode web/style.css on 2026-12-04 (OD-31): the user block at the
+   bottom of the sidebar and the login card, as headnode's docs/design.md describes them. */
+
+/* the bottom of the sidebar: the user block, and above it the tool's own switch if it has one */
+.sidebar-foot { border-top: 1px solid var(--border); padding: 8px; }
+.sidebar-foot:empty { display: none; }
+.sidebar-foot .toggle { padding: 6px 8px 8px; }
+.menu-anchor.user-anchor { display: block; }
+.user { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.user-text { flex: 1; min-width: 0; }
+/* the user is one button: it opens the menu with Profile and Log out, and tints on hover */
+.user-button {
+  width: 100%; border: 0; border-radius: var(--radius); background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.user-button:hover, .user-button[aria-expanded="true"] { background: var(--bg-active); }
+.user-name { font-weight: 500; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; }
+/* ".menu.user-menu", not ".user-menu": the plain .menu rule has the same weight and
+   would open the menu below the user, off the screen. */
+.menu.user-menu { top: auto; bottom: 100%; left: 0; right: 0; min-width: 0; margin: 0 0 4px; }
+/* on small screens the sidebar is a top bar, so the menu opens downwards. This sits
+   here, not in the small-screens block above, because the equal-weight rule above
+   would win by coming later. */
+@media (max-width: 1024px) {
+  .menu.user-menu { top: 100%; bottom: auto; margin: 4px 0 0; }
+}
+/* Profile is a link inside a menu of buttons: same height, centred, no underline */
+a.menu-item { line-height: 32px; }
+a.menu-item:hover { text-decoration: none; }
+/* the picture every user has (headnode's D-69), cut to a circle */
+.avatar {
+  width: 28px; height: 28px; border-radius: 50%; flex: none; object-fit: cover;
+  background: var(--border-input);
+}
+
+/* login page: a centred 360px card on the app background */
 .logged-out .sidebar { display: none; }
-.login { max-width: 360px; margin: 12vh auto 0; }
-.login.login-wide { max-width: 440px; }
-.login h1 { font-size: 24px; }
-.login .btn { width: 100%; margin-top: 24px; }
-.login .btn + .btn { margin-top: 8px; }
-.login .code-block { margin: 4px 0 12px; }
-.login .code-block .btn { width: auto; margin-top: 0; flex: none; }
-.login .cmd-label-plain { margin-top: 16px; }
-.me-line { font-weight: 500; word-break: break-all; }
-.me-out { margin-top: 8px; }
+.logged-out .main { background: var(--bg-app); }
+.login {
+  max-width: 360px; margin: 12vh auto 0; padding: 32px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.login.login-wide { max-width: 460px; margin-top: 6vh; }
+.login .org { padding: 0 0 8px; }
+.login .btn-primary { width: 100%; margin-top: 24px; }
+.login-back { margin-top: 12px; }
+.login-label { margin-top: 16px; font-weight: 500; }
+.login .code-block { margin: 4px 0 0; }
+.login .code-block .btn { flex: none; width: auto; margin-top: 0; }
+/* kit:end account */
 
 /* ---------------------------------------------------------- hosts (IM2) */
 

@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
@@ -6,7 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 // The Users page. Every handler here is behind ActionManageUsers, so only an

@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // overviewAnswer is the full Overview (IM9): health, configuration state,

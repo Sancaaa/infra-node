@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>infra-node</title>
+  <!-- Headnode hexagon mesh overlaid ("timpa") with the infra-node special node (layers, purple) at bottom-right (52.78, 44). -->
+  <style>
+    .b-s { stroke: #4b70cc; }
+    .b-f { fill: #4b70cc; }
+    .a-s { stroke: #7c4dd8; }
+    .a-f { fill: #7c4dd8; }
+    .on-s { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .b-s { stroke: #6c94ec; }
+      .b-f { fill: #6c94ec; }
+      .a-s { stroke: #a98bf5; }
+      .a-f { fill: #a98bf5; }
+      .on-s { stroke: #14121a; }
+    }
+  </style>
+  <defs>
+    <mask id="cut">
+      <rect x="0" y="0" width="64" height="64" fill="#ffffff"/>
+      <circle cx="52.78" cy="44" r="11.2" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#cut)">
+    <polygon points="32,8 52.78,20 52.78,44 32,56 11.22,44 11.22,20"
+             class="b-s" stroke="#4b70cc" stroke-opacity=".3" stroke-width="2.5" stroke-linejoin="round"/>
+    <g class="b-s" stroke="#4b70cc" stroke-width="3" stroke-linecap="round">
+      <line x1="32" y1="32" x2="32" y2="8"/>
+      <line x1="32" y1="32" x2="52.78" y2="20"/>
+      <line x1="32" y1="32" x2="32" y2="56"/>
+      <line x1="32" y1="32" x2="11.22" y2="44"/>
+      <line x1="32" y1="32" x2="11.22" y2="20"/>
+    </g>
+    <line x1="32" y1="32" x2="52.78" y2="44" class="a-s" stroke="#7c4dd8" stroke-width="3" stroke-linecap="round"/>
+    <g class="b-f" fill="#4b70cc">
+      <circle cx="32" cy="8" r="5"/>
+      <circle cx="52.78" cy="20" r="5"/>
+      <circle cx="32" cy="56" r="5"/>
+      <circle cx="11.22" cy="44" r="5"/>
+      <circle cx="11.22" cy="20" r="5"/>
+      <circle cx="32" cy="32" r="8"/>
+    </g>
+  </g>
+  <circle cx="52.78" cy="44" r="9.5" class="a-f" fill="#7c4dd8"/>
+  <g class="on-s" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"
+     transform="translate(46.53 37.75) scale(0.5208)">
+    <path d="M12 3 3 8l9 5 9-5-9-5z"/>
+    <path d="M3 12.5l9 5 9-5"/>
+    <path d="M3 17l9 5 9-5"/>
+  </g>
+</svg>

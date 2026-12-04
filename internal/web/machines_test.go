@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/remote"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // A stand-in for terraform that reads the dashboard's generated

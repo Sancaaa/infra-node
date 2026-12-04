@@ -1,6 +1,8 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 // Package web is the HTTP side: the checks that keep other websites out
-// (security.go), the login and the roles (server.go, auth.go, permissions.go),
-// and one file for each page of the API (users.go, profile.go, history.go).
+// (security.go), the login and the roles (auth.go, permissions.go), and the API
+// under /api/ (server.go, with one file for each page of it).
 package web
 
 import (

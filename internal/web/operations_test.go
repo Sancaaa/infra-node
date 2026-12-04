@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
 )
 
 // Operations at scale (IM6): rolling runs, updating and rebooting, access,

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/ansible"
+	"infra-node/internal/ansible"
 )
 
 func TestProfilesBelongToAGroupOrAHostAndAreReplacedWhole(t *testing.T) {

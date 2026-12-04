@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -22,7 +24,7 @@ type Event struct {
 	UserID   int64  `json:"-"`
 	Username string `json:"username"` // "" when nobody was logged in
 	Action   string `json:"action"`
-	Target   string `json:"target"` // the host, machine or user it was about
+	Target   string `json:"target"` // what it was about, as text: "user alice"
 	Result   string `json:"result"`
 	Detail   string `json:"detail"`
 	IP       string `json:"ip"`

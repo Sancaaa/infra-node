@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote/remotetest"
+	"infra-node/internal/remote/remotetest"
 )
 
 // ------------------------------------------------------------ pure functions

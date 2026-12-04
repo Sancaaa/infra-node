@@ -1,6 +1,6 @@
 package web
 
-import "infra-manager/internal/store"
+import "infra-node/internal/store"
 
 // Action is something a person can try to do. Every route names the action it
 // needs, and can() is the ONE place that says who may do it: the rules of the

@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
 )
 
 // Custom playbooks: Ansible written by hand for what the library does not cover.

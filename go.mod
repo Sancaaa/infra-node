@@ -1,4 +1,4 @@
-module infra-manager
+module infra-node
 
 go 1.27.4
 

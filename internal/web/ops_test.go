@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
 )
 
 // A systemctl that records what it was asked and answers like the real one: one

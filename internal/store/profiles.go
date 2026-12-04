@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"infra-manager/internal/ansible"
+	"infra-node/internal/ansible"
 )
 
 // Profiles: the roles a group or a host is configured with, and what has been

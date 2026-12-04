@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"infra-manager/internal/remote/remotetest"
-	"infra-manager/internal/store"
+	"infra-node/internal/remote/remotetest"
+	"infra-node/internal/store"
 )
 
 const hostPassword = "a-password-nobody-else-uses-4821"

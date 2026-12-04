@@ -12,14 +12,20 @@ import (
 	"sync"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/ansible"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // Server holds what every request needs.
 type Server struct {
+	// Version and started fill the line under the tool's name in the sidebar
+	// (OD-33). main sets Version; started is when this process began. Version
+	// is not the same as version below, which caches the Ansible version.
+	Version string
+	started time.Time
+
 	db         *sql.DB
 	remote     *remote.Remote // the dashboard's SSH key, and what it does over SSH
 	loginLimit *loginLimiter
@@ -88,6 +94,7 @@ type rebootTiming struct {
 
 func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 	return &Server{
+		started:    time.Now(),
 		db:         db,
 		remote:     rem,
 		loginLimit: newLoginLimiter(),
@@ -241,6 +248,9 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/compliance/check", action: ActionOperate, handle: s.checkCompliance},
 		{pattern: "GET /api/schedule", action: ActionView, handle: s.getSchedule},
 		{pattern: "POST /api/schedule", action: ActionSettings, handle: s.saveSchedule},
+
+		// Addresses of the other dashboards (OD-34).
+		{pattern: "POST /api/settings/links", action: ActionSettings, handle: s.saveLinks},
 
 		{pattern: "GET /api/users", action: ActionManageUsers, handle: s.listUsers},
 		{pattern: "POST /api/users", action: ActionManageUsers, handle: s.createUser},

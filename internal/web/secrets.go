@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/store"
 )
 
 // Secrets: passwords and tokens that a profile or a variable may use. They are

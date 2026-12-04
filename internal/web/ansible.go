@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/ansible"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // The Ansible side of the dashboard. The files Ansible reads are written from

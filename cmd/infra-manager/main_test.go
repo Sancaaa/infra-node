@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 func TestCheckListen(t *testing.T) {

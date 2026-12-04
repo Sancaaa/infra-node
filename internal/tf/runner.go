@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/run"
+	"infra-node/internal/run"
 )
 
 // Runner builds the terraform commands that run inside Dir, with arguments

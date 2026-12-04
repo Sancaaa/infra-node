@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/run"
+	"infra-node/internal/run"
 )
 
 // InstallHint is what the page says when Ansible is not on the machine.

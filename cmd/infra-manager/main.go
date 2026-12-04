@@ -13,15 +13,16 @@ import (
 	"syscall"
 	"time"
 
-	"infra-manager/internal/remote"
-	"infra-manager/internal/store"
-	"infra-manager/internal/web"
-	webassets "infra-manager/web"
+	"infra-node/internal/remote"
+	"infra-node/internal/store"
+	"infra-node/internal/web"
+	webassets "infra-node/web"
 )
 
-// Version is printed by `version` and in the log at start. A build can stamp it
-// with -ldflags "-X main.Version=0.1.0".
-var Version = "dev"
+// Version is shown in the sidebar, under the tool's name (OD-33). It is set
+// here and changed by hand when a release is cut, like headnode's server.Version;
+// no build passes -ldflags for it. -X main.Version=... would still override it.
+var Version = "0.1.0"
 
 const (
 	// Where the dashboard keeps everything, and where it listens. They are the
@@ -113,6 +114,7 @@ func serve(args []string) error {
 	mux.Handle("/", static)
 	// Every /api route checks the session and the role (internal/web/server.go).
 	app := web.NewServer(db, rem)
+	app.Version = Version
 	app.Routes(mux)
 	// The check every minute, until the program is told to stop.
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())

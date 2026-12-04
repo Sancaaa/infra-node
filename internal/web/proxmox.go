@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/store"
-	"infra-manager/internal/tf"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
 )
 
 // Proxmox settings and discovery (IM7). Endpoint, token ID, TLS flag and cached

@@ -1,8 +1,11 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,10 +14,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
-
-const sessionCookie = "infra_session"
 
 // dummyHash is a valid bcrypt hash of a password nobody has, made on first use.
 var dummyHash = sync.OnceValue(func() string {
@@ -33,9 +34,9 @@ func setSessionCookie(w http.ResponseWriter, token string, maxAge int) {
 		// JavaScript cannot read an HttpOnly cookie, so a script injected into the
 		// page still cannot steal the session.
 		HttpOnly: true,
-		// Always Secure: the dashboard is only ever reached over HTTPS, through
-		// Caddy (the server itself speaks plain HTTP to Caddy, so it cannot look at
-		// the connection to decide). Chrome and Firefox also keep a Secure cookie
+		// Always Secure: the tool is only ever reached over HTTPS, through Caddy
+		// (the server itself speaks plain HTTP to Caddy, so it cannot look at the
+		// connection to decide). Chrome and Firefox also keep a Secure cookie
 		// for http://127.0.0.1 and localhost, which is how it is tried out locally.
 		Secure: true,
 		// Strict: the browser does not send the cookie on any request that
@@ -212,7 +213,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.loginLimit.reset(ip)
 	setSessionCookie(w, token, int(store.SessionLifetime.Seconds()))
 	s.record(r, user, "login", "", store.ResultOK, "")
-	writeJSON(w, http.StatusOK, user)
+	writeJSON(w, http.StatusOK, s.meAnswer(user))
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -227,6 +228,25 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, me store.User) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// meAnswer is what /api/me and a finished login answer with: the user, and
+// this server's version and start time for the line under the tool's name
+// (OD-33, as headnode's /api/me). The browser counts the uptime itself.
+func (s *Server) meAnswer(u store.User) any {
+	// A missing link must never fail a login: on a read error the page just
+	// gets no links.
+	links, err := dashboardLinks(s.db)
+	if err != nil {
+		slog.Error("read the dashboard links", "err", err)
+		links = map[string]string{}
+	}
+	return struct {
+		store.User
+		ServerVersion   string            `json:"server_version"`
+		ServerStartedAt time.Time         `json:"server_started_at"`
+		Links           map[string]string `json:"links"`
+	}{u, s.Version, s.started.UTC(), links}
+}
+
 func (s *Server) me(w http.ResponseWriter, r *http.Request, me store.User) {
-	writeJSON(w, http.StatusOK, me)
+	writeJSON(w, http.StatusOK, s.meAnswer(me))
 }

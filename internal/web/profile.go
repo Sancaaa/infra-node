@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
@@ -6,9 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
-	"infra-manager/internal/store"
+	"infra-node/internal/store"
 )
 
 // A person's own account: ActionSelf, so every role may use it.
@@ -136,7 +137,7 @@ func (s *Server) resetMyTOTP(w http.ResponseWriter, r *http.Request, me store.Us
 }
 
 func (s *Server) mySessions(w http.ResponseWriter, r *http.Request, me store.User) {
-	list, err := store.ListSessions(s.db, me.ID, time.Now())
+	list, err := store.ListSessions(s.db, me.ID, s.now())
 	if err != nil {
 		serverError(w, "list sessions", err)
 		return

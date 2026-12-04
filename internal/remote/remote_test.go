@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"infra-manager/internal/remote/remotetest"
+	"infra-node/internal/remote/remotetest"
 )
 
 // ------------------------------------------------------------ pure functions

@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -15,8 +17,6 @@ import (
 )
 
 const (
-	// TOTPIssuer labels accounts inside authenticator apps.
-	TOTPIssuer = "infra-node"
 	totpPeriod = 30
 	totpDigits = 6
 	totpSkew   = 1

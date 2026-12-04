@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"infra-manager/internal/ansible"
-	"infra-manager/internal/run"
-	"infra-manager/internal/store"
+	"infra-node/internal/ansible"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
 )
 
 // Configuring hosts: the same four steps every time, in plain words.
