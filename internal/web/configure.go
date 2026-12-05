@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,11 +26,13 @@ import (
 //	check_again  a second real run, to see that it changes nothing
 
 type configureReq struct {
-	Mode    string `json:"mode"`
-	HostID  int64  `json:"host_id"`
-	GroupID int64  `json:"group_id"`
-	Role    string `json:"role"`   // one role alone (--tags), or "" for the whole profile
-	Serial  int    `json:"serial"` // rolling: this many hosts at a time, stopping at a failure; 0 is all at once
+	Mode                 string   `json:"mode"`
+	HostID               int64    `json:"host_id"`
+	GroupID              int64    `json:"group_id"`
+	Role                 string   `json:"role"`   // one role alone (--tags), or "" for the whole profile
+	Serial               int      `json:"serial"` // rolling: this many hosts at a time, stopping at a failure; 0 is all at once
+	AcknowledgedWarnings []string `json:"acknowledged_warnings"`
+	TakeSnapshot         *bool    `json:"take_snapshot"`
 }
 
 // maxSerial is the most hosts that may be done at a time in a rolling run.
@@ -58,6 +61,12 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, me store.User
 		return
 	}
 	ts.Playbook, ts.Role, ts.Serial, ts.ActionPrefix = "site.yml", req.Role, req.Serial, "config"
+	ts.TakeSnapshot = req.TakeSnapshot
+	gr := evaluateHostProfileGuardrails(ts.Hosts, ts.Roles)
+	if len(gr.Items) > 0 {
+		ts.Guardrails = &gr
+	}
+	ts.AckWarnings = cleanAckWarnings(req.AcknowledgedWarnings)
 	s.execute(w, r, me, ts, req.Mode)
 }
 
@@ -69,6 +78,16 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 	if mode == "plan" {
 		s.planAnswer(w, ts)
 		return
+	}
+	if mode == "apply" && ts.Guardrails != nil {
+		if ts.Guardrails.Status == guardrailStatusBlocked {
+			s.failHost(w, r, me, ts.ActionPrefix+".apply", ts.Label, http.StatusBadRequest, strings.Join(ts.Guardrails.Items, "; "))
+			return
+		}
+		if ts.Guardrails.Status == guardrailStatusWarning && len(ts.AckWarnings) == 0 {
+			s.failHost(w, r, me, ts.ActionPrefix+".apply", ts.Label, http.StatusBadRequest, "Confirm the guardrail warnings before running this playbook.")
+			return
+		}
 	}
 	if mode == "check_again" && ts.Playbook != "site.yml" {
 		writeError(w, http.StatusBadRequest, "Check again is for the profiles' playbook only.")
@@ -114,6 +133,20 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 		s.runPreview(w, ts, cmd)
 		return
 	}
+	if mode == "apply" && (ts.ActionPrefix == "config" || ts.ActionPrefix == "patch" || ts.ActionPrefix == "playbook") {
+		policy, _ := s.loadSnapshotPolicy()
+		if wantAutoSnapshot(policy, ts.TakeSnapshot) {
+			if pveMachines, merr := s.proxmoxMachinesForHosts(ts.Hosts); merr == nil && len(pveMachines) > 0 {
+				snapCtx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+				_, serr := s.takePreChangeSnapshots(snapCtx, r, me, policy, pveMachines, ts.ActionPrefix)
+				cancel()
+				if serr != nil {
+					writeError(w, http.StatusBadGateway, serr.Error())
+					return
+				}
+			}
+		}
+	}
 	s.runForReal(w, r, me, ts, cmd, mode)
 }
 
@@ -132,6 +165,22 @@ func (s *Server) planAnswer(w http.ResponseWriter, ts targetSet) {
 		names[i] = h.Name
 	}
 	answer := map[string]any{"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes, "serial": ts.Serial}
+	if ts.Guardrails != nil {
+		answer["guardrails"] = ts.Guardrails
+	}
+	if ts.ActionPrefix == "config" || ts.ActionPrefix == "patch" || ts.ActionPrefix == "playbook" {
+		policy, _ := s.loadSnapshotPolicy()
+		answer["snapshot_policy"] = policy
+		if pveMachines, merr := s.proxmoxMachinesForHosts(ts.Hosts); merr == nil && len(pveMachines) > 0 {
+			pveHosts := make([]string, len(pveMachines))
+			for i, pm := range pveMachines {
+				pveHosts[i] = pm.Name
+			}
+			answer["proxmox_hosts"] = pveHosts
+		} else {
+			answer["proxmox_hosts"] = []string{}
+		}
+	}
 	if len(names) > 0 {
 		var commands []run.Shown
 		for _, check := range []bool{true, false} {
@@ -387,6 +436,9 @@ func (s *Server) recordRun(r *http.Request, me store.User, ts targetSet, parsed 
 	}
 	if ts.ActionPrefix == "config" {
 		detail += "; roles: " + strings.Join(slices.Sorted(slices.Values(names)), ", ")
+	}
+	if len(ts.AckWarnings) > 0 {
+		detail += " [acknowledged: " + strings.Join(ts.AckWarnings, "; ") + "]"
 	}
 	s.record(r, me, action, ts.Label, result, detail)
 

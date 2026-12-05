@@ -115,6 +115,8 @@ svg {
 .nav a:hover { background: var(--bg-active); text-decoration: none; }
 .nav a.active { background: var(--bg-active); font-weight: 500; }
 .nav svg { color: var(--text-muted); }
+.nav a[target="_blank"] { color: var(--text-muted); }
+.nav-logo { width: 16px; height: 16px; flex: none; }
 .nav-label {
   padding: 16px 10px 4px;
   font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
@@ -554,3 +556,58 @@ textarea.input.editor { min-height: 320px; line-height: 1.5; tab-size: 2; white-
 .hosts-filters .hosts-search { width: 240px; margin-top: 0; }
 .empty-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .empty-actions .btn { margin-top: 0; }
+
+/* Guided Ansible Task Builder (OD-43). */
+.builder-tasks { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.builder-card { padding: 12px 14px; border: 1px solid var(--border-input); border-radius: var(--radius); background: var(--bg-app); }
+.builder-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.builder-card-actions { display: flex; gap: 6px; }
+.builder-card-desc { margin: 4px 0 8px; }
+.builder-toolbar { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.builder-toolbar select { flex: 1; }
+.builder-code { font: 13px/1.45 var(--mono); white-space: pre; overflow: auto; }
+.builder-preview-head { margin-top: 16px; }
+.builder-status { margin-top: 8px; }
+.builder-ok { padding: 8px 12px; border: 1px solid var(--ok); border-radius: var(--radius); color: var(--ok); font-size: 13px; }
+.builder-warn { padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius); font-size: 13px; }
+.builder-warn ul { margin: 6px 0 0; padding-left: 20px; }
+.builder-yaml { max-height: 300px; }
+.secret-insert { margin-top: 4px; display: flex; justify-content: flex-end; }
+.secret-select { width: auto; min-width: 180px; }
+
+/* Terraform Multi-Blueprint & Stack Presets (OD-43 Stage 2). */
+.bp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+@media (max-width: 640px) { .bp-grid { grid-template-columns: 1fr; } }
+.bp-card {
+  text-align: left; padding: 10px 12px; border: 1px solid var(--border-input);
+  border-radius: var(--radius); background: var(--bg-app); color: inherit; cursor: pointer;
+  font: inherit; transition: border-color 0.15s ease;
+}
+.bp-card:hover { border-color: var(--text-muted); }
+.bp-card.active { border-color: var(--accent, #7c4dd8); box-shadow: inset 0 0 0 1px var(--accent, #7c4dd8); }
+.bp-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bp-card-title { font-weight: 600; font-size: 13px; }
+.bp-card-desc { margin-top: 4px; font-size: 12px; line-height: 1.35; }
+.bp-vm-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.bp-stack { display: flex; flex-direction: column; gap: 6px; }
+.bp-kind { margin-left: 6px; font-size: 11px; }
+
+/* Read-only Topology tree (OD-43 Stage 3). */
+.topo-list { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.topo-node { padding: 10px 12px; border: 1px solid var(--border-input); border-radius: var(--radius); background: var(--bg-app); }
+.topo-node-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.topo-machines { display: flex; flex-direction: column; gap: 8px; padding-left: 10px; border-left: 2px solid var(--border); }
+.topo-machine { padding: 6px 8px; border-radius: var(--radius); background: var(--bg-surface, var(--bg-card)); }
+.topo-m-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.topo-m-meta { margin-top: 4px; }
+
+/* Proxmox snapshots & pre-change opt-in (OD-43 Stage 4). */
+.snap-optin { margin: 10px 0; }
+.snap-form { padding: 10px 12px; border: 1px solid var(--border-input); border-radius: var(--radius); margin-bottom: 10px; }
+.snap-tag { margin-left: 6px; font-size: 11px; }
+.snap-actions { white-space: nowrap; }
+
+/* Proxmox VE role section & topology host line (OD-43 Stage 5). */
+.profile-section-head { margin: 16px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.profile-section-head h3 { margin: 0 0 4px; font-size: 14px; }
+.topo-node-host { margin-bottom: 6px; }

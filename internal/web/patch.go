@@ -19,10 +19,11 @@ import (
 // at once is how a service goes down everywhere.
 
 type patchReq struct {
-	Mode    string `json:"mode"` // plan, preview, apply
-	HostID  int64  `json:"host_id"`
-	GroupID int64  `json:"group_id"`
-	Serial  int    `json:"serial"` // hosts at a time; 0 means the default, 1
+	Mode         string `json:"mode"` // plan, preview, apply
+	HostID       int64  `json:"host_id"`
+	GroupID      int64  `json:"group_id"`
+	Serial       int    `json:"serial"` // hosts at a time; 0 means the default, 1
+	TakeSnapshot *bool  `json:"take_snapshot,omitempty"`
 }
 
 func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -53,7 +54,7 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
 
 	ts := targetSet{
 		Label: label, Roles: map[string][]string{}, Hashes: map[int64]map[string]string{}, Overrides: map[string]ansible.HostPlan{},
-		Playbook: "patch.yml", Serial: req.Serial, ActionPrefix: "patch",
+		Playbook: "patch.yml", Serial: req.Serial, ActionPrefix: "patch", TakeSnapshot: req.TakeSnapshot,
 	}
 	for _, h := range hosts {
 		if !canRoot(h) {

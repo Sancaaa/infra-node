@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -61,10 +62,16 @@ type Role struct {
 	Name        string  `json:"name"`
 	Title       string  `json:"title"`
 	Description string  `json:"description"`
+	Category    string  `json:"category,omitempty"` // "" for general hosts, "proxmox" for pve_* hypervisor roles
 	Params      []Param `json:"params"`
 
 	// check looks at all the resolved parameters together.
 	check func(values map[string]any) error
+}
+
+// IsProxmoxRole reports whether name is a Proxmox VE hypervisor role (pve_*).
+func IsProxmoxRole(name string) bool {
+	return strings.HasPrefix(name, "pve_")
 }
 
 var (
@@ -78,6 +85,22 @@ var (
 	rootRe     = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,100}$`)
 	upstreamRe = regexp.MustCompile(`^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$`)
 	listenRe   = regexp.MustCompile(`^([A-Za-z0-9._-]*:[0-9]{1,5})?$`)
+
+	pveStorageIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
+	pveLXCTmplRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{2,120}\.(tar\.zst|tar\.gz|tar\.xz)$`)
+	pveCloudURLRe  = regexp.MustCompile(`^https://[A-Za-z0-9._:/~?=&%+-]{5,400}\|[0-9a-fA-F]{64}\|[A-Za-z0-9._-]{3,120}\.(qcow2|img|raw)$`)
+	pveContentRe   = regexp.MustCompile(`^(rootdir|images|vztmpl|iso|backup|snippets)$`)
+	pvePathRe      = regexp.MustCompile(`^(/[A-Za-z0-9._/-]{1,120})?$`)
+	pveServerRe    = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._:-]{0,120})?$`)
+	pveBridgeRe    = regexp.MustCompile(`^(vmbr[0-9]{1,3})?$`)
+	pvePortIfRe    = regexp.MustCompile(`^(none|[a-zA-Z][a-zA-Z0-9._-]{0,31}( [a-zA-Z][a-zA-Z0-9._-]{0,31})*)$`)
+	pveCommentRe   = regexp.MustCompile(`^[A-Za-z0-9 .,:_/-]{0,100}$`)
+	pveJobIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,31}$`)
+	pveSchedRe     = regexp.MustCompile(`^[A-Za-z0-9*,:/ _-]{2,40}$`)
+	pveVMIDsRe     = regexp.MustCompile(`^(all|[1-9][0-9]{2,8}(,[1-9][0-9]{2,8})*)$`)
+	pveRoleIDRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,31}$`)
+	pveUserIDRe    = regexp.MustCompile(`^[a-z0-9._-]+@(pve|pam)$`)
+	pvePrivRe      = regexp.MustCompile(`^[A-Za-z]+(\.[A-Za-z]+){1,2}$`)
 )
 
 // Library lists the roles in the order they are applied: what the others rely on
@@ -182,6 +205,136 @@ var Library = []Role{
 		Params: []Param{
 			{Key: "node_exporter_listen", Label: "Listen on", Type: TypeString, Default: "", pattern: listenRe,
 				Help: "Empty: every address. Or an address and port, such as 127.0.0.1:9100."},
+		},
+	},
+	{
+		Name: "pve_repo", Title: "Proxmox VE Repositories", Category: "proxmox",
+		Description: "Configures the Proxmox VE package repository (no-subscription or enterprise) without disturbing Debian base sources.",
+		Params: []Param{
+			{Key: "pve_repo_mode", Label: "Repository channel", Type: TypeChoice, Default: "no-subscription", Choices: []string{"no-subscription", "enterprise"}},
+			{Key: "pve_repo_suite", Label: "Debian suite", Type: TypeChoice, Default: "bookworm", Choices: []string{"bookworm", "trixie"}},
+		},
+	},
+	{
+		Name: "pve_templates", Title: "Proxmox Templates & Cloud Images", Category: "proxmox",
+		Description: "Updates pveam, downloads selected LXC templates, and fetches SHA-256 verified cloud images into import storage.",
+		Params: []Param{
+			{Key: "pve_templates_storage", Label: "Target storage ID", Type: TypeString, Default: "local", pattern: pveStorageIDRe,
+				Help: "Storage ID with vztmpl/import content (typically local)."},
+			{Key: "pve_templates_lxc", Label: "LXC templates", Type: TypeList, Default: []string{}, pattern: pveLXCTmplRe, maxItems: 20,
+				Help: "One filename per line, e.g. debian-12-standard_12.7-1_amd64.tar.zst."},
+			{Key: "pve_templates_cloud_urls", Label: "Pinned cloud images", Type: TypeList, Default: []string{}, pattern: pveCloudURLRe, maxItems: 20,
+				Help: "One per line as https://url|sha256hex|filename.qcow2 (or .img/.raw)."},
+		},
+	},
+	{
+		Name: "pve_storage", Title: "Proxmox Storage (dir / NFS / CIFS)", Category: "proxmox",
+		Description: "Adds or updates a Proxmox storage backend declaratively via pvesm (additive only; never deletes existing storages).",
+		Params: []Param{
+			{Key: "pve_storage_id", Label: "Storage ID", Type: TypeString, Default: "", pattern: regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_-]{0,47})?$`),
+				Help: "Leave empty to skip, or e.g. nas-backups."},
+			{Key: "pve_storage_type", Label: "Backend type", Type: TypeChoice, Default: "dir", Choices: []string{"dir", "nfs", "cifs"}},
+			{Key: "pve_storage_path", Label: "Directory or NFS export path", Type: TypeString, Default: "", pattern: pvePathRe,
+				Help: "Required for dir (local path) and nfs (export path), e.g. /mnt/pve-data."},
+			{Key: "pve_storage_server", Label: "Server host or IP", Type: TypeString, Default: "", pattern: pveServerRe,
+				Help: "Required for nfs and cifs."},
+			{Key: "pve_storage_share", Label: "CIFS share name", Type: TypeString, Default: "", pattern: regexp.MustCompile(`^([A-Za-z0-9._-]{1,64})?$`),
+				Help: "Required for cifs."},
+			{Key: "pve_storage_username", Label: "CIFS username", Type: TypeString, Default: "", pattern: regexp.MustCompile(`^([A-Za-z0-9._@-]{1,64})?$`)},
+			{Key: "pve_storage_password", Label: "CIFS password secret", Type: TypeString, Default: "", Secret: true,
+				Help: "Pick a secret:name reference for CIFS authentication."},
+			{Key: "pve_storage_content", Label: "Allowed content types", Type: TypeList, Default: []string{"images", "rootdir", "vztmpl", "iso", "backup"}, pattern: pveContentRe, maxItems: 6,
+				Help: "One per line: images, rootdir, vztmpl, iso, backup, snippets."},
+		},
+		check: func(v map[string]any) error {
+			id := v["pve_storage_id"].(string)
+			if id == "" {
+				return nil
+			}
+			if len(v["pve_storage_content"].([]string)) == 0 {
+				return errors.New("pve_storage requires at least one content type.")
+			}
+			switch v["pve_storage_type"].(string) {
+			case "dir":
+				if v["pve_storage_path"].(string) == "" {
+					return errors.New("pve_storage dir backend requires a local directory path.")
+				}
+			case "nfs":
+				if v["pve_storage_server"].(string) == "" || v["pve_storage_path"].(string) == "" {
+					return errors.New("pve_storage nfs backend requires server and export path.")
+				}
+			case "cifs":
+				if v["pve_storage_server"].(string) == "" || v["pve_storage_share"].(string) == "" {
+					return errors.New("pve_storage cifs backend requires server and share name.")
+				}
+			}
+			return nil
+		},
+	},
+	{
+		Name: "pve_network", Title: "Proxmox Secondary Bridge", Category: "proxmox",
+		Description: "Configures a secondary Linux bridge in interfaces.d validated via ifquery. Refuses touching vmbr0 or SSH uplink.",
+		Params: []Param{
+			{Key: "pve_network_bridge", Label: "Bridge name", Type: TypeString, Default: "", pattern: pveBridgeRe,
+				Help: "Leave empty to skip, or secondary bridge vmbr1–vmbr999 (vmbr0 is forbidden)."},
+			{Key: "pve_network_cidr", Label: "Optional bridge CIDR", Type: TypeString, Default: "",
+				Help: "Optional IP/prefix for routed/storage networks, e.g. 10.10.0.1/24."},
+			{Key: "pve_network_ports", Label: "Bridge ports", Type: TypeString, Default: "none", pattern: pvePortIfRe,
+				Help: "Physical/bond interface(s) or \"none\" for an isolated internal bridge."},
+			{Key: "pve_network_vlan_aware", Label: "VLAN-aware bridge", Type: TypeBool, Default: true},
+			{Key: "pve_network_comment", Label: "Comment", Type: TypeString, Default: "Managed by infra-node", pattern: pveCommentRe},
+		},
+		check: func(v map[string]any) error {
+			br := v["pve_network_bridge"].(string)
+			if br == "vmbr0" {
+				return errors.New("pve_network refuses to modify vmbr0 or the primary management interface.")
+			}
+			if cidr := v["pve_network_cidr"].(string); cidr != "" {
+				if _, err := netip.ParsePrefix(cidr); err != nil {
+					return fmt.Errorf("Invalid bridge CIDR %q (use e.g. 10.10.0.1/24).", cidr)
+				}
+			}
+			return nil
+		},
+	},
+	{
+		Name: "pve_backup", Title: "Proxmox Scheduled vzdump Backup", Category: "proxmox",
+		Description: "Declaratively manages a deterministic cluster vzdump backup job via pvesh.",
+		Params: []Param{
+			{Key: "pve_backup_job_id", Label: "Backup job ID", Type: TypeString, Default: "im-daily-backup", pattern: pveJobIDRe},
+			{Key: "pve_backup_enabled", Label: "Enabled", Type: TypeBool, Default: true},
+			{Key: "pve_backup_schedule", Label: "Schedule", Type: TypeString, Default: "02:30", pattern: pveSchedRe,
+				Help: "Proxmox calendar schedule, e.g. 02:30, daily, or mon..fri 03:00."},
+			{Key: "pve_backup_storage", Label: "Backup storage ID", Type: TypeString, Default: "local", pattern: pveStorageIDRe},
+			{Key: "pve_backup_mode", Label: "Mode", Type: TypeChoice, Default: "snapshot", Choices: []string{"snapshot", "suspend", "stop"}},
+			{Key: "pve_backup_compress", Label: "Compression", Type: TypeChoice, Default: "zstd", Choices: []string{"zstd", "lzo", "gzip", "0"}},
+			{Key: "pve_backup_vmids", Label: "Guests to back up", Type: TypeString, Default: "all", pattern: pveVMIDsRe,
+				Help: "\"all\" or comma-separated VMIDs (e.g. 101,102,201)."},
+			{Key: "pve_backup_keep_last", Label: "Keep last backups", Type: TypeInt, Default: 7, min: 0, max: 100},
+			{Key: "pve_backup_keep_daily", Label: "Keep daily", Type: TypeInt, Default: 7, min: 0, max: 90},
+			{Key: "pve_backup_keep_weekly", Label: "Keep weekly", Type: TypeInt, Default: 4, min: 0, max: 52},
+		},
+	},
+	{
+		Name: "pve_access", Title: "Proxmox Least-Privilege Provisioner ACL", Category: "proxmox",
+		Description: "Idempotently ensures a least-privilege Proxmox role, API user, and ACL path without storing or logging API token secrets.",
+		Params: []Param{
+			{Key: "pve_access_role", Label: "Proxmox role name", Type: TypeString, Default: "InfraNodeProvisioner", pattern: pveRoleIDRe},
+			{Key: "pve_access_user", Label: "Proxmox API user", Type: TypeString, Default: "terraform@pve", pattern: pveUserIDRe},
+			{Key: "pve_access_path", Label: "ACL path", Type: TypeString, Default: "/", pattern: regexp.MustCompile(`^(/|(/[A-Za-z0-9._-]+)+)$`)},
+			{Key: "pve_access_privs", Label: "Privileges", Type: TypeList, Default: []string{
+				"Datastore.Allocate", "Datastore.AllocateSpace", "Datastore.AllocateTemplate", "Datastore.Audit",
+				"Pool.Allocate", "SDN.Use", "Sys.Audit", "Sys.Console", "Sys.Modify",
+				"VM.Allocate", "VM.Audit", "VM.Clone", "VM.Config.CDROM", "VM.Config.Cloudinit",
+				"VM.Config.CPU", "VM.Config.Disk", "VM.Config.HWType", "VM.Config.Memory", "VM.Config.Network",
+				"VM.Config.Options", "VM.Migrate", "VM.Monitor", "VM.PowerMgmt", "VM.Snapshot", "VM.Snapshot.Rollback",
+			}, pattern: pvePrivRe, maxItems: 50, Help: "One Proxmox privilege per line."},
+		},
+		check: func(v map[string]any) error {
+			if len(v["pve_access_privs"].([]string)) == 0 {
+				return errors.New("pve_access requires at least one Proxmox privilege.")
+			}
+			return nil
 		},
 	},
 }
@@ -508,24 +661,5 @@ func RoleFiles() map[string]string {
 
 // yamlParam writes a resolved parameter as YAML.
 func yamlParam(v any) string {
-	switch t := v.(type) {
-	case bool:
-		return strconv.FormatBool(t)
-	case int:
-		return strconv.Itoa(t)
-	case string:
-		// A reference to a secret becomes the variable that holds it (a !vault
-		// value in group_vars/all.yml), which Ansible decrypts while it runs.
-		if name, ok := SecretRef(t); ok {
-			return strconv.Quote("{{ " + SecretVar(name) + " }}")
-		}
-		return strconv.Quote(t)
-	case []string:
-		quoted := make([]string, len(t))
-		for i, s := range t {
-			quoted[i] = strconv.Quote(s)
-		}
-		return "[" + strings.Join(quoted, ", ") + "]"
-	}
-	return strconv.Quote(fmt.Sprint(v))
+	return strings.TrimSuffix(yamlEncode(yamlParamNode(v)), "\n")
 }

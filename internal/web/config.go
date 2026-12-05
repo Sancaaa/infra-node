@@ -201,7 +201,24 @@ func (s *Server) setGroupProfile(w http.ResponseWriter, r *http.Request, me stor
 	if !ok {
 		return
 	}
-	s.saveProfile(w, r, me, store.ScopeGroup, g.ID, "group.profile", "group "+g.Name)
+	var targets []store.Host
+	if len(g.HostIDs) > 0 {
+		allHosts, err := store.ListHosts(s.db)
+		if err != nil {
+			serverError(w, "list hosts", err)
+			return
+		}
+		in := map[int64]bool{}
+		for _, id := range g.HostIDs {
+			in[id] = true
+		}
+		for _, h := range allHosts {
+			if in[h.ID] {
+				targets = append(targets, h)
+			}
+		}
+	}
+	s.saveProfile(w, r, me, store.ScopeGroup, g.ID, "group.profile", "group "+g.Name, targets)
 }
 
 // hostProfile is the host's own profile, and what comes to it from its groups,
@@ -253,10 +270,10 @@ func (s *Server) setHostProfile(w http.ResponseWriter, r *http.Request, me store
 	if !ok {
 		return
 	}
-	s.saveProfile(w, r, me, store.ScopeHost, h.ID, "host.profile", "host "+h.Name)
+	s.saveProfile(w, r, me, store.ScopeHost, h.ID, "host.profile", "host "+h.Name, []store.Host{h})
 }
 
-func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request, me store.User, scope string, id int64, action, target string) {
+func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request, me store.User, scope string, id int64, action, target string, targets []store.Host) {
 	var req profileBody
 	if !readJSON(w, r, &req) {
 		return
@@ -267,6 +284,10 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request, me store.Us
 	}
 	cleaned, err := ansible.CheckProfile(req.Roles)
 	if err != nil {
+		s.failHost(w, r, me, action, target, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := checkProxmoxRoleAssignment(cleaned, targets); err != nil {
 		s.failHost(w, r, me, action, target, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -309,6 +330,9 @@ type targetSet struct {
 	Serial       int    // hosts at a time; 0 is all at once
 	ActionPrefix string // History: "config", "patch", "access" or "playbook"
 	Access       map[string]ansible.HostAccess
+	Guardrails   *GuardrailCheck
+	AckWarnings  []string
+	TakeSnapshot *bool
 	// Done is called after a real run with how it went on each host, and may add
 	// fields to the answer. The profiles' playbook needs none: its outcome is
 	// written to the host's config record.

@@ -1,0 +1,67 @@
+---
+- name: Check if Proxmox storage exists
+  ansible.builtin.command:
+    argv: [pvesm, status, --storage, "{{ pve_storage_id }}"]
+  register: pve_st_check
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: pve_storage_id | length > 0
+
+- name: Read Proxmox storage configuration
+  ansible.builtin.slurp:
+    src: /etc/pve/storage.cfg
+  register: pve_st_cfg_raw
+  check_mode: false
+  failed_when: false
+  when: pve_storage_id | length > 0 and pve_st_check.rc == 0
+
+- name: Parse desired storage flags
+  ansible.builtin.set_fact:
+    pve_st_content_csv: "{{ pve_storage_content | join(',') }}"
+    pve_st_has_block: "{{ pve_st_check.rc == 0 }}"
+  when: pve_storage_id | length > 0
+
+- name: Add directory storage to Proxmox
+  ansible.builtin.command:
+    argv: [pvesm, add, dir, "{{ pve_storage_id }}", --path, "{{ pve_storage_path }}", --content, "{{ pve_st_content_csv }}"]
+  when:
+    - pve_storage_id | length > 0
+    - not pve_st_has_block
+    - pve_storage_type == 'dir'
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Add NFS storage to Proxmox
+  ansible.builtin.command:
+    argv: [pvesm, add, nfs, "{{ pve_storage_id }}", --server, "{{ pve_storage_server }}", --export, "{{ pve_storage_path }}", --content, "{{ pve_st_content_csv }}"]
+  when:
+    - pve_storage_id | length > 0
+    - not pve_st_has_block
+    - pve_storage_type == 'nfs'
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Add CIFS storage to Proxmox
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pvesm', 'add', 'cifs', pve_storage_id, '--server', pve_storage_server, '--share', pve_storage_share, '--content', pve_st_content_csv]
+      + (['--username', pve_storage_username] if (pve_storage_username | length > 0) else [])
+      + (['--password', pve_storage_password] if (pve_storage_password | length > 0) else []) }}
+  no_log: true
+  when:
+    - pve_storage_id | length > 0
+    - not pve_st_has_block
+    - pve_storage_type == 'cifs'
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Update content types on existing Proxmox storage
+  ansible.builtin.command:
+    argv: [pvesm, set, "{{ pve_storage_id }}", --content, "{{ pve_st_content_csv }}"]
+  when:
+    - pve_storage_id | length > 0
+    - pve_st_has_block
+    - ((pve_st_cfg_raw.content | default('') | b64decode) is not search('(?ms)^\\S+: ' + (pve_storage_id | regex_escape) + '\\n(?:\\t.*\\n)*\\tcontent ' + (pve_st_content_csv | regex_escape) + '$'))
+    - not ansible_check_mode
+  changed_when: true

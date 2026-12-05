@@ -1,0 +1,55 @@
+---
+- name: Query existing vzdump cluster backup job
+  ansible.builtin.command:
+    argv: [pvesh, get, "/cluster/backup/{{ pve_backup_job_id }}", --output-format, json]
+  register: pve_bk_cur
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Compare backup job desired state
+  ansible.builtin.set_fact:
+    pve_bk_existing: "{{ (pve_bk_cur.stdout | from_json) if (pve_bk_cur.rc == 0 and (pve_bk_cur.stdout | trim) != '') else {} }}"
+    pve_bk_prune_spec: "keep-last={{ pve_backup_keep_last }},keep-daily={{ pve_backup_keep_daily }},keep-weekly={{ pve_backup_keep_weekly }}"
+
+- name: Determine if backup job needs update
+  ansible.builtin.set_fact:
+    pve_bk_needs_change: >-
+      {{ (pve_bk_cur.rc != 0) or
+         ((pve_bk_existing.enabled | default(1) | int) != (1 if (pve_backup_enabled | bool) else 0)) or
+         ((pve_bk_existing.schedule | default('')) != pve_backup_schedule) or
+         ((pve_bk_existing.storage | default('')) != pve_backup_storage) or
+         ((pve_bk_existing.mode | default('')) != pve_backup_mode) or
+         ((pve_bk_existing.compress | default('')) != pve_backup_compress) or
+         ((pve_bk_existing.vmid | default('all' if (pve_bk_existing.all | default(0) | int) == 1 else '')) != pve_backup_vmids) or
+         (((pve_bk_existing['prune-backups'] | default({})).get('keep-last', -1) | int) != (pve_backup_keep_last | int)) or
+         (((pve_bk_existing['prune-backups'] | default({})).get('keep-daily', -1) | int) != (pve_backup_keep_daily | int)) or
+         (((pve_bk_existing['prune-backups'] | default({})).get('keep-weekly', -1) | int) != (pve_backup_keep_weekly | int)) }}
+
+- name: Create vzdump cluster backup job
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pvesh', 'create', '/cluster/backup', '--id', pve_backup_job_id,
+      '--enabled', '1' if (pve_backup_enabled | bool) else '0',
+      '--schedule', pve_backup_schedule,
+      '--storage', pve_backup_storage,
+      '--mode', pve_backup_mode,
+      '--compress', pve_backup_compress,
+      '--prune-backups', pve_bk_prune_spec]
+      + (['--all', '1'] if pve_backup_vmids == 'all' else ['--vmid', pve_backup_vmids]) }}
+  when: pve_bk_cur.rc != 0 and not ansible_check_mode
+  changed_when: true
+
+- name: Update vzdump cluster backup job
+  ansible.builtin.command:
+    argv: >-
+      {{ ['pvesh', 'set', '/cluster/backup/' + pve_backup_job_id,
+      '--enabled', '1' if (pve_backup_enabled | bool) else '0',
+      '--schedule', pve_backup_schedule,
+      '--storage', pve_backup_storage,
+      '--mode', pve_backup_mode,
+      '--compress', pve_backup_compress,
+      '--prune-backups', pve_bk_prune_spec]
+      + (['--all', '1'] if pve_backup_vmids == 'all' else ['--vmid', pve_backup_vmids, '--all', '0']) }}
+  when: pve_bk_cur.rc == 0 and (pve_bk_needs_change | bool) and not ansible_check_mode
+  changed_when: true

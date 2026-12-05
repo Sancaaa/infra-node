@@ -1,0 +1,375 @@
+'use strict';
+
+// Guided Ansible Task Builder & Portable Export UI (OD-43).
+// Loaded after app.js via <script defer> so it reuses h(), button(), field(),
+// input(), openDialog(), api(), notice(), copyButton(), and route() with zero
+// build step and full strict-CSP compliance.
+
+let playbookCatalogCache = null;
+
+async function getPlaybookCatalog() {
+  if (!playbookCatalogCache) {
+    const r = await api('GET', '/api/playbooks/catalog');
+    if (r.ok && r.data && Array.isArray(r.data.tasks)) {
+      playbookCatalogCache = r.data.tasks;
+    }
+  }
+  return playbookCatalogCache || [];
+}
+
+// Downloads a .zip export via fetch so auth/server errors surface cleanly in a dialog.
+async function downloadExport(url, fallbackName) {
+  const done = toast('Preparing export bundle…');
+  try {
+    const res = await fetch(url, { method: 'GET', credentials: 'same-origin' });
+    if (!res.ok) {
+      let msg = 'Export failed (HTTP ' + res.status + ').';
+      try {
+        const data = await res.json();
+        if (data && data.error) msg = data.error;
+      } catch (e) { /* keep fallback */ }
+      infoDialog('Export bundle', notice(msg));
+      return;
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = (match && match[1]) || fallbackName || 'export.zip';
+    const objURL = URL.createObjectURL(blob);
+    const a = h('a', { href: objURL, download: filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objURL), 1000);
+  } catch (err) {
+    infoDialog('Export bundle', notice('Could not download export: ' + (err && err.message ? err.message : 'network error')));
+  } finally {
+    done();
+  }
+}
+
+function defaultParamsFor(def) {
+  const params = {};
+  for (const f of def.fields || []) {
+    params[f.key] = Array.isArray(f.default) ? [...f.default] : f.default;
+  }
+  return params;
+}
+
+function insertAtCursor(textarea, text) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
+  textarea.selectionStart = textarea.selectionEnd = start + text.length;
+  textarea.focus();
+  textarea.dispatchEvent(new Event('input'));
+}
+
+async function playbookBuilderDialog(name) {
+  const reqs = [getPlaybookCatalog(), api('GET', '/api/secrets')];
+  if (name) reqs.push(api('GET', '/api/playbooks/' + encodeURIComponent(name)));
+  const [catalog, secretsRes, existingRes] = await Promise.all(reqs);
+
+  if (!catalog.length) {
+    infoDialog('Task Builder', notice('Could not load the Ansible task catalog from the server.'));
+    return;
+  }
+  if (existingRes && !existingRes.ok) {
+    infoDialog('Edit ' + name, notice(existingRes.data.error));
+    return;
+  }
+
+  const secretNames = secretsRes && secretsRes.ok
+    ? (secretsRes.data.secrets || []).map((s) => s.name).sort()
+    : [];
+  const byType = new Map(catalog.map((t) => [t.type, t]));
+
+  // Initial state: parsed builder_json when editing, or one starter task when creating.
+  const state = {
+    version: 1,
+    description: '',
+    hosts: 'all',
+    become: true,
+    tasks: [],
+  };
+  let initialContent = '';
+  if (existingRes && existingRes.ok) {
+    initialContent = existingRes.data.content || '';
+    if (existingRes.data.builder_json) {
+      try {
+        const parsed = JSON.parse(existingRes.data.builder_json);
+        state.description = parsed.description || '';
+        state.hosts = parsed.hosts || 'all';
+        state.become = parsed.become !== false;
+        state.tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      } catch (e) {
+        infoDialog('Edit ' + name, notice('Saved builder definition could not be parsed. Opening raw YAML editor instead.'));
+        playbookDialog(name, initialContent);
+        return;
+      }
+    }
+  }
+  if (state.tasks.length === 0) {
+    const first = catalog[0];
+    state.tasks.push({ type: first.type, name: '', params: defaultParamsFor(first) });
+  }
+
+  const nameBox = input({
+    type: 'text', value: name || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+    required: '', placeholder: 'deploy-web', readonly: name ? '' : null,
+  });
+  const descBox = input({
+    type: 'text', value: state.description, placeholder: 'Install packages and configure service',
+  });
+  const hostsBox = input({
+    type: 'text', value: state.hosts, autocapitalize: 'none', spellcheck: 'false', placeholder: 'all',
+  });
+  const becomeBox = h('input', { type: 'checkbox', checked: state.become });
+
+  const tasksWrap = h('div', { class: 'builder-tasks' });
+  const previewStatus = h('div', { class: 'builder-status' });
+  const previewPre = h('pre', { class: 'file builder-yaml' }, '');
+  const detail = h('pre', { class: 'log log-short', hidden: true });
+  let lastRenderedYAML = initialContent;
+  let renderSeq = 0;
+  let renderTimer = null;
+
+  function buildPayload() {
+    return {
+      version: 1,
+      description: descBox.value.trim(),
+      hosts: hostsBox.value.trim() || 'all',
+      become: becomeBox.checked,
+      tasks: state.tasks.map((t) => ({
+        type: t.type,
+        name: (t.name || '').trim(),
+        params: { ...(t.params || {}) },
+      })),
+    };
+  }
+
+  async function refreshPreview() {
+    const ticket = ++renderSeq;
+    const payload = buildPayload();
+    if (payload.tasks.length === 0) {
+      previewStatus.replaceChildren(notice('Add at least one task to preview generated YAML.'));
+      previewPre.textContent = '';
+      lastRenderedYAML = '';
+      return;
+    }
+    const r = await api('POST', '/api/playbooks/render', { builder: payload });
+    if (ticket !== renderSeq) return;
+    if (!r.ok) {
+      previewStatus.replaceChildren(notice(r.data.error || 'Invalid task configuration.'));
+      return;
+    }
+    lastRenderedYAML = r.data.yaml || '';
+    previewPre.textContent = lastRenderedYAML;
+
+    const gr = r.data.guardrails;
+    const warnings = r.data.warnings || [];
+    const secretRefs = r.data.secret_refs || [];
+    const badges = [];
+    if (gr && gr.status === 'blocked') {
+      badges.push(h('div', { class: 'notice danger-box' },
+        h('strong', {}, 'Blocked by guardrail policy:'),
+        h('ul', {}, (gr.items || []).map((msg) => h('li', {}, msg)))));
+    } else if (warnings.length === 0) {
+      const secretNote = secretRefs.length
+        ? ' · ' + secretRefs.length + ' secret' + (secretRefs.length === 1 ? '' : 's') + ' protected with no_log'
+        : '';
+      badges.push(h('div', { class: 'builder-ok' }, 'Guardrails passed' + secretNote));
+    } else {
+      badges.push(h('div', { class: 'builder-warn' },
+        h('strong', {}, warnings.length + ' guardrail warning' + (warnings.length === 1 ? '' : 's') + ':'),
+        h('ul', {}, warnings.map((w) => h('li', {}, w.message)))));
+    }
+    previewStatus.replaceChildren(...badges);
+  }
+
+  function schedulePreview() {
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(refreshPreview, 250);
+  }
+
+  descBox.addEventListener('input', schedulePreview);
+  hostsBox.addEventListener('input', schedulePreview);
+  becomeBox.addEventListener('change', schedulePreview);
+
+  function renderFieldControl(task, f) {
+    const val = task.params[f.key] !== undefined ? task.params[f.key] : f.default;
+    if (f.type === 'bool') {
+      const box = h('input', { type: 'checkbox', checked: Boolean(val) });
+      box.addEventListener('change', () => {
+        task.params[f.key] = box.checked;
+        schedulePreview();
+      });
+      return check(box, f.label);
+    }
+    if (f.type === 'choice') {
+      const sel = h('select', { class: 'input' },
+        (f.choices || []).map((c) => h('option', { value: c, selected: val === c }, c)));
+      sel.addEventListener('change', () => {
+        task.params[f.key] = sel.value;
+        schedulePreview();
+      });
+      return field(f.label, sel, f.help);
+    }
+    if (f.type === 'list') {
+      const ta = h('textarea', {
+        class: 'input', rows: '3', spellcheck: 'false', autocapitalize: 'none',
+        placeholder: f.placeholder || '',
+      });
+      ta.value = Array.isArray(val) ? val.join('\n') : String(val || '');
+      ta.addEventListener('input', () => {
+        task.params[f.key] = ta.value.split('\n').map((s) => s.trim()).filter(Boolean);
+        schedulePreview();
+      });
+      return field(f.label, ta, f.help);
+    }
+    if (f.type === 'textarea') {
+      const ta = h('textarea', {
+        class: 'input builder-code', rows: '5', spellcheck: 'false', autocapitalize: 'none',
+        wrap: 'off', placeholder: f.placeholder || '',
+      });
+      ta.value = String(val || '');
+      ta.addEventListener('input', () => {
+        task.params[f.key] = ta.value;
+        schedulePreview();
+      });
+      let secretPicker = null;
+      if (f.supports_secret && secretNames.length > 0) {
+        const sel = h('select', { class: 'input secret-select' },
+          h('option', { value: '' }, 'Insert secret…'),
+          secretNames.map((s) => h('option', { value: s }, s)));
+        sel.addEventListener('change', () => {
+          if (!sel.value) return;
+          insertAtCursor(ta, '{{ secret_' + sel.value + ' }}');
+          sel.value = '';
+        });
+        secretPicker = h('div', { class: 'secret-insert' }, sel);
+      }
+      return h('div', { class: 'builder-field-wrap' },
+        field(f.label, ta, f.help),
+        secretPicker);
+    }
+    const box = input({
+      type: 'text', value: String(val || ''), autocapitalize: 'none', spellcheck: 'false',
+      placeholder: f.placeholder || '',
+    });
+    box.addEventListener('input', () => {
+      task.params[f.key] = box.value;
+      schedulePreview();
+    });
+    return field(f.label, box, f.help);
+  }
+
+  function renderTasks() {
+    if (state.tasks.length === 0) {
+      tasksWrap.replaceChildren(emptyText('No tasks yet. Pick a task block below to start building.'));
+      schedulePreview();
+      return;
+    }
+    tasksWrap.replaceChildren(...state.tasks.map((task, idx) => {
+      const def = byType.get(task.type);
+      const title = def ? def.title : task.type;
+      const mod = def ? def.module : '';
+      const upBtn = button('↑', 'btn btn-small', () => {
+        if (idx === 0) return;
+        [state.tasks[idx - 1], state.tasks[idx]] = [state.tasks[idx], state.tasks[idx - 1]];
+        renderTasks();
+      });
+      upBtn.disabled = idx === 0;
+      const downBtn = button('↓', 'btn btn-small', () => {
+        if (idx >= state.tasks.length - 1) return;
+        [state.tasks[idx + 1], state.tasks[idx]] = [state.tasks[idx], state.tasks[idx + 1]];
+        renderTasks();
+      });
+      downBtn.disabled = idx >= state.tasks.length - 1;
+      const delBtn = button('Remove', 'btn btn-small btn-danger', () => {
+        state.tasks.splice(idx, 1);
+        renderTasks();
+      });
+
+      const taskNameBox = input({
+        type: 'text', value: task.name || '', placeholder: 'Optional step description (auto-filled if empty)',
+      });
+      taskNameBox.addEventListener('input', () => {
+        task.name = taskNameBox.value;
+        schedulePreview();
+      });
+
+      return h('div', { class: 'builder-card' },
+        h('div', { class: 'builder-card-head' },
+          h('div', {},
+            h('strong', {}, '#' + (idx + 1) + ' · ' + title),
+            mod ? h('span', { class: 'sub mono' }, ' (' + mod + ')') : null),
+          h('div', { class: 'builder-card-actions' }, upBtn, downBtn, delBtn)),
+        def && def.description ? h('div', { class: 'sub builder-card-desc' }, def.description) : null,
+        field('Step name (optional)', taskNameBox),
+        ...(def ? def.fields.map((f) => renderFieldControl(task, f)) : [notice('Unknown task type: ' + task.type)]));
+    }));
+    schedulePreview();
+  }
+
+  const addSelect = h('select', { class: 'input' },
+    catalog.map((t) => h('option', { value: t.type }, t.title + ' (' + t.module + ')')));
+  const addBtn = button('+ Add task', 'btn', () => {
+    const def = byType.get(addSelect.value);
+    if (!def) return;
+    state.tasks.push({ type: def.type, name: '', params: defaultParamsFor(def) });
+    renderTasks();
+  });
+
+  let dlg = null;
+  const detachBtn = name
+    ? button('Switch to raw YAML…', 'btn btn-small', () => {
+      if (dlg) dlg.close();
+      playbookDialog(name, lastRenderedYAML || initialContent);
+    })
+    : null;
+
+  renderTasks();
+  refreshPreview();
+
+  dlg = openDialog({
+    title: name ? 'Edit ' + name + ' (Task Builder)' : 'New playbook (Task Builder)',
+    submitLabel: 'Check and save',
+    busyLabel: 'Checking…',
+    wide: true,
+    body: [
+      h('div', { class: 'row' },
+        field('Name', nameBox, 'Lowercase letters, digits, dash and underscore.'),
+        field('Target hosts', hostsBox, 'Usually "all" (narrowed to a group or host when run).')),
+      field('Playbook description', descBox),
+      check(becomeBox, 'Run tasks with sudo (become: true)'),
+      h('div', { class: 'review-head' },
+        h('h3', {}, 'Tasks (executed in order)'),
+        detachBtn),
+      tasksWrap,
+      h('div', { class: 'builder-toolbar' }, addSelect, addBtn),
+      h('div', { class: 'review-head builder-preview-head' },
+        h('h3', {}, 'Guardrails & live YAML preview'),
+        copyButton('Copy YAML', () => lastRenderedYAML)),
+      previewStatus,
+      previewPre,
+      detail,
+    ],
+    onSubmit: async () => {
+      detail.hidden = true;
+      const r = await api('POST', '/api/playbooks', {
+        name: nameBox.value.trim(),
+        builder: buildPayload(),
+      });
+      if (r.ok) {
+        route();
+        return null;
+      }
+      if (r.data.detail) {
+        detail.textContent = r.data.detail;
+        detail.hidden = false;
+      }
+      return r.data.error;
+    },
+  });
+}

@@ -55,7 +55,7 @@ func TestEveryRoleHasFilesAndTheSettingsItReads(t *testing.T) {
 	for _, r := range Library {
 		names = append(names, r.Name)
 	}
-	if got := strings.Join(names, " "); got != "base users ssh_hardening firewall nginx docker node_exporter" {
+	if got := strings.Join(names, " "); got != "base users ssh_hardening firewall nginx docker node_exporter pve_repo pve_templates pve_storage pve_network pve_backup pve_access" {
 		t.Errorf("order: %s", got)
 	}
 }
@@ -78,6 +78,12 @@ func TestResolveChecksWhatGoesIntoFiles(t *testing.T) {
 		{"nginx", map[string]any{"nginx_domain": "app.example.com www.example.com", "nginx_mode": "proxy", "nginx_upstream": "http://127.0.0.1:3000/api"}},
 		{"docker", map[string]any{"docker_users": []any{"deploy"}}},
 		{"node_exporter", map[string]any{"node_exporter_listen": "127.0.0.1:9100"}},
+		{"pve_repo", map[string]any{"pve_repo_mode": "no-subscription", "pve_repo_suite": "bookworm"}},
+		{"pve_templates", map[string]any{"pve_templates_storage": "local", "pve_templates_lxc": []any{"debian-12-standard_12.7-1_amd64.tar.zst"}, "pve_templates_cloud_urls": []any{"https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img|" + strings.Repeat("a", 64) + "|ubuntu-2404.img"}}},
+		{"pve_storage", map[string]any{"pve_storage_id": "nas-bk", "pve_storage_type": "cifs", "pve_storage_server": "192.168.5.10", "pve_storage_share": "backups", "pve_storage_password": "secret:cifs_pass"}},
+		{"pve_network", map[string]any{"pve_network_bridge": "vmbr1", "pve_network_cidr": "10.10.0.1/24", "pve_network_ports": "none", "pve_network_vlan_aware": true}},
+		{"pve_backup", map[string]any{"pve_backup_job_id": "im-daily-backup", "pve_backup_vmids": "101,102", "pve_backup_keep_last": 5}},
+		{"pve_access", map[string]any{"pve_access_role": "InfraNodeProvisioner", "pve_access_user": "terraform@pve", "pve_access_path": "/"}},
 	}
 	for _, g := range good {
 		if _, err := role(g.role).Resolve(g.given); err != nil {
@@ -120,6 +126,12 @@ func TestResolveChecksWhatGoesIntoFiles(t *testing.T) {
 		{"docker", map[string]any{"docker_users": []any{"a b"}}, "bad user name"},
 		{"node_exporter", map[string]any{"node_exporter_listen": "0.0.0.0"}, "no port"},
 		{"node_exporter", map[string]any{"node_exporter_listen": "a b:9100"}, "space"},
+		{"pve_templates", map[string]any{"pve_templates_cloud_urls": []any{"https://example.com/a.qcow2"}}, "cloud image without sha256"},
+		{"pve_storage", map[string]any{"pve_storage_id": "bad", "pve_storage_type": "dir"}, "dir storage without path"},
+		{"pve_storage", map[string]any{"pve_storage_id": "bad", "pve_storage_type": "cifs", "pve_storage_server": "nas", "pve_storage_share": "bk", "pve_storage_password": "plaintext-password"}, "plaintext password"},
+		{"pve_network", map[string]any{"pve_network_bridge": "vmbr0"}, "vmbr0 must be rejected"},
+		{"pve_network", map[string]any{"pve_network_bridge": "vmbr1", "pve_network_cidr": "not-a-cidr"}, "invalid cidr"},
+		{"pve_backup", map[string]any{"pve_backup_vmids": "101;rm"}, "shell in vmids"},
 	}
 	for _, b := range bad {
 		if _, err := role(b.role).Resolve(b.given); err == nil {

@@ -99,7 +99,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User)
 		o.MachinesDrifted = len(d.Items)
 	}
 
-	o.LastRuns = s.recentRuns(8)
+	if can(me, ActionAudit) {
+		o.LastRuns = s.recentRuns(8)
+	}
 	o.Schedule = s.scheduleSnapshot()
 	o.NextStep = pickNextStep(o, hosts, configs)
 

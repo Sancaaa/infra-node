@@ -1,0 +1,249 @@
+package ansible
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestRenderBuilderFullWorkflow(t *testing.T) {
+	spec := BuilderSpec{
+		Description: "Deploy web stack",
+		Hosts:       "web",
+		Become:      true,
+		Tasks: []BuilderTask{
+			{
+				Type: "apt_packages",
+				Name: "Install base tools",
+				Params: map[string]any{
+					"packages":     []string{"nginx", "curl"},
+					"state":        "present",
+					"update_cache": true,
+				},
+			},
+			{
+				Type: "copy_file",
+				Params: map[string]any{
+					"dest":           "/etc/myapp/app.conf",
+					"content":        "api_key=secret:api_token\nmode=prod\n",
+					"owner":          "root",
+					"group":          "root",
+					"mode":           "0640",
+					"notify_service": "nginx",
+				},
+			},
+			{
+				Type: "systemd_service",
+				Params: map[string]any{
+					"name":          "nginx",
+					"state":         "started",
+					"enabled":       true,
+					"daemon_reload": true,
+				},
+			},
+			{
+				Type: "ufw_rule",
+				Params: map[string]any{
+					"port":    "5432",
+					"proto":   "tcp",
+					"rule":    "allow",
+					"from_ip": "any",
+				},
+			},
+			{
+				Type: "docker_compose",
+				Params: map[string]any{
+					"project_dir":  "/opt/demo",
+					"compose_yaml": "services:\n  app:\n    image: nginx:alpine\n",
+					"env_vars":     "APP_ENV=prod\nDB_PASS=secret:db_pass\n",
+					"pull":         true,
+					"state":        "up",
+				},
+			},
+			{
+				Type: "cron_job",
+				Params: map[string]any{
+					"job_name": "nightly-backup",
+					"user":     "root",
+					"minute":   "30",
+					"hour":     "3",
+					"job":      "/usr/local/bin/backup.sh",
+					"state":    "present",
+				},
+			},
+			{
+				Type: "controlled_shell",
+				Params: map[string]any{
+					"cmd":          "sysctl --system",
+					"changed_when": "false",
+				},
+			},
+		},
+	}
+
+	res, err := RenderBuilder(spec)
+	if err != nil {
+		t.Fatalf("RenderBuilder: %v", err)
+	}
+
+	for _, want := range []string{
+		`- name: "Deploy web stack"`,
+		"hosts: web",
+		"become: true",
+		"ansible.builtin.apt:",
+		`api_key={{ secret_api_token }}`,
+		`DB_PASS={{ secret_db_pass }}`,
+		"no_log: true",
+		`notify: "Restart nginx"`,
+		"handlers:",
+		`- name: "Restart nginx"`,
+		"community.general.ufw:",
+		`dest: "/opt/demo/compose.yml"`,
+		`dest: "/opt/demo/.env"`,
+		`mode: "0600"`,
+		"ansible.builtin.cron:",
+		"ansible.builtin.shell:",
+		"changed_when: false",
+	} {
+		if !strings.Contains(res.YAML, want) {
+			t.Errorf("rendered YAML missing %q:\n%s", want, res.YAML)
+		}
+	}
+
+	if strings.Join(res.SecretRefs, ",") != "api_token,db_pass" {
+		t.Errorf("secret_refs = %v, want [api_token db_pass]", res.SecretRefs)
+	}
+
+	// Expect two warnings: public sensitive UFW port 5432 + controlled_shell.
+	codes := map[string]bool{}
+	for _, w := range res.Warnings {
+		codes[w.Code] = true
+	}
+	if !codes["public_sensitive_port"] || !codes["controlled_shell"] {
+		t.Errorf("expected public_sensitive_port and controlled_shell warnings, got %+v", res.Warnings)
+	}
+}
+
+func TestRenderBuilderGuardrails(t *testing.T) {
+	cases := []struct {
+		name string
+		spec BuilderSpec
+	}{
+		{
+			name: "empty tasks",
+			spec: BuilderSpec{Hosts: "all", Become: true},
+		},
+		{
+			name: "localhost target blocked",
+			spec: BuilderSpec{
+				Hosts: "localhost",
+				Tasks: []BuilderTask{{Type: "apt_packages", Params: map[string]any{"packages": []string{"curl"}}}},
+			},
+		},
+		{
+			name: "controlled_shell without idempotency guard",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "controlled_shell", Params: map[string]any{"cmd": "echo hi"}}},
+			},
+		},
+		{
+			name: "path traversal blocked",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "copy_file", Params: map[string]any{"dest": "/etc/../root/x", "content": "x"}}},
+			},
+		},
+		{
+			name: "control-plane lookup inside content blocked",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "copy_file", Params: map[string]any{"dest": "/etc/a.conf", "content": "{{ lookup('file', '/etc/passwd') }}"}}},
+			},
+		},
+		{
+			name: "malformed secret ref blocked",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "copy_file", Params: map[string]any{"dest": "/etc/a.conf", "content": "x=secret:BAD-NAME"}}},
+			},
+		},
+		{
+			name: "invalid ufw port",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "ufw_rule", Params: map[string]any{"port": "99999"}}},
+			},
+		},
+		{
+			name: "invalid env_vars line",
+			spec: BuilderSpec{
+				Hosts: "all",
+				Tasks: []BuilderTask{{Type: "docker_compose", Params: map[string]any{"project_dir": "/opt/a", "compose_yaml": "services: {}", "env_vars": "not-valid-line"}}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RenderBuilder(tc.spec); err == nil {
+				t.Errorf("%s: expected error, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
+	raw, err := ExportBundle(ExportInput{
+		BundleName: "deploy-app",
+		Hosts: []Host{
+			{Name: "web-1", Address: "192.168.1.50", Port: 22, User: "deploy", Vars: []Var{{Key: "app_port", Value: "8080"}, {Key: "api_key", Value: "secret:api_token"}}},
+		},
+		Groups: []Group{
+			{Name: "web", Hosts: []string{"web-1"}, Vars: []Var{{Key: "env", Value: "prod"}}},
+		},
+		Playbooks: map[string]string{
+			"deploy-app": "- name: Deploy\n  hosts: web\n  tasks:\n    - name: Conf\n      ansible.builtin.copy:\n        dest: /etc/app.env\n        content: \"TOKEN={{ secret_db_pass }}\"\n      no_log: true\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f.Name] = string(data)
+	}
+
+	for _, need := range []string{"README.md", "ansible.cfg", "inventory.ini", "playbooks/deploy-app.yml", "group_vars/web.yml", "host_vars/web-1.yml", "group_vars/all.yml.example"} {
+		if _, ok := files[need]; !ok {
+			t.Errorf("zip missing %s (have: %v)", need, files)
+		}
+	}
+	if !strings.Contains(files["group_vars/all.yml.example"], "secret_api_token:") ||
+		!strings.Contains(files["group_vars/all.yml.example"], "secret_db_pass:") {
+		t.Errorf("all.yml.example missing placeholders:\n%s", files["group_vars/all.yml.example"])
+	}
+	for name, body := range files {
+		for _, forbidden := range []string{"$ANSIBLE_VAULT", "!vault", "secrets/vault_password", "/var/lib/infra-manager", "im_access"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("exported file %s contains forbidden %q", name, forbidden)
+			}
+		}
+	}
+}

@@ -1,0 +1,14 @@
+# Managed by infra-node (pve_network)
+auto {{ pve_network_bridge }}
+iface {{ pve_network_bridge }} inet {{ 'static' if (pve_network_cidr | length > 0) else 'manual' }}
+{% if pve_network_cidr | length > 0 %}
+	address {{ pve_network_cidr }}
+{% endif %}
+	bridge-ports {{ pve_network_ports }}
+	bridge-stp off
+	bridge-fd 0
+{% if pve_network_vlan_aware | bool %}
+	bridge-vlan-aware yes
+	bridge-vids 2-4094
+{% endif %}
+# {{ pve_network_comment }}

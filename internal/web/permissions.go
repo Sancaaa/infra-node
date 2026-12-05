@@ -11,8 +11,10 @@ type Action string
 const (
 	// Any logged-in person, whatever their role: their own profile and password.
 	ActionSelf Action = "self"
-	// Look at things: hosts, status, machines, History.
+	// Look at things: hosts and machines.
 	ActionView Action = "view"
+	// Audit log and recent activity on Overview: admin only, matching headnode.
+	ActionAudit Action = "audit.view"
 	// The everyday actions on hosts (operator): check a host now. IM3 adds the
 	// quick actions to it.
 	ActionOperate Action = "operate"
@@ -50,9 +52,10 @@ var roleRank = map[string]int{
 // minRole is the lowest role that may do each action. Later milestones add
 // their actions here (quick actions are operator, adding a host is admin).
 var minRole = map[Action]string{
-	ActionSelf:        store.RoleViewer,
-	ActionView:        store.RoleViewer,
-	ActionOperate:     store.RoleOperator,
+	ActionSelf:           store.RoleViewer,
+	ActionView:           store.RoleViewer,
+	ActionAudit:          store.RoleAdmin,
+	ActionOperate:        store.RoleOperator,
 	ActionManageUsers: store.RoleAdmin,
 	ActionManageHosts: store.RoleAdmin,
 	ActionRun:          store.RoleAdmin,

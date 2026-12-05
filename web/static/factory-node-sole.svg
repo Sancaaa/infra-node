@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>factory-node special node (sole)</title>
+  <!-- Standalone ("sole") special node for factory-node: git branch glyph in orange badge. -->
+  <style>
+    .a-f { fill: #e8590c; }
+    .on-s { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .a-f { fill: #ff9248; }
+      .on-s { stroke: #14121a; }
+    }
+  </style>
+  <circle cx="12" cy="12" r="10.5" class="a-f" fill="#e8590c"/>
+  <g class="on-s" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"
+     transform="translate(5.1 5.1) scale(0.575)">
+    <path d="M6 3v12"/>
+    <circle cx="18" cy="6" r="3"/>
+    <circle cx="6" cy="18" r="3"/>
+    <path d="M18 9a9 9 0 0 1-9 9"/>
+  </g>
+</svg>

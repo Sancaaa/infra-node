@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM7 are done. IM8 is written and waiting for the owner's check (`go test ./...`, then the three demos in its "Done when"). IM9 is not started.**
+**Status: IM0 to IM9 and Guided IaC Generator & Guardrails (OD-43 Stages 0–3) are done. Next: Proxmox Resilience & Host Configuration (Stage 4: Proxmox Snapshots before Risky Changes; Stage 5: Proxmox VE as a Configuration Target).**
 
 ---
 
@@ -12,7 +12,7 @@ Each milestone is a **vertical slice**: it ends with a demo that runs end to end
 
 You manage **hosts**, not folders and files. Adding a host is a form: address, user, password. Configuring it is ticking what it should have. Creating a container on Proxmox is a form too. Terraform and Ansible do the work underneath. The dashboard writes their files from its own data, runs them, and shows the result in plain words. You never pick a folder or pass a path.
 
-For learning, nothing is hidden. **View code** shows the files the dashboard generated. The **Show commands** switch (off by default) shows the command behind an action, in its confirm dialog and on the first line of its log.
+For learning, nothing is hidden. Admins can open **Preview / Export…** on **Machines**, **Playbooks**, and **Groups** to inspect the exact files generated for Terraform and Ansible or export portable `.zip` bundles without secrets. The **Show commands** switch (off by default) shows the command behind an action, in its confirm dialog and on the first line of its log.
 
 ## Where it runs
 
@@ -61,9 +61,9 @@ Every change follows the same loop:
 
 | Role | Can |
 |---|---|
-| **viewer** | See hosts, status, details, machines and History. Change nothing. |
-| **operator** | Everything a viewer can, plus the fixed quick actions (restart a service, read logs, update packages, reboot), Preview and Apply of profiles, and Start/Stop of machines. |
-| **admin** | Everything, plus: add and remove hosts, run any command, edit profiles and groups, manage secrets and people's SSH keys, create, resize and remove machines, manage Proxmox settings and users. |
+| **viewer** | See Overview (summary without audit activity), Hosts, status, details, and Machines. Change nothing. |
+| **operator** | Everything a viewer can, plus the fixed quick actions (restart a service, read logs, update packages, reboot), Ansible ping/facts, Preview and Apply of profiles, drift/compliance checks, and Start/Stop of machines. |
+| **admin** | Everything, plus: add and remove hosts, run any command, manage Groups/profiles/variables, Access, Secrets, Playbooks (Task Builder, raw YAML, and portable `.zip` export), Preview/Export generated code, Audit log, create/resize/rebuild/adopt/remove machines, manage Proxmox settings and users. |
 
 One `can(user, action)` function on the server decides. The browser only hides buttons.
 
@@ -78,10 +78,11 @@ One `can(user, action)` function on the server decides. The browser only hides b
 - A secret (a password typed in Add host, the Proxmox token, vault values) is never written to the database, a log, History or an API answer. Tests check this.
 - Commands are off by default (OD-04's redesign stays): no "Ran" blocks under every table.
 
-## Dependencies (approved by the owner, 2026-11-22)
+## Dependencies (approved by the owner, 2026-11-22 / 2026-12-05)
 
 1. **`golang.org/x/crypto`** for SSH (`ssh`) and password hashing (`bcrypt`). k3s manager (OD-01) and headnode already use it.
 2. **`modernc.org/sqlite`** for storage. It is pure Go, so no cgo is needed, and headnode uses the same one. Users, sessions, hosts, groups, History and writes from several requests at once are what a database is for. JSON files with one mutex were the rejected alternative.
+3. **`gopkg.in/yaml.v3`** (approved 2026-12-05) for AST-based Ansible playbook guardrails (`yaml.Node`), shell/raw module detection, and deterministic YAML rendering (`Task Builder`, `vars`, `!vault`) without regex/string fragility.
 
 Nothing else without a new approval.
 
@@ -273,15 +274,101 @@ Nothing else without a new approval.
 
 ---
 
+## Guided IaC Generator & Guardrails (OD-43)
+
+Extends `infra-node` into a guided IaC authoring and operations platform built on **Blueprints + Task Builder + Guardrails** (zero new Go/JS dependencies, strict CSP, server-side rendering and validation):
+
+### Stage 0 — Admin navigation & `/api/code` hardening
+- [x] Lock `GET /api/code` to admin-only (`ActionSettings`) because generated files include `custom/*.yml`, vault secret names/`!vault` blocks, and `im_access` SSH keys.
+- [x] Reorganize sidebar to match `headnode`: main pages (`Overview`, `Hosts`, `Machines`), `Other dashboards`, and an `Admin` section (`.nav-label`, admin-only: `Users`, `Groups`, `Access`, `Secrets`, `Playbooks`, `Audit log`, `Settings`) with distinct icons for `Playbooks` and `Audit log`.
+- [x] Remove `#/code` from the sidebar and replace it with contextual admin-only **Preview / Export…** dialogs on `Machines` (Terraform), `Playbooks` (Ansible), and `Groups` (Ansible).
+
+### Stage 1 — Ansible Guided Task Builder & Portable Export (`.zip`)
+- [x] Add `builder_json` column to `playbooks` (migration #31) so guided playbooks are round-trip editable via forms while existing raw YAML playbooks (`builder_json == ''`) keep using the YAML editor, with one-way *Switch to raw YAML…*.
+- [x] Implement curated 7-block idempotent Task Catalog (`apt_packages`, `copy_file`, `systemd_service`, `ufw_rule`, `docker_compose`, `cron_job`, `controlled_shell`), server-side validation & deterministic YAML rendering (`POST /api/playbooks/render`), automatic `handlers:` generation (`notify_service`), automatic `no_log: true` whenever `secret:<name>` / `{{ secret_<name> }}` is used, and final checking through `CheckPlaybookContent` + `ansible-playbook --syntax-check`.
+- [x] Implement portable Ansible `.zip` bundle export (`GET /api/playbooks/{name}/export`, `GET /api/ansible/export`) containing `README.md`, portable `ansible.cfg`, `inventory.ini`, `playbooks/*.yml`, `group_vars/all.yml.example` placeholders, and optional `site.yml` + `roles/` — never including vault ciphertexts, vault passwords, private keys, or server paths.
+- [x] Ship UI in a separate deferred module (`web/static/builder.js`) with ordered task cards (`↑`/`↓`/remove), inline secret picker, live Guardrails & YAML preview, and `.zip` download actions.
+
+### Stage 2 — Terraform Multi-Blueprint (`proxmox_vm`) & Standalone `.tf` Export (`.zip`)
+- [x] Keep the single Terraform workspace (`<data>/terraform/`) with zero state migration: keep `var.machines` (`proxmox_virtual_environment_container.machine`) and add `var.vms` (`proxmox_virtual_environment_vm.vm`) plus `kind` and `extra_json` columns in `machines` (migration #32).
+- [x] Extend Proxmox discovery and runtime client for VM disk storages (`images`), QEMU VM templates, cloud images (`import`/`iso`), VM start/stop/status (`ListVMs`, `StartVM`, `StopVM`), and QEMU Guest Agent IP lookup (`VMInterfaces`).
+- [x] Support blueprint `proxmox_vm` with **both image sources** (Clone from Proxmox VM Template with cloud-init, and Cloud Image `.qcow2`/`.img`/`.raw`), optional VLAN/DNS, `ssh_user` for post-create host enrollment + Ansible auto-configure, plus stack presets (*Web App Node*, *Database / State Node*) in `web/static/blueprints.js`.
+- [x] Add standalone Terraform `.zip` project export (`GET /api/terraform/export`, `GET /api/machines/{id}/export` containing `README.md`, `versions.tf`, `provider.tf`, `variables.tf`, `main.tf`, `outputs.tf`, `terraform.tfvars.example`) without any Proxmox token secret, state, private key, or server path.
+
+### Stage 3 — Guardrails Engine UI, Policy Knobs & Optional Read-Only Topology
+- [x] Add hybrid Guardrails evaluation: hardcoded core security blocks in Go plus admin-configurable policy knobs in `settings` (`GET/POST /api/settings/guardrails` for max CPU/RAM/disk per machine and public sensitive port policy `warn`/`block`).
+- [x] Show structured Pass / Warning / Blocked guardrails status before Terraform `Plan`/`Apply` and Playbook runs, requiring explicit confirmation (`acknowledged_warnings`) recorded in the Audit log for `replace`/`destroy`, public sensitive ports, and `controlled_shell`.
+- [x] Add read-only topology preview (`GET /api/topology` & **Topology** dialog on `Machines`: Proxmox Node → Machines → Groups → Roles).
+
+---
+
+## Proxmox Resilience & Host Configuration (Planned)
+
+Builds on IM7–IM9 and OD-43 Stages 0–3 with the same constraints: zero new Go or frontend dependencies, strict CSP, server-side validation, preview-before-apply, full Audit log coverage, and no secrets in DB, logs, or exports.
+
+### Stage 4 — Proxmox Snapshots before Risky Changes
+- [x] **Proxmox VE Snapshot API (`internal/tf/proxmox.go`):**
+  - Extend `ProxmoxClient` to support snapshots for both `lxc` and `qemu` guests via `/nodes/{node}/{lxc|qemu}/{vmid}/snapshot`: `ListSnapshots` (filtering out Proxmox's `"current"` pseudo-entry), `CreateSnapshot` (with `vmstate` RAM option for QEMU VMs only), `RollbackSnapshot`, and `DeleteSnapshot`, all waiting on Proxmox task UPIDs (`waitTask`).
+  - Strict snapshot name validation (`^[a-zA-Z][a-zA-Z0-9_-]{0,39}$`) and clear plain-English error classification when a storage backend does not support snapshots (e.g. non-thin LVM or raw `dir` storage).
+- [x] **Snapshot Management API & RBAC (`internal/web/snapshots.go`, `server.go`):**
+  - `GET /api/machines/{id}/snapshots` (`ActionView`): list snapshots with name, timestamp, description, RAM state, and auto/manual badge.
+  - `POST /api/machines/{id}/snapshots` (`ActionOperate`): create a manual checkpoint snapshot (audited as `snapshot.create`).
+  - `POST /api/machines/{id}/snapshots/{snap}/rollback` (`ActionManageMachines`, admin-only): roll back guest to snapshot (audited as `snapshot.rollback`).
+  - `POST /api/machines/{id}/snapshots/{snap}/delete` (`ActionManageMachines`, admin-only): delete snapshot (audited as `snapshot.delete`).
+- [x] **Automatic Pre-Change Snapshot Gate (`internal/web`, `settings`):**
+  - Admin policy in **Settings** (stored in `settings`, no new DB table):
+    - `snapshot.auto_before_risky`: `off` | `opt_in` (default: checkbox shown when the target is a Proxmox-backed machine) | `required` (enforced before risky runs).
+    - `snapshot.max_auto`: auto-snapshot retention per machine (default `5`, range `1–20`), automatically pruning only the oldest `im-pre-*` snapshots and never touching manual admin snapshots.
+  - Trigger points for hosts/machines linked to Proxmox (`machines.host_id`):
+    - **Ansible Profile `Apply`** (`POST /api/configure`), **Custom Playbook `Run`** (`POST /api/playbooks/{name}/run`), and **Rolling `Update packages`** (`POST /api/patch`): takes `im-pre-<action>-<YYYYMMDD-HHMMSS>` before touching each Proxmox-backed host.
+    - **Terraform in-place `Apply` (`update` / Resize)** (`POST /api/terraform/apply`): takes pre-apply snapshot before applying in-place changes.
+    - **Terraform `replace` / `destroy`:** explicitly warns in Review dialog that Proxmox snapshots live inside the guest volume and do **not** survive destroy/replace (recommends a `vzdump` backup from Stage 5 instead).
+  - **Fail-safe rule:** if pre-change snapshot is requested/required and fails (unsupported storage, Proxmox unreachable, or task error), abort the risky operation before mutating the host or machine.
+- [x] **UI (`web/static/snapshots.js` + `Machines` / `Apply` / `Settings`):**
+  - Separate deferred JS module (`web/static/snapshots.js`, verified in `web/embed_test.go`, keeping `kitcheck` clean): **Snapshots…** modal in the `Machines` row `⋯` menu (list, Take snapshot, Rollback with destructive confirm, Delete).
+  - Add **Take Proxmox snapshot first** checkbox + storage warning callout inside Apply/Patch/Playbook/Review-Resize confirm dialogs when targeting Proxmox-backed machines.
+
+**Done when:**
+- Taking a manual snapshot on an LXC container and a QEMU VM lists both in **Machines → ⋯ → Snapshots…**, and **Rollback** restores a changed file cleanly.
+- Running **Apply** or **Update packages** on a Proxmox-backed host with *Take Proxmox snapshot first* enabled creates `im-pre-*` before Ansible runs, prunes older `im-pre-*` snapshots past `snapshot.max_auto`, and aborts safely without touching the host if the snapshot fails.
+- Viewer gets 403 on mutations; Operator can take a snapshot but gets 403 on Rollback and Delete; every action lands in **Audit log**.
+
+### Stage 5 — Proxmox VE Itself as a Configuration Target
+- [x] **Proxmox VE Host Detection & Safety Guardrails (`internal/remote`, `internal/ansible`, `internal/web`):**
+  - Detect Proxmox VE during SSH fact collection (`pveversion`) and store `pve_version` inside host `facts` JSON so enrolled Proxmox nodes are recognized automatically (shown with a `Proxmox VE <ver>` badge on **Hosts**).
+  - **Host-type guardrails:**
+    - `pve_*` roles can only be assigned/applied to hosts detected as Proxmox VE nodes (blocked on regular guest VMs/LXCs).
+    - Warn/block applying guest roles that conflict with a Proxmox hypervisor (e.g. `firewall` / `ufw` conflicts with `pve-firewall`, and `docker` directly on a PVE host) unless explicitly acknowledged.
+    - Preserve existing `ssh_hardening` protection so `root` SSH login is never disabled on a Proxmox node accessed as `root`.
+- [x] **Embedded Idempotent Proxmox VE Roles (`internal/ansible/roles/pve_*` & `library.go`):**
+  All roles embedded in the binary (zero external collections/Galaxy required), `--check --diff` safe, and `changed=0` on second run:
+  - **`pve_repo`**: manage Proxmox VE apt repositories (`no-subscription` vs `enterprise` `.sources` in `/etc/apt/sources.list.d/`) cleanly without breaking Debian base sources.
+  - **`pve_templates`**: run cached `pveam update`, download selected LXC templates (`pveam download <storage> <template>`) idempotently, and optionally fetch pinned cloud images (`.qcow2`/`.img`) with SHA-256 checksum verification into a Proxmox `import`/`iso` storage for Stage 2 `proxmox_vm`.
+  - **`pve_storage`**: declaratively add/update Proxmox storages (`dir`, `nfs`, `cifs` with credentials via `secret:<name>` + `no_log: true`) via `pvesm` with explicit content types (`rootdir`, `images`, `vztmpl`, `iso`, `backup`, `snippets`); additive by default (never auto-deletes existing storages to prevent data loss).
+  - **`pve_network`**: manage secondary Linux bridges (`vmbr1`, `vmbr2`, optional CIDR, ports, `bridge-vlan-aware`) in `/etc/network/interfaces.d/im-bridges.cfg` validated via `ifquery --check` before `ifreload -a`. **Hard guardrail:** refuses modifying `vmbr0` or the interface carrying the active SSH management route.
+  - **`pve_backup`**: declaratively manage scheduled `vzdump` cluster backup jobs (schedule, target storage, `zstd` compression, `snapshot`/`suspend` mode, retention `keep-last`/`keep-daily`/`keep-weekly`, scope `all` or VMID list) via `pvesh` with deterministic managed job IDs.
+  - **`pve_access`**: idempotently ensure least-privilege Proxmox roles (e.g. `InfraNodeProvisioner` covering LXC/VM/Snapshot/Backup privileges), API users (`user@pve`), and ACL paths via `pveum`. Token secrets are never stored in Ansible variables or emitted in logs (`no_log: true`).
+- [x] **UX & End-to-End Proxmox Integration (`Hosts`, `Settings`, `Topology`):**
+  - **Settings → Proxmox**: add **"Enroll Proxmox node as Host…"** shortcut (prefills `Add host` dialog with the Proxmox host address) and prompt/button to **Refresh discovery** after applying `pve_templates`, `pve_storage`, or `pve_network` so newly provisioned resources appear immediately in **Create machine**.
+  - **Hosts → Profile…**: group `Proxmox VE` roles into a dedicated section (shown for Proxmox VE hosts) with parameter schemas and Guardrails checks.
+  - **Topology (`GET /api/topology`):** link enrolled Proxmox VE hosts (and their `pve_*` roles) to their corresponding Proxmox Node → Machines → Groups → Guest Roles view.
+
+**Done when:**
+- Enrolling a Proxmox VE node on **Hosts** automatically detects `pve_version` and displays the `Proxmox VE` badge.
+- Assigning `pve_templates` + `pve_backup` to the Proxmox node, running **Preview** → **Apply** → **Check again** reports *Idempotent ✓*, downloads the chosen template/cloud image, schedules the `vzdump` job, and **Refresh discovery** immediately exposes the new template in **Machines → Create machine**.
+- Attempting to assign `pve_*` roles to a non-Proxmox host or configure `vmbr0` via `pve_network` is rejected by server-side guardrails.
+
+---
+
 ## After the MVP (not scheduled)
 To be chosen later by the owner:
-- **Proxmox itself as a configuration target**: the Proxmox node added as a host, with Proxmox roles (storage, bridges, downloading templates with `pveam`, `vzdump` backup schedules, API users and tokens).
-- Roles scoped to groups: a viewer or operator for group `web` only, as in headnode.
-- 2FA.
+- ~~**Proxmox itself as a configuration target**~~ Promoted to Stage 5 above.
+- Roles scoped to groups: a viewer or operator for group `web` only, as in headnode (prerequisite for v2 operator self-service blueprint requests).
+- [x] 2FA: mandatory RFC 6238 TOTP for every user (OD-22).
 - ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Dropped by OD-23: headnode is the one place that notifies.
 - [x] Working with headnode (OD-23, OD-41): a headnode URL in Settings (OD-34), **Open in headnode** on a host row and Details dialog, `#/hosts?q=` filter with empty-state actions, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only with lowercase name normalization, checked like typed input, sent only by Add host).
-- Proxmox VMs, not only containers.
-- Proxmox snapshots before risky changes.
+- ~~Proxmox VMs, not only containers.~~ Promoted to OD-43 Stage 2 above.
+- ~~Proxmox snapshots before risky changes.~~ Promoted to Stage 4 above.
 - Other Terraform providers (Cloudflare DNS, a cloud VPS).
 - Community roles from Ansible Galaxy.
 - A web terminal (headnode already does this).

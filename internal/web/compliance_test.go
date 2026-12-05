@@ -177,8 +177,14 @@ func TestComplianceCheckDriftFixAndFullOverview(t *testing.T) {
 	if ov.ConfigDrifted != 1 || ov.MachinesDrifted != 1 || len(ov.ProfileDrift) != 1 || len(ov.MachineDrift) != 1 {
 		t.Fatalf("overview both drifts: %+v", ov)
 	}
-	if ov.NextStep.FixHost != hostID || len(ov.Schedule.Jobs) != 3 || len(ov.LastRuns) == 0 {
-		t.Fatalf("overview next_step/schedule/last_runs: %+v", ov)
+	if ov.NextStep.FixHost != hostID || len(ov.Schedule.Jobs) != 3 || len(ov.LastRuns) != 0 {
+		t.Fatalf("overview next_step/schedule/last_runs for operator: %+v", ov)
+	}
+	adminRec := a.do("GET", "/api/overview", admin, nil)
+	want(t, adminRec, http.StatusOK)
+	var adminOv overviewAnswer
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &adminOv); err != nil || len(adminOv.LastRuns) == 0 {
+		t.Fatalf("admin overview last_runs: %+v (%v)", adminOv, err)
 	}
 
 	// Fix (Apply) clears profile drift immediately and subsequent compliance check stays clean.

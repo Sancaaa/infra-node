@@ -112,8 +112,9 @@ func TestGroupsAndTheirMembers(t *testing.T) {
 	_, viewer := a.user("vera", store.RoleViewer)
 	group, hosts := a.webGroup(admin)
 
-	// Anybody who can look can see who is in a group.
-	rec := a.do("GET", "/api/groups", viewer, nil)
+	// Listing groups is admin-only; hosts still include the group tags a user can see.
+	want(t, a.do("GET", "/api/groups", viewer, nil), http.StatusForbidden)
+	rec := a.do("GET", "/api/groups", admin, nil)
 	want(t, rec, http.StatusOK)
 	var list struct {
 		Groups []struct {
@@ -217,15 +218,20 @@ func TestVariablesAreCheckedAndTheirValuesStayOutOfHistory(t *testing.T) {
 }
 
 // "Changing a group variable in the form changes group_vars/web.yml", and View
-// code shows the inventory with both hosts.
+// code shows the inventory with both hosts (admin-only per OD-43).
 func TestTheGeneratedFilesFollowTheForms(t *testing.T) {
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
+	_, viewer := a.user("vera", store.RoleViewer)
 	group, hosts := a.webGroup(admin)
 
+	// Generated code includes playbooks, vault blocks and im_access, so only admins may read it.
+	want(t, a.do("GET", "/api/code", viewer, nil), http.StatusForbidden)
+	want(t, a.do("GET", "/api/code", operator, nil), http.StatusForbidden)
+
 	code := func() map[string]string {
-		rec := a.do("GET", "/api/code", operator, nil)
+		rec := a.do("GET", "/api/code", admin, nil)
 		want(t, rec, http.StatusOK)
 		var out struct {
 			Files []struct {

@@ -1,0 +1,66 @@
+---
+- name: Check pveam appliance cache timestamp
+  ansible.builtin.stat:
+    path: /var/lib/pve-manager/apl-info/download.proxmox.com
+  register: pve_apl_stat
+  when: pve_templates_lxc | length > 0
+
+- name: Update Proxmox LXC appliance catalog (once per 24h)
+  ansible.builtin.command:
+    argv: [pveam, update]
+  changed_when: true
+  when:
+    - pve_templates_lxc | length > 0
+    - not ansible_check_mode
+    - not pve_apl_stat.stat.exists or ((ansible_date_time.epoch | int) - (pve_apl_stat.stat.mtime | int)) > 86400
+
+- name: List LXC templates present on storage
+  ansible.builtin.command:
+    argv: [pveam, list, "{{ pve_templates_storage }}"]
+  register: pve_lxc_listed
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: pve_templates_lxc | length > 0
+
+- name: Download missing LXC templates
+  ansible.builtin.command:
+    argv: [pveam, download, "{{ pve_templates_storage }}", "{{ item }}"]
+  loop: "{{ pve_templates_lxc }}"
+  when:
+    - pve_templates_lxc | length > 0
+    - (pve_lxc_listed.stdout | default('')) is not search(item | regex_escape)
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Resolve Proxmox import directory for cloud images
+  ansible.builtin.command:
+    argv: [pvesm, path, "{{ pve_templates_storage }}:import/probe.qcow2"]
+  register: pve_import_probe
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: pve_templates_cloud_urls | length > 0
+
+- name: Set cloud image destination directory
+  ansible.builtin.set_fact:
+    pve_cloud_import_dir: "{{ (pve_import_probe.stdout | trim | dirname) if (pve_import_probe is defined and pve_import_probe.rc == 0 and (pve_import_probe.stdout | trim) != '') else '/var/lib/vz/import' }}"
+  when: pve_templates_cloud_urls | length > 0
+
+- name: Ensure cloud image import directory exists
+  ansible.builtin.file:
+    path: "{{ pve_cloud_import_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: pve_templates_cloud_urls | length > 0
+
+- name: Download and verify pinned cloud images
+  ansible.builtin.get_url:
+    url: "{{ (item.split('|'))[0] }}"
+    dest: "{{ pve_cloud_import_dir }}/{{ (item.split('|'))[2] }}"
+    checksum: "sha256:{{ (item.split('|'))[1] }}"
+    mode: "0644"
+  loop: "{{ pve_templates_cloud_urls }}"
+  when: pve_templates_cloud_urls | length > 0

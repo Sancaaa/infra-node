@@ -9,8 +9,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // The files Ansible reads are written from the dashboard's own data, never read
@@ -161,14 +162,7 @@ func CheckVars(vars []Var) error {
 // bare (a port, a switch); everything else is a double-quoted string, which
 // also keeps YAML 1.1's yes, no, on and off from turning into booleans.
 func yamlValue(v string) string {
-	if intRe.MatchString(v) || v == "true" || v == "false" {
-		return v
-	}
-	// "secret:name" is a reference: the variable that holds the decrypted secret.
-	if name, ok := SecretRef(v); ok {
-		return strconv.Quote("{{ " + SecretVar(name) + " }}")
-	}
-	return strconv.Quote(v)
+	return strings.TrimSuffix(yamlEncode(yamlVarNode(v)), "\n")
 }
 
 // ------------------------------------------------------------------ rendering
@@ -318,23 +312,25 @@ func CheckPlaybookName(name string) error {
 // a !vault value, encrypted. Every play can use secret_<name>, so a custom
 // playbook can; which hosts' settings point at a secret is in their host_vars.
 func renderAll(secrets map[string]string) string {
-	var b strings.Builder
-	b.WriteString("---\n" + header + "im_roles: []\n")
+	root := yamlMap(yamlKey("im_roles"), yamlFlowQuotedSeq(nil))
 	names := make([]string, 0, len(secrets))
 	for n := range secrets {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	var secretText string
 	if len(names) > 0 {
-		b.WriteString("\n# Secrets, encrypted with ansible-vault. Their values are not shown anywhere.\n")
-	}
-	for _, n := range names {
-		fmt.Fprintf(&b, "%s: !vault |\n", SecretVar(n))
-		for _, line := range strings.Split(secrets[n], "\n") {
-			b.WriteString("  " + line + "\n")
+		sMap := yamlMap()
+		for _, n := range names {
+			val := strings.TrimSuffix(strings.ReplaceAll(secrets[n], "\r\n", "\n"), "\n") + "\n"
+			sMap.Content = append(sMap.Content,
+				yamlKey(SecretVar(n)),
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!vault", Style: yaml.LiteralStyle, Value: val},
+			)
 		}
+		secretText = "\n# Secrets, encrypted with ansible-vault. Their values are not shown anywhere.\n" + yamlEncode(sMap)
 	}
-	return b.String()
+	return "---\n" + header + yamlEncode(root) + secretText
 }
 
 // rolling is the lines of a play that make it work through the hosts N at a
@@ -430,11 +426,8 @@ func renderHostVars(plan HostPlan, manual []Var, access HostAccess) string {
 	var b strings.Builder
 	b.WriteString("---\n" + header)
 	if len(plan.Roles) > 0 {
-		quoted := make([]string, len(plan.Roles))
-		for i, r := range plan.Roles {
-			quoted[i] = strconv.Quote(r)
-		}
-		fmt.Fprintf(&b, "\n# The profile of this host: its groups' roles and its own.\nim_roles: [%s]\n", strings.Join(quoted, ", "))
+		b.WriteString("\n# The profile of this host: its groups' roles and its own.\n")
+		b.WriteString(yamlEncode(yamlMap(yamlKey("im_roles"), yamlFlowQuotedSeq(plan.Roles))))
 		for _, role := range plan.Roles {
 			keys := make([]string, 0, len(plan.Params[role]))
 			for k := range plan.Params[role] {
@@ -444,47 +437,58 @@ func renderHostVars(plan HostPlan, manual []Var, access HostAccess) string {
 			}
 			sort.Strings(keys)
 			fmt.Fprintf(&b, "\n# %s\n", role)
-			for _, k := range keys {
-				fmt.Fprintf(&b, "%s: %s\n", k, yamlParam(plan.Params[role][k]))
+			if len(keys) > 0 {
+				m := yamlMap()
+				for _, k := range keys {
+					m.Content = append(m.Content, yamlKey(k), yamlParamNode(plan.Params[role][k]))
+				}
+				b.WriteString(yamlEncode(m))
 			}
 		}
 	}
 	if len(access.Add) > 0 || len(access.Remove) > 0 {
 		b.WriteString("\n# SSH access given by the dashboard (the Access page): the keys to have, and the ones it put here before and takes away.\n")
-		fmt.Fprintf(&b, "im_access: %s\nim_access_remove: %s\n", yamlKeys(access.Add), yamlKeys(access.Remove))
+		b.WriteString(yamlEncode(yamlMap(
+			yamlKey("im_access"), accessKeysNode(access.Add),
+			yamlKey("im_access_remove"), accessKeysNode(access.Remove),
+		)))
 	}
 	if len(manual) > 0 {
-		sorted := append([]Var(nil), manual...)
-		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
 		b.WriteString("\n# Variables set on this host.\n")
-		for _, v := range sorted {
-			fmt.Fprintf(&b, "%s: %s\n", v.Key, yamlValue(v.Value))
-		}
+		b.WriteString(yamlEncode(varsMapNode(manual)))
 	}
 	return b.String()
 }
 
-// yamlKeys writes a list of keys as a YAML flow list of maps, in the order given.
-func yamlKeys(keys []AccessKey) string {
-	items := make([]string, len(keys))
+func accessKeysNode(keys []AccessKey) *yaml.Node {
+	items := make([]*yaml.Node, len(keys))
 	for i, k := range keys {
-		items[i] = fmt.Sprintf("{name: %s, key: %s, user: %s}", strconv.Quote(k.Name), strconv.Quote(k.Key), strconv.Quote(k.User))
+		m := yamlMap(
+			yamlKey("name"), yamlQuoted(k.Name),
+			yamlKey("key"), yamlQuoted(k.Key),
+			yamlKey("user"), yamlQuoted(k.User),
+		)
+		m.Style = yaml.FlowStyle
+		items[i] = m
 	}
-	return "[" + strings.Join(items, ", ") + "]"
+	return &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: items}
+}
+
+func varsMapNode(vars []Var) *yaml.Node {
+	sorted := append([]Var(nil), vars...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
+	m := yamlMap()
+	for _, v := range sorted {
+		m.Content = append(m.Content, yamlKey(v.Key), yamlVarNode(v.Value))
+	}
+	return m
 }
 
 func renderVars(vars []Var) string {
 	if len(vars) == 0 {
 		return ""
 	}
-	sorted := append([]Var(nil), vars...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
-	var b strings.Builder
-	b.WriteString("---\n" + header)
-	for _, v := range sorted {
-		fmt.Fprintf(&b, "%s: %s\n", v.Key, yamlValue(v.Value))
-	}
-	return b.String()
+	return "---\n" + header + yamlEncode(varsMapNode(vars))
 }
 
 // ------------------------------------------------------------------ writing

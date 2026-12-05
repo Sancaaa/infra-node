@@ -147,7 +147,7 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/me/sessions", action: ActionSelf, handle: s.mySessions},
 		{pattern: "POST /api/me/sessions/revoke-others", action: ActionSelf, handle: s.revokeOtherSessions},
 
-		{pattern: "GET /api/history", action: ActionView, handle: s.history},
+		{pattern: "GET /api/audit", action: ActionAudit, handle: s.history},
 		{pattern: "GET /api/overview", action: ActionView, handle: s.overview},
 
 		{pattern: "GET /api/ssh-key", action: ActionSettings, handle: s.sshKey},
@@ -167,10 +167,9 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/hosts/{id}/reboot", action: ActionOperate, handle: s.rebootHost},
 		{pattern: "POST /api/hosts/{id}/run", action: ActionRun, handle: s.runCommand},
 
-		// Groups and variables (IM4). Looking at who is in a group is for
-		// everyone; variables and the generated files are an operator's to read,
-		// because a value may be something that is not for every viewer.
-		{pattern: "GET /api/groups", action: ActionView, handle: s.listGroups},
+		// Groups and variables (IM4). Managing and listing groups is for admins;
+		// variables on a host remain readable to operators.
+		{pattern: "GET /api/groups", action: ActionManageGroups, handle: s.listGroups},
 		{pattern: "POST /api/groups", action: ActionManageGroups, handle: s.createGroup},
 		{pattern: "POST /api/groups/{id}/rename", action: ActionManageGroups, handle: s.renameGroup},
 		{pattern: "POST /api/groups/{id}/delete", action: ActionManageGroups, handle: s.deleteGroup},
@@ -210,15 +209,21 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/secrets/{name}/delete", action: ActionSecrets, handle: s.deleteSecret},
 
 		{pattern: "GET /api/playbooks", action: ActionPlaybooks, handle: s.listPlaybooks},
+		{pattern: "GET /api/playbooks/catalog", action: ActionPlaybooks, handle: s.playbookCatalog},
+		{pattern: "POST /api/playbooks/render", action: ActionPlaybooks, handle: s.renderPlaybookBuilder},
 		{pattern: "GET /api/playbooks/{name}", action: ActionPlaybooks, handle: s.getPlaybook},
+		{pattern: "GET /api/playbooks/{name}/export", action: ActionPlaybooks, handle: s.exportPlaybook},
 		{pattern: "POST /api/playbooks", action: ActionPlaybooks, handle: s.savePlaybook},
 		{pattern: "POST /api/playbooks/{name}/delete", action: ActionPlaybooks, handle: s.deletePlaybook},
 		{pattern: "POST /api/playbooks/{name}/run", action: ActionPlaybooks, handle: s.runPlaybook},
 
 		{pattern: "GET /api/ansible", action: ActionView, handle: s.ansibleInfo},
+		{pattern: "GET /api/ansible/export", action: ActionSettings, handle: s.exportAnsibleBundle},
 		{pattern: "POST /api/ansible/ping", action: ActionOperate, handle: s.ansiblePing},
 		{pattern: "POST /api/ansible/facts", action: ActionOperate, handle: s.ansibleFacts},
-		{pattern: "GET /api/code", action: ActionOperate, handle: s.viewCode},
+		// Generated Ansible + Terraform files include custom playbooks, secret names/!vault
+		// blocks, and im_access SSH keys, so reading them is admin-only (OD-43).
+		{pattern: "GET /api/code", action: ActionSettings, handle: s.viewCode},
 
 		// Proxmox settings and Terraform machines (IM7).
 		{pattern: "GET /api/proxmox", action: ActionSettings, handle: s.getProxmox},
@@ -227,12 +232,18 @@ func (s *Server) routes() []route {
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},
+		{pattern: "GET /api/machines/{id}/export", action: ActionManageMachines, handle: s.exportMachine},
 		{pattern: "POST /api/machines/{id}/resize", action: ActionManageMachines, handle: s.resizeMachine},
 		{pattern: "POST /api/machines/{id}/remove", action: ActionManageMachines, handle: s.removeMachine},
 		{pattern: "POST /api/machines/{id}/cancel", action: ActionManageMachines, handle: s.cancelMachine},
 		{pattern: "POST /api/machines/{id}/start", action: ActionOperate, handle: s.startMachine},
 		{pattern: "POST /api/machines/{id}/stop", action: ActionOperate, handle: s.stopMachine},
+		{pattern: "GET /api/machines/{id}/snapshots", action: ActionView, handle: s.listMachineSnapshots},
+		{pattern: "POST /api/machines/{id}/snapshots", action: ActionOperate, handle: s.createMachineSnapshot},
+		{pattern: "POST /api/machines/{id}/snapshots/{snap}/rollback", action: ActionManageMachines, handle: s.rollbackMachineSnapshot},
+		{pattern: "POST /api/machines/{id}/snapshots/{snap}/delete", action: ActionManageMachines, handle: s.deleteMachineSnapshot},
 
+		{pattern: "GET /api/terraform/export", action: ActionManageMachines, handle: s.exportTerraformBundle},
 		{pattern: "POST /api/terraform/plan", action: ActionManageMachines, handle: s.terraformPlan},
 		{pattern: "POST /api/terraform/apply", action: ActionManageMachines, handle: s.terraformApply},
 
@@ -251,6 +262,13 @@ func (s *Server) routes() []route {
 
 		// Addresses of the other dashboards (OD-34).
 		{pattern: "POST /api/settings/links", action: ActionSettings, handle: s.saveLinks},
+
+		// Guardrail policy knobs & read-only topology (OD-43 Stage 3).
+		{pattern: "GET /api/settings/guardrails", action: ActionSettings, handle: s.getGuardrails},
+		{pattern: "POST /api/settings/guardrails", action: ActionSettings, handle: s.saveGuardrails},
+		{pattern: "GET /api/settings/snapshots", action: ActionSettings, handle: s.getSnapshotSettings},
+		{pattern: "POST /api/settings/snapshots", action: ActionSettings, handle: s.saveSnapshotSettings},
+		{pattern: "GET /api/topology", action: ActionView, handle: s.topology},
 
 		{pattern: "GET /api/users", action: ActionManageUsers, handle: s.listUsers},
 		{pattern: "POST /api/users", action: ActionManageUsers, handle: s.createUser},

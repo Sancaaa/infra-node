@@ -1,6 +1,9 @@
 package tf
 
 import (
+	"archive/zip"
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,5 +164,174 @@ func TestDriftExplainImportAndBackups(t *testing.T) {
 	}
 	if CheckBackupID("../terraform.tfstate") == nil {
 		t.Error("path traversal accepted")
+	}
+}
+
+func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
+	files, err := Render(Input{
+		Endpoint:     "https://192.168.5.131:8006",
+		TokenID:      "terraform@pve!infra",
+		Insecure:     true,
+		SSHPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest infra-manager",
+		Machines: map[string]MachineSpec{
+			"web-ct": {
+				Node: "pve", Cores: 1, Memory: 512, DiskGB: 8,
+				Storage: "local-lvm", Bridge: "vmbr0", Template: "local:vztmpl/debian-12.tar.zst",
+				OSType: "debian", IPMode: "dhcp",
+			},
+		},
+		VMs: map[string]VMSpec{
+			"app-clone": {
+				Node: "pve", Cores: 2, Memory: 2048, DiskGB: 20,
+				Storage: "local-lvm", Bridge: "vmbr0", VLANID: 20,
+				DiskInterface: "scsi0", VMSource: "clone", TemplateVMID: 9000,
+				SSHUser: "ubuntu", IPMode: "static", IPCIDR: "192.168.5.61/24", Gateway: "192.168.5.1",
+				DNSServers: []string{"1.1.1.1"},
+			},
+			"db-img": {
+				Node: "pve", Cores: 4, Memory: 4096, DiskGB: 40,
+				Storage: "local-lvm", Bridge: "vmbr0", VLANID: 0,
+				DiskInterface: "virtio0", VMSource: "cloud_image", CloudImage: "local:import/debian-12.qcow2",
+				SSHUser: "debian", IPMode: "dhcp",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainHCL := files["main.tf"]
+	for _, wantSub := range []string{
+		`variable "machines"`,
+		`variable "vms"`,
+		`resource "proxmox_virtual_environment_container" "machine"`,
+		`resource "proxmox_virtual_environment_vm" "vm"`,
+		`output "machines"`,
+		`output "vms"`,
+		`agent {`,
+		`enabled = true`,
+		`username = each.value.ssh_user`,
+		`vlan_id = each.value.vlan_id > 0 ? each.value.vlan_id : null`,
+		`file_id      = each.value.vm_source == "cloud_image" ? each.value.cloud_image : null`,
+		`vm_id = each.value.template_vm_id`,
+	} {
+		if !strings.Contains(mainHCL, wantSub) {
+			t.Errorf("main.tf missing %q", wantSub)
+		}
+	}
+	tfvars := files["machines.auto.tfvars.json"]
+	for _, wantSub := range []string{`"web-ct"`, `"app-clone"`, `"db-img"`, `"vm_source": "clone"`, `"template_vm_id": 9000`, `"vm_source": "cloud_image"`, `"cloud_image": "local:import/debian-12.qcow2"`, `"ssh_user": "ubuntu"`, `"vlan_id": 20`, `"dns_servers": []`} {
+		if !strings.Contains(tfvars, wantSub) {
+			t.Errorf("tfvars missing %q:\n%s", wantSub, tfvars)
+		}
+	}
+
+	// ParseState reads both outputs.machines and outputs.vms.
+	stateRaw := `{
+		"values": {
+			"outputs": {
+				"machines": {"value": {"web-ct": {"vm_id": 101, "node_name": "pve", "ipv4": "192.168.5.50/24"}}},
+				"vms": {"value": {"app-clone": {"vm_id": 201, "node_name": "pve", "ipv4": "192.168.5.61"}}}
+			}
+		}
+	}`
+	st, err := ParseState([]byte(stateRaw))
+	if err != nil || st["web-ct"].VMID != 101 || st["app-clone"].VMID != 201 || st["app-clone"].IPv4 != "192.168.5.61" {
+		t.Fatalf("ParseState multi: %+v %v", st, err)
+	}
+
+	// PlainSummary uses VM/machine wording appropriately.
+	vmPlan := &Plan{Summary: Summary{Add: 1}, Changes: []Change{{Address: `proxmox_virtual_environment_vm.vm["app-clone"]`, Action: "create"}}}
+	if got := PlainSummary(vmPlan); got != "1 VM will be created." {
+		t.Errorf("PlainSummary VM = %q", got)
+	}
+	mixedPlan := &Plan{Summary: Summary{Add: 2}, Changes: []Change{
+		{Address: `proxmox_virtual_environment_container.machine["web-ct"]`, Action: "create"},
+		{Address: `proxmox_virtual_environment_vm.vm["app-clone"]`, Action: "create"},
+	}}
+	if got := PlainSummary(mixedPlan); got != "2 machines will be created." {
+		t.Errorf("PlainSummary mixed = %q", got)
+	}
+
+	// Drift explanation & VM import block.
+	vd := ExplainDrift(Change{
+		Address: `proxmox_virtual_environment_vm.vm["app-clone"]`,
+		Action:  "update",
+		Attributes: []AttrChange{
+			{Path: "network_device[0].vlan_id", Before: "20", After: "30"},
+		},
+	})
+	if vd.Machine != "app-clone" || !strings.Contains(vd.Sentence, "VLAN 20 → 30") {
+		t.Errorf("ExplainDrift VM = %+v", vd)
+	}
+	impDir := t.TempDir()
+	if err := WriteImportForKind(impDir, "vm", "app-clone", "pve", 201); err != nil {
+		t.Fatal(err)
+	}
+	impRaw, _ := os.ReadFile(filepath.Join(impDir, "imports.tf"))
+	if !strings.Contains(string(impRaw), `proxmox_virtual_environment_vm.vm["app-clone"]`) || !strings.Contains(string(impRaw), `"pve/201"`) {
+		t.Errorf("VM imports.tf:\n%s", impRaw)
+	}
+
+	// Standalone Terraform .zip export includes all 7 files and never includes secrets/state/server paths.
+	archive, err := ExportBundle(ExportInput{
+		BundleName: "infra-node-terraform",
+		Endpoint:   "https://192.168.5.131:8006",
+		TokenID:    "terraform@pve!infra",
+		Insecure:   true,
+		Machines: map[string]MachineSpec{
+			"web-ct": {
+				Node: "pve", Cores: 1, Memory: 512, DiskGB: 8,
+				Storage: "local-lvm", Bridge: "vmbr0", Template: "local:vztmpl/debian-12.tar.zst",
+				OSType: "debian", IPMode: "dhcp",
+			},
+		},
+		VMs: map[string]VMSpec{
+			"app-clone": {
+				Node: "pve", Cores: 2, Memory: 2048, DiskGB: 20,
+				Storage: "local-lvm", Bridge: "vmbr0", VLANID: 20,
+				DiskInterface: "scsi0", VMSource: "clone", TemplateVMID: 9000,
+				SSHUser: "ubuntu", IPMode: "static", IPCIDR: "192.168.5.61/24", Gateway: "192.168.5.1",
+				DNSServers: []string{"1.1.1.1"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFiles := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotFiles[f.Name] = string(b)
+	}
+	for _, need := range []string{"README.md", "versions.tf", "provider.tf", "variables.tf", "main.tf", "outputs.tf", "terraform.tfvars.example"} {
+		if _, ok := gotFiles[need]; !ok {
+			t.Errorf("export missing %s", need)
+		}
+	}
+	for name, content := range gotFiles {
+		low := strings.ToLower(name)
+		if strings.Contains(low, "tfstate") || strings.Contains(low, "backup") || strings.Contains(low, "id_ed25519") {
+			t.Errorf("unexpected sensitive file in zip: %s", name)
+		}
+		if strings.Contains(content, "proxmox.tfvars.json") || strings.Contains(content, "BEGIN OPENSSH PRIVATE KEY") {
+			t.Errorf("exported file %s leaked server secret path or key", name)
+		}
+	}
+	if !strings.Contains(gotFiles["terraform.tfvars.example"], `"CHANGE_ME_PROXMOX_API_TOKEN_SECRET"`) ||
+		!strings.Contains(gotFiles["terraform.tfvars.example"], `"app-clone"`) ||
+		!strings.Contains(gotFiles["terraform.tfvars.example"], `"web-ct"`) {
+		t.Errorf("terraform.tfvars.example:\n%s", gotFiles["terraform.tfvars.example"])
 	}
 }

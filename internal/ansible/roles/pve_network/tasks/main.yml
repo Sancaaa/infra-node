@@ -1,0 +1,27 @@
+---
+- name: Refuse touching vmbr0 or primary management interface
+  ansible.builtin.assert:
+    that:
+      - pve_network_bridge != 'vmbr0'
+      - pve_network_ports == 'none' or pve_network_ports != (ansible_default_ipv4.interface | default(''))
+    fail_msg: "Refusing to modify vmbr0 or the active management interface carrying SSH."
+    quiet: true
+  when: pve_network_bridge | length > 0
+
+- name: Ensure /etc/network/interfaces includes interfaces.d
+  ansible.builtin.lineinfile:
+    path: /etc/network/interfaces
+    regexp: '^\s*source\s+/etc/network/interfaces\.d/\*'
+    line: 'source /etc/network/interfaces.d/*'
+  when: pve_network_bridge | length > 0
+
+- name: Write secondary bridge configuration
+  ansible.builtin.template:
+    src: im-bridges.cfg.j2
+    dest: /etc/network/interfaces.d/im-bridges.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "ifquery -i %s {{ pve_network_bridge }}"
+  when: pve_network_bridge | length > 0
+  notify: Reload networking

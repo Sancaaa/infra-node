@@ -15,29 +15,69 @@ var (
 	ErrNameIsMachine    = errors.New("A machine already has that name.")
 )
 
-// Machine is a Proxmox LXC container managed by Terraform (IM7).
+const (
+	MachineKindLXC = "lxc"
+	MachineKindVM  = "vm"
+)
+
+// MachineExtra holds blueprint and QEMU VM parameters stored in machines.extra_json.
+type MachineExtra struct {
+	Blueprint     string   `json:"blueprint,omitempty"`
+	VMSource      string   `json:"vm_source,omitempty"`       // "clone" | "cloud_image"
+	TemplateVMID  int      `json:"template_vm_id,omitempty"`  // source VM template ID when vm_source == "clone"
+	CloudImage    string   `json:"cloud_image,omitempty"`     // volid when vm_source == "cloud_image"
+	SSHUser       string   `json:"ssh_user,omitempty"`        // cloud-init SSH user (e.g. ubuntu, debian)
+	VLANID        int      `json:"vlan_id,omitempty"`         // optional VLAN tag (1-4094)
+	DiskInterface string   `json:"disk_interface,omitempty"`  // e.g. scsi0, virtio0
+	DNSServers    []string `json:"dns_servers,omitempty"`     // optional cloud-init DNS servers
+}
+
+func (e MachineExtra) isZero() bool {
+	return e.Blueprint == "" && e.VMSource == "" && e.TemplateVMID == 0 &&
+		e.CloudImage == "" && e.SSHUser == "" && e.VLANID == 0 &&
+		e.DiskInterface == "" && len(e.DNSServers) == 0
+}
+
+// Machine is a Proxmox LXC container or QEMU VM managed by Terraform (IM7, OD-43).
 type Machine struct {
-	ID            int64   `json:"id"`
-	Name          string  `json:"name"`
-	Node          string  `json:"node"`
-	VMID          int     `json:"vm_id"`
-	Cores         int     `json:"cores"`
-	MemoryMB      int     `json:"memory_mb"`
-	DiskGB        int     `json:"disk_gb"`
-	Storage       string  `json:"storage"`
-	Bridge        string  `json:"bridge"`
-	Template      string  `json:"template"`
-	IPMode        string  `json:"ip_mode"`
-	IPCIDR        string  `json:"ip_cidr,omitempty"`
-	Gateway       string  `json:"gateway,omitempty"`
-	AutoConfigure bool    `json:"auto_configure"`
-	GroupIDs      []int64 `json:"group_ids"`
-	HostID        int64   `json:"host_id,omitempty"`
-	IPResolved    string  `json:"ip_resolved,omitempty"`
-	AppliedSpec   string  `json:"-"` // "cores:memory_mb:disk_gb" of the last apply
-	AppliedAt     int64   `json:"applied_at,omitempty"`
-	PendingDelete bool    `json:"pending_delete,omitempty"`
-	CreatedAt     int64   `json:"created_at"`
+	ID            int64        `json:"id"`
+	Name          string       `json:"name"`
+	Kind          string       `json:"kind"`
+	Node          string       `json:"node"`
+	VMID          int          `json:"vm_id"`
+	Cores         int          `json:"cores"`
+	MemoryMB      int          `json:"memory_mb"`
+	DiskGB        int          `json:"disk_gb"`
+	Storage       string       `json:"storage"`
+	Bridge        string       `json:"bridge"`
+	Template      string       `json:"template"`
+	IPMode        string       `json:"ip_mode"`
+	IPCIDR        string       `json:"ip_cidr,omitempty"`
+	Gateway       string       `json:"gateway,omitempty"`
+	AutoConfigure bool         `json:"auto_configure"`
+	GroupIDs      []int64      `json:"group_ids"`
+	HostID        int64        `json:"host_id,omitempty"`
+	IPResolved    string       `json:"ip_resolved,omitempty"`
+	ExtraJSON     string       `json:"-"`
+	Extra         MachineExtra `json:"extra,omitempty"`
+	AppliedSpec   string       `json:"-"` // "cores:memory_mb:disk_gb" of the last apply
+	AppliedAt     int64        `json:"applied_at,omitempty"`
+	PendingDelete bool         `json:"pending_delete,omitempty"`
+	CreatedAt     int64        `json:"created_at"`
+}
+
+func (m Machine) EffectiveKind() string {
+	if m.Kind == MachineKindVM {
+		return MachineKindVM
+	}
+	return MachineKindLXC
+}
+
+func (m Machine) EffectiveSSHUser() string {
+	if u := strings.TrimSpace(m.Extra.SSHUser); u != "" {
+		return u
+	}
+	return "root"
 }
 
 // MachineRef identifies the machine that owns a host (for the Hosts page).
@@ -64,9 +104,9 @@ func (m Machine) HasPendingChange() bool {
 	return m.AppliedAt == 0 || m.PendingDelete || m.SizeSpec() != m.AppliedSpec
 }
 
-const machineColumns = `id, name, node, vm_id, cores, memory_mb, disk_gb,
+const machineColumns = `id, name, kind, node, vm_id, cores, memory_mb, disk_gb,
 	storage, bridge, template, ip_mode, ip_cidr, gateway,
-	auto_configure, group_ids, host_id, ip_resolved, applied_spec, applied_at, pending_delete, created_at`
+	auto_configure, group_ids, host_id, ip_resolved, extra_json, applied_spec, applied_at, pending_delete, created_at`
 
 func scanMachine(row hostScanner) (Machine, error) {
 	var m Machine
@@ -74,12 +114,15 @@ func scanMachine(row hostScanner) (Machine, error) {
 	var groupJSON string
 	var hostID sql.NullInt64
 	err := row.Scan(
-		&m.ID, &m.Name, &m.Node, &m.VMID, &m.Cores, &m.MemoryMB, &m.DiskGB,
+		&m.ID, &m.Name, &m.Kind, &m.Node, &m.VMID, &m.Cores, &m.MemoryMB, &m.DiskGB,
 		&m.Storage, &m.Bridge, &m.Template, &m.IPMode, &m.IPCIDR, &m.Gateway,
-		&autoCfg, &groupJSON, &hostID, &m.IPResolved, &m.AppliedSpec, &m.AppliedAt, &pendingDel, &m.CreatedAt,
+		&autoCfg, &groupJSON, &hostID, &m.IPResolved, &m.ExtraJSON, &m.AppliedSpec, &m.AppliedAt, &pendingDel, &m.CreatedAt,
 	)
 	if err != nil {
 		return Machine{}, err
+	}
+	if m.Kind == "" {
+		m.Kind = MachineKindLXC
 	}
 	m.AutoConfigure, m.PendingDelete = autoCfg == 1, pendingDel == 1
 	if hostID.Valid {
@@ -88,6 +131,9 @@ func scanMachine(row hostScanner) (Machine, error) {
 	m.GroupIDs = []int64{}
 	if groupJSON != "" {
 		_ = json.Unmarshal([]byte(groupJSON), &m.GroupIDs)
+	}
+	if m.ExtraJSON != "" {
+		_ = json.Unmarshal([]byte(m.ExtraJSON), &m.Extra)
 	}
 	return m, nil
 }
@@ -144,15 +190,23 @@ func CreateMachine(db *sql.DB, m Machine, now time.Time) (Machine, error) {
 	if m.GroupIDs == nil {
 		m.GroupIDs = []int64{}
 	}
+	m.Kind = m.EffectiveKind()
+	if m.ExtraJSON == "" && !m.Extra.isZero() {
+		raw, err := json.Marshal(m.Extra)
+		if err != nil {
+			return Machine{}, fmt.Errorf("encode machine extra: %w", err)
+		}
+		m.ExtraJSON = string(raw)
+	}
 	groupJSON, _ := json.Marshal(m.GroupIDs)
 	res, err := db.Exec(`INSERT INTO machines (
-		name, node, vm_id, cores, memory_mb, disk_gb,
+		name, kind, node, vm_id, cores, memory_mb, disk_gb,
 		storage, bridge, template, ip_mode, ip_cidr, gateway,
-		auto_configure, group_ids, ip_resolved, applied_spec, applied_at, pending_delete, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.Name, m.Node, m.VMID, m.Cores, m.MemoryMB, m.DiskGB,
+		auto_configure, group_ids, ip_resolved, extra_json, applied_spec, applied_at, pending_delete, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.Name, m.Kind, m.Node, m.VMID, m.Cores, m.MemoryMB, m.DiskGB,
 		m.Storage, m.Bridge, m.Template, m.IPMode, m.IPCIDR, m.Gateway,
-		b2i(m.AutoConfigure), string(groupJSON), m.IPResolved, m.AppliedSpec, m.AppliedAt, b2i(m.PendingDelete), now.Unix())
+		b2i(m.AutoConfigure), string(groupJSON), m.IPResolved, m.ExtraJSON, m.AppliedSpec, m.AppliedAt, b2i(m.PendingDelete), now.Unix())
 	if isUniqueViolation(err) {
 		return Machine{}, ErrMachineNameTaken
 	}
@@ -168,6 +222,17 @@ func CreateMachine(db *sql.DB, m Machine, now time.Time) (Machine, error) {
 
 func GetMachine(db *sql.DB, id int64) (Machine, error) {
 	m, err := scanMachine(db.QueryRow(`SELECT `+machineColumns+` FROM machines WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Machine{}, ErrNotFound
+	}
+	if err != nil {
+		return Machine{}, fmt.Errorf("read the machine: %w", err)
+	}
+	return m, nil
+}
+
+func GetMachineByName(db *sql.DB, name string) (Machine, error) {
+	m, err := scanMachine(db.QueryRow(`SELECT `+machineColumns+` FROM machines WHERE name = ?`, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, ErrNotFound
 	}

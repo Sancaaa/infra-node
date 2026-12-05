@@ -1,0 +1,55 @@
+---
+- name: List existing Proxmox roles, users, and ACLs
+  ansible.builtin.command:
+    argv: [pveum, "{{ item }}", list, --output-format, json]
+  loop: [role, user, acl]
+  register: pve_acc_lists
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Parse Proxmox access state
+  ansible.builtin.set_fact:
+    pve_acc_roles: "{{ pve_acc_lists.results[0].stdout | from_json }}"
+    pve_acc_users: "{{ pve_acc_lists.results[1].stdout | from_json }}"
+    pve_acc_acls: "{{ pve_acc_lists.results[2].stdout | from_json }}"
+    pve_acc_privs_csv: "{{ pve_access_privs | sort | join(',') }}"
+  no_log: true
+
+- name: Determine Proxmox access changes needed
+  ansible.builtin.set_fact:
+    pve_acc_cur_role: "{{ (pve_acc_roles | selectattr('roleid', 'equalto', pve_access_role) | list) }}"
+    pve_acc_has_user: "{{ (pve_acc_users | selectattr('userid', 'equalto', pve_access_user) | list | length) > 0 }}"
+    pve_acc_has_acl: "{{ (pve_acc_acls | selectattr('path', 'equalto', pve_access_path) | selectattr('ugid', 'equalto', pve_access_user) | selectattr('roleid', 'equalto', pve_access_role) | list | length) > 0 }}"
+  no_log: true
+
+- name: Create least-privilege Proxmox role
+  ansible.builtin.command:
+    argv: [pveum, role, add, "{{ pve_access_role }}", --privs, "{{ pve_acc_privs_csv }}"]
+  no_log: true
+  when: (pve_acc_cur_role | length) == 0 and not ansible_check_mode
+  changed_when: true
+
+- name: Update least-privilege Proxmox role privileges
+  ansible.builtin.command:
+    argv: [pveum, role, modify, "{{ pve_access_role }}", --privs, "{{ pve_acc_privs_csv }}"]
+  no_log: true
+  when:
+    - (pve_acc_cur_role | length) > 0
+    - ((pve_acc_cur_role[0].privs | default('') | split(',') | sort | join(',')) != pve_acc_privs_csv)
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Create Proxmox API user
+  ansible.builtin.command:
+    argv: [pveum, user, add, "{{ pve_access_user }}", --comment, "Managed by infra-node"]
+  no_log: true
+  when: not pve_acc_has_user and not ansible_check_mode
+  changed_when: true
+
+- name: Ensure ACL grants role to Proxmox user
+  ansible.builtin.command:
+    argv: [pveum, acl, modify, "{{ pve_access_path }}", --roles, "{{ pve_access_role }}", --users, "{{ pve_access_user }}"]
+  no_log: true
+  when: not pve_acc_has_acl and not ansible_check_mode
+  changed_when: true

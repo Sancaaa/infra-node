@@ -82,6 +82,80 @@ func TestValidation(t *testing.T) {
 	if cidr, ip, gw, err := CheckIPConfig("dhcp", "", ""); err != nil || cidr != "" || ip != "" || gw != "" {
 		t.Errorf("CheckIPConfig dhcp: %q %q %q %v", cidr, ip, gw, err)
 	}
+
+	// Stage 2 VM validations.
+	if err := CheckSSHUser("ubuntu"); err != nil {
+		t.Errorf("CheckSSHUser valid: %v", err)
+	}
+	for _, bad := range []string{"", "Root", "1user", "user name", "a;rm"} {
+		if err := CheckSSHUser(bad); err == nil {
+			t.Errorf("CheckSSHUser(%q) accepted", bad)
+		}
+	}
+	if err := CheckVMSource("clone"); err != nil {
+		t.Errorf("CheckVMSource clone: %v", err)
+	}
+	if err := CheckVMSource("cloud_image"); err != nil {
+		t.Errorf("CheckVMSource cloud_image: %v", err)
+	}
+	if err := CheckVMSource("iso"); err == nil {
+		t.Error("CheckVMSource iso accepted")
+	}
+	if err := CheckTemplateVMID(9000); err != nil {
+		t.Errorf("CheckTemplateVMID 9000: %v", err)
+	}
+	if err := CheckTemplateVMID(99); err == nil {
+		t.Error("CheckTemplateVMID 99 accepted")
+	}
+	for _, ok := range []string{"local:import/ubuntu-24.04.qcow2", "local:iso/debian-12.img", "nas:import/alma.raw"} {
+		if err := CheckCloudImage(ok); err != nil {
+			t.Errorf("CheckCloudImage(%q): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "local:iso/installer.iso", "local:import/../secret.qcow2", "local:vztmpl/ct.tar.zst"} {
+		if err := CheckCloudImage(bad); err == nil {
+			t.Errorf("CheckCloudImage(%q) accepted", bad)
+		}
+	}
+	for _, ok := range []int{0, 1, 20, 4094} {
+		if err := CheckVLANID(ok); err != nil {
+			t.Errorf("CheckVLANID(%d): %v", ok, err)
+		}
+	}
+	for _, bad := range []int{-1, 4095} {
+		if err := CheckVLANID(bad); err == nil {
+			t.Errorf("CheckVLANID(%d) accepted", bad)
+		}
+	}
+	for _, ok := range []string{"scsi0", "virtio0", "sata1"} {
+		if err := CheckDiskInterface(ok); err != nil {
+			t.Errorf("CheckDiskInterface(%q): %v", ok, err)
+		}
+	}
+	if err := CheckDiskInterface("ide9"); err == nil {
+		t.Error("CheckDiskInterface ide9 accepted")
+	}
+	if dns, err := CheckDNSServers([]string{"1.1.1.1", " 8.8.8.8 "}); err != nil || len(dns) != 2 {
+		t.Errorf("CheckDNSServers valid: %v %v", dns, err)
+	}
+	if _, err := CheckDNSServers([]string{"not-an-ip"}); err == nil {
+		t.Error("CheckDNSServers invalid accepted")
+	}
+	if err := ValidateVMSpec("app-vm", VMSpec{
+		Node: "pve", Cores: 2, Memory: 2048, DiskGB: 20, Storage: "local-lvm", Bridge: "vmbr0",
+		VLANID: 100, DiskInterface: "scsi0", VMSource: "clone", TemplateVMID: 9000,
+		SSHUser: "ubuntu", IPMode: "static", IPCIDR: "192.168.5.60/24", Gateway: "192.168.5.1",
+		DNSServers: []string{"1.1.1.1"},
+	}); err != nil {
+		t.Errorf("ValidateVMSpec valid clone: %v", err)
+	}
+	if err := ValidateVMSpec("app-vm", VMSpec{
+		Node: "pve", Cores: 2, Memory: 2048, DiskGB: 20, Storage: "local-lvm", Bridge: "vmbr0",
+		VLANID: 5000, DiskInterface: "scsi0", VMSource: "cloud_image", CloudImage: "local:import/ubuntu.qcow2",
+		SSHUser: "ubuntu", IPMode: "dhcp",
+	}); err == nil {
+		t.Error("ValidateVMSpec bad VLAN accepted")
+	}
 }
 
 func TestSaveAndLoadTokenSecret(t *testing.T) {
@@ -140,12 +214,19 @@ func TestProxmoxClientDiscoverAndPower(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":[{"node":"pve","status":"online"},{"node":"pve2","status":"offline"}]}`))
 		case "/api2/json/nodes/pve/storage":
 			_, _ = w.Write([]byte(`{"data":[
-				{"storage":"local","type":"dir","content":"vztmpl,iso","active":1,"enabled":1},
+				{"storage":"local","type":"dir","content":"vztmpl,iso,import","active":1,"enabled":1},
 				{"storage":"local-lvm","type":"lvmthin","content":"rootdir,images","active":1,"enabled":1,"avail":50000,"total":100000},
 				{"storage":"disabled-st","type":"dir","content":"rootdir","active":1,"enabled":0}
 			]}`))
 		case "/api2/json/nodes/pve/storage/local/content":
-			_, _ = w.Write([]byte(`{"data":[{"volid":"local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst","size":12345}]}`))
+			switch r.URL.Query().Get("content") {
+			case "import":
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:import/ubuntu-24.04-cloudimg.qcow2","size":54321}]}`))
+			case "iso":
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:iso/debian-12.iso"},{"volid":"local:iso/debian-12-cloud.img"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst","size":12345}]}`))
+			}
 		case "/api2/json/nodes/pve/network":
 			_, _ = w.Write([]byte(`{"data":[{"iface":"vmbr0","type":"bridge","cidr":"192.168.5.131/24","gateway":"192.168.5.1"},{"iface":"eth0","type":"eth"}]}`))
 		case "/api2/json/nodes/pve/lxc":
@@ -155,6 +236,20 @@ func TestProxmoxClientDiscoverAndPower(t *testing.T) {
 		case "/api2/json/nodes/pve/lxc/101/status/start":
 			_, _ = w.Write([]byte(`{"data":"UPID:pve:0001:start"}`))
 		case "/api2/json/nodes/pve/lxc/101/status/shutdown":
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0002:stop"}`))
+		case "/api2/json/nodes/pve/qemu":
+			_, _ = w.Write([]byte(`{"data":[
+				{"vmid":9000,"name":"ubuntu-2404-tmpl","status":"stopped","template":1},
+				{"vmid":201,"name":"app-vm","status":"running","template":0}
+			]}`))
+		case "/api2/json/nodes/pve/qemu/201/agent/network-get-interfaces":
+			_, _ = w.Write([]byte(`{"data":{"result":[
+				{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1","ip-address-type":"ipv4"}]},
+				{"name":"ens18","ip-addresses":[{"ip-address":"192.168.5.60","ip-address-type":"ipv4"},{"ip-address":"fe80::1","ip-address-type":"ipv6"}]}
+			]}}`))
+		case "/api2/json/nodes/pve/qemu/201/status/start":
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0001:start"}`))
+		case "/api2/json/nodes/pve/qemu/201/status/shutdown":
 			_, _ = w.Write([]byte(`{"data":"UPID:pve:0002:stop"}`))
 		case "/api2/json/nodes/pve/tasks/UPID:pve:0001:start/status", "/api2/json/nodes/pve/tasks/UPID:pve:0002:stop/status":
 			taskPolls++
@@ -197,6 +292,15 @@ func TestProxmoxClientDiscoverAndPower(t *testing.T) {
 	if len(d.Templates) != 1 || !strings.Contains(d.Templates[0].VolID, "debian-12") {
 		t.Fatalf("templates: %+v", d.Templates)
 	}
+	if len(d.VMStorages) != 1 || d.VMStorages[0].Name != "local-lvm" {
+		t.Fatalf("vm storages: %+v", d.VMStorages)
+	}
+	if len(d.VMTemplates) != 1 || d.VMTemplates[0].VMID != 9000 || d.VMTemplates[0].Name != "ubuntu-2404-tmpl" {
+		t.Fatalf("vm templates: %+v", d.VMTemplates)
+	}
+	if len(d.CloudImages) != 2 || strings.Contains(d.CloudImages[0].VolID+d.CloudImages[1].VolID, ".iso") {
+		t.Fatalf("cloud images (must exclude .iso): %+v", d.CloudImages)
+	}
 
 	cts, err := c.ListContainers(context.Background(), "pve")
 	if err != nil || len(cts) != 1 || cts[0].VMID != 101 || cts[0].Status != "running" {
@@ -211,5 +315,125 @@ func TestProxmoxClientDiscoverAndPower(t *testing.T) {
 	}
 	if err := c.StopContainer(context.Background(), "pve", 101); err != nil {
 		t.Errorf("StopContainer: %v", err)
+	}
+
+	vms, err := c.ListVMs(context.Background(), "pve")
+	if err != nil || len(vms) != 2 || vms[1].VMID != 201 || vms[1].Status != "running" || vms[1].Template {
+		t.Fatalf("ListVMs: %+v %v", vms, err)
+	}
+	vmIPs, err := c.VMInterfaces(context.Background(), "pve", 201)
+	if err != nil || len(vmIPs) != 1 || vmIPs[0] != "192.168.5.60" {
+		t.Fatalf("VMInterfaces: %+v %v", vmIPs, err)
+	}
+	if err := c.StartVM(context.Background(), "pve", 201); err != nil {
+		t.Errorf("StartVM: %v", err)
+	}
+	if err := c.StopVM(context.Background(), "pve", 201); err != nil {
+		t.Errorf("StopVM: %v", err)
+	}
+}
+
+func TestProxmoxSnapshots(t *testing.T) {
+	for _, ok := range []string{"pre-upgrade", "a", "snap_2026-12-05", strings.Repeat("a", 40)} {
+		if err := CheckSnapshotName(ok); err != nil {
+			t.Errorf("CheckSnapshotName(%q): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "current", "CURRENT", "1bad", "-bad", "bad name", "bad/snap", strings.Repeat("a", 41)} {
+		if err := CheckSnapshotName(bad); err == nil {
+			t.Errorf("CheckSnapshotName(%q) accepted", bad)
+		}
+	}
+
+	if msg := explainSnapshotErr(context.DeadlineExceeded); msg == nil || msg.Error() != context.DeadlineExceeded.Error() {
+		t.Errorf("unexpected explainSnapshotErr for unrelated error: %v", msg)
+	}
+
+	const tokenID = "terraform@pve!infra"
+	const secret = "snap-test-secret"
+	var gotVMState bool
+	var createdPaths []string
+	var rolledBack, deleted string
+	taskPolls := 0
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve/lxc/101/snapshot":
+			_, _ = w.Write([]byte(`{"data":[{"name":"current","description":"You are here!"},{"name":"im-pre-patch-20261205-000001","snaptime":1700000001,"description":"auto"},{"name":"manual-1","snaptime":1700000010}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/pve/qemu/201/snapshot":
+			_ = r.ParseForm()
+			gotVMState = r.FormValue("vmstate") == "1"
+			createdPaths = append(createdPaths, r.URL.Path+":"+r.FormValue("snapname"))
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0001:snapcreate"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/pve/lxc/101/snapshot":
+			_ = r.ParseForm()
+			if r.FormValue("vmstate") != "" {
+				t.Errorf("unexpected vmstate on LXC snapshot: %q", r.FormValue("vmstate"))
+			}
+			createdPaths = append(createdPaths, r.URL.Path+":"+r.FormValue("snapname"))
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0001:snapcreate"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/pve/lxc/101/snapshot/manual-1/rollback":
+			rolledBack = "lxc/101/manual-1"
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0002:snaprb"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api2/json/nodes/pve/qemu/201/snapshot/old-snap":
+			deleted = "qemu/201/old-snap"
+			_, _ = w.Write([]byte(`{"data":"UPID:pve:0003:snapdel"}`))
+		case strings.HasPrefix(r.URL.Path, "/api2/json/nodes/pve/tasks/"):
+			taskPolls++
+			_, _ = w.Write([]byte(`{"data":{"status":"stopped","exitstatus":"OK"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api2/json/nodes/pve/lxc/102/snapshot":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("Feature 'snapshot' is not supported for 'local:102/vm-102-disk-0.raw'"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewProxmoxClient(ProxmoxConfig{Endpoint: srv.URL, TokenID: tokenID, TokenSecret: secret, Insecure: true})
+	c.TaskPoll = 2 * time.Millisecond
+
+	snaps, err := c.ListSnapshots(context.Background(), "pve", "lxc", 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) != 2 || snaps[0].Name != "manual-1" || snaps[1].Name != "im-pre-patch-20261205-000001" {
+		t.Fatalf("ListSnapshots (must filter 'current' and sort newest-first): %+v", snaps)
+	}
+
+	if err := c.CreateSnapshot(context.Background(), "pve", "vm", 201, "before-edit", "note", true); err != nil {
+		t.Fatal(err)
+	}
+	if !gotVMState {
+		t.Error("expected vmstate=1 for VM snapshot")
+	}
+	if err := c.CreateSnapshot(context.Background(), "pve", "lxc", 101, "ct-snap", "note", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(createdPaths) != 2 {
+		t.Fatalf("createdPaths: %v", createdPaths)
+	}
+
+	if err := c.RollbackSnapshot(context.Background(), "pve", "lxc", 101, "manual-1"); err != nil {
+		t.Fatal(err)
+	}
+	if rolledBack != "lxc/101/manual-1" {
+		t.Errorf("rolledBack = %q", rolledBack)
+	}
+
+	if err := c.DeleteSnapshot(context.Background(), "pve", "qemu", 201, "old-snap"); err != nil {
+		t.Fatal(err)
+	}
+	if deleted != "qemu/201/old-snap" {
+		t.Errorf("deleted = %q", deleted)
+	}
+	if taskPolls != 4 {
+		t.Errorf("expected 4 waitTask polls, got %d", taskPolls)
+	}
+
+	err = c.CreateSnapshot(context.Background(), "pve", "lxc", 102, "fail-snap", "", false)
+	if err == nil || !strings.Contains(err.Error(), "storage backend") || !strings.Contains(err.Error(), "Proxmox snapshots") {
+		t.Errorf("expected plain-English snapshot error, got: %v", err)
 	}
 }

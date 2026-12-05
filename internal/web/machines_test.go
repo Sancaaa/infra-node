@@ -1,9 +1,13 @@
 package web
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"infra-node/internal/remote"
 	"infra-node/internal/remote/remotetest"
 	"infra-node/internal/store"
@@ -236,19 +241,25 @@ exit 1
 `
 
 type fakeProxmox struct {
-	srv    *httptest.Server
-	secret string
-	mu     sync.Mutex
-	states map[int]string // vmid -> running / stopped
-	names  map[int]string
+	srv      *httptest.Server
+	secret   string
+	mu       sync.Mutex
+	states   map[int]string // vmid -> running / stopped (LXC)
+	names    map[int]string
+	vmStates map[int]string // vmid -> running / stopped (QEMU VM)
+	vmNames  map[int]string
+	vmIPs    map[int]string
 }
 
 func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 	t.Helper()
 	fp := &fakeProxmox{
-		secret: secret,
-		states: map[int]string{101: "running", 102: "running"},
-		names:  map[int]string{101: "web-1", 102: "web-2"},
+		secret:   secret,
+		states:   map[int]string{101: "running", 102: "running"},
+		names:    map[int]string{101: "web-1", 102: "web-2"},
+		vmStates: map[int]string{201: "running", 202: "running"},
+		vmNames:  map[int]string{201: "app-vm", 202: "db-vm"},
+		vmIPs:    map[int]string{201: "192.168.5.61"},
 	}
 	wantAuth := "PVEAPIToken=" + tokenID + "=" + secret
 	fp.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,11 +276,18 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 			_, _ = w.Write([]byte(`{"data":[{"node":"pve","status":"online"}]}`))
 		case "/api2/json/nodes/pve/storage":
 			_, _ = w.Write([]byte(`{"data":[
-				{"storage":"local","type":"dir","content":"vztmpl,iso","active":1,"enabled":1},
+				{"storage":"local","type":"dir","content":"vztmpl,iso,import","active":1,"enabled":1},
 				{"storage":"local-lvm","type":"lvmthin","content":"rootdir,images","active":1,"enabled":1}
 			]}`))
 		case "/api2/json/nodes/pve/storage/local/content":
-			_, _ = w.Write([]byte(`{"data":[{"volid":"local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst","size":12345}]}`))
+			switch r.URL.Query().Get("content") {
+			case "import":
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:import/debian-12-cloud.qcow2","size":54321}]}`))
+			case "iso":
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:iso/ubuntu.iso"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"data":[{"volid":"local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst","size":12345}]}`))
+			}
 		case "/api2/json/nodes/pve/network":
 			_, _ = w.Write([]byte(`{"data":[{"iface":"vmbr0","type":"bridge","cidr":"192.168.5.131/24","gateway":"192.168.5.1"}]}`))
 		case "/api2/json/nodes/pve/lxc":
@@ -277,6 +295,16 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 			var list []map[string]any
 			for vmid, status := range fp.states {
 				list = append(list, map[string]any{"vmid": vmid, "name": fp.names[vmid], "status": status})
+			}
+			fp.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
+		case "/api2/json/nodes/pve/qemu":
+			fp.mu.Lock()
+			list := []map[string]any{
+				{"vmid": 9000, "name": "ubuntu-2404-tmpl", "status": "stopped", "template": 1},
+			}
+			for vmid, status := range fp.vmStates {
+				list = append(list, map[string]any{"vmid": vmid, "name": fp.vmNames[vmid], "status": status, "template": 0})
 			}
 			fp.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
@@ -294,6 +322,33 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 					}
 					fp.mu.Unlock()
 					_, _ = w.Write([]byte(`{"data":"UPID:pve:ok"}`))
+					return
+				}
+			}
+			if strings.HasPrefix(r.URL.Path, "/api2/json/nodes/pve/qemu/") {
+				rest := strings.TrimPrefix(r.URL.Path, "/api2/json/nodes/pve/qemu/")
+				parts := strings.Split(rest, "/")
+				vmid, _ := strconv.Atoi(parts[0])
+				if len(parts) == 3 && parts[1] == "status" {
+					fp.mu.Lock()
+					if parts[2] == "start" {
+						fp.vmStates[vmid] = "running"
+					} else if parts[2] == "shutdown" || parts[2] == "stop" {
+						fp.vmStates[vmid] = "stopped"
+					}
+					fp.mu.Unlock()
+					_, _ = w.Write([]byte(`{"data":"UPID:pve:ok"}`))
+					return
+				}
+				if len(parts) == 3 && parts[1] == "agent" && parts[2] == "network-get-interfaces" {
+					fp.mu.Lock()
+					ip := fp.vmIPs[vmid]
+					fp.mu.Unlock()
+					if ip != "" {
+						_, _ = fmt.Fprintf(w, `{"data":{"result":[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1","ip-address-type":"ipv4"}]},{"name":"ens18","ip-addresses":[{"ip-address":%q,"ip-address-type":"ipv4"}]}]}}`, ip)
+						return
+					}
+					_, _ = w.Write([]byte(`{"data":{"result":[]}}`))
 					return
 				}
 			}
@@ -644,7 +699,10 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 		Plan struct{ ID string } `json:"plan"`
 	}
 	_ = json.Unmarshal(planRec.Body.Bytes(), &rmPlan)
-	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]string{"plan_id": rmPlan.Plan.ID})
+	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]any{
+		"plan_id":               rmPlan.Plan.ID,
+		"acknowledged_warnings": []string{"destroy confirmed"},
+	})
 	want(t, applyRec, http.StatusOK)
 	if !strings.Contains(applyRec.Body.String(), `"destroyed":["web-2"]`) {
 		t.Fatalf("remove apply: %s", applyRec.Body.String())
@@ -690,7 +748,10 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 		Plan struct{ ID string } `json:"plan"`
 	}
 	_ = json.Unmarshal(planRec.Body.Bytes(), &rebuildPlan)
-	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]string{"plan_id": rebuildPlan.Plan.ID})
+	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]any{
+		"plan_id":               rebuildPlan.Plan.ID,
+		"acknowledged_warnings": []string{"rebuild confirmed"},
+	})
 	want(t, applyRec, http.StatusOK)
 	if !strings.Contains(applyRec.Body.String(), `"replaced":["web-1"]`) || !strings.Contains(applyRec.Body.String(), `"configured":["web-1"]`) {
 		t.Fatalf("rebuild apply: %s", applyRec.Body.String())
@@ -1034,5 +1095,461 @@ func main() {
 	// Only web-1 is removed from the cached drift report; web-2 remains drifted.
 	if rem := a.s.getLastDrift(); rem == nil || len(rem.Items) != 1 || rem.Items[0].Machine != "web-2" {
 		t.Errorf("remaining drift: %+v", rem)
+	}
+}
+
+func TestVMMultiBlueprintLifecycleAndExport(t *testing.T) {
+	a := newTestApp(t)
+	a.s.provision = provisionTiming{
+		sshWait:  3 * time.Second,
+		sshPoll:  50 * time.Millisecond,
+		dhcpWait: time.Second,
+		dhcpPoll: 50 * time.Millisecond,
+		planTTL:  15 * time.Minute,
+	}
+
+	_, admin := a.user("ada", store.RoleAdmin)
+	_, operator := a.user("otto", store.RoleOperator)
+	_, viewer := a.user("vera", store.RoleViewer)
+
+	const tokenID = "terraform@pve!infra"
+	const secret = "vm-e2e-proxmox-secret-never-export-776655"
+	fp := startFakeProxmox(t, tokenID, secret)
+
+	// Configure Proxmox and verify Test connection returns VM storages, VM templates, and cloud images.
+	want(t, a.do("POST", "/api/proxmox", admin, map[string]any{
+		"endpoint": fp.srv.URL, "token_id": tokenID, "token_secret": secret, "insecure": true,
+	}), http.StatusOK)
+	testRec := a.do("POST", "/api/proxmox/test", admin, map[string]any{})
+	want(t, testRec, http.StatusOK)
+	if !strings.Contains(testRec.Body.String(), `"vm_storages"`) ||
+		!strings.Contains(testRec.Body.String(), `"vm_templates"`) ||
+		!strings.Contains(testRec.Body.String(), `"cloud_images"`) ||
+		!strings.Contains(testRec.Body.String(), `ubuntu-2404-tmpl`) ||
+		!strings.Contains(testRec.Body.String(), `debian-12-cloud.qcow2`) {
+		t.Fatalf("extended discovery missing VM fields: %s", testRec.Body.String())
+	}
+
+	// Build a cross-platform Go stand-in for terraform supporting both LXC (var.machines)
+	// and QEMU VMs (var.vms), including plan/show/apply, -replace, -target, and imports.tf.
+	srcDir := t.TempDir()
+	binPath := filepath.Join(srcDir, "fake-tf-vm")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	argsLog := filepath.Join(srcDir, "tf.args")
+	stubSrc := `package main
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+)
+type tfVars struct {
+	Machines map[string]struct {
+		Node   string ` + "`json:\"node\"`" + `
+		IPCIDR string ` + "`json:\"ip_cidr\"`" + `
+	} ` + "`json:\"machines\"`" + `
+	VMs map[string]struct {
+		Node   string ` + "`json:\"node\"`" + `
+		IPCIDR string ` + "`json:\"ip_cidr\"`" + `
+	} ` + "`json:\"vms\"`" + `
+}
+func main() {
+	if len(os.Args) < 2 { return }
+	switch os.Args[1] {
+	case "version":
+		fmt.Println("Terraform v1.9.8")
+	case "init":
+		_ = os.MkdirAll(".terraform", 0o700)
+	case "plan":
+		_ = os.WriteFile(` + strconv.Quote(argsLog) + `, []byte(strings.Join(os.Args[2:], "\n")), 0o600)
+		var outPath, replaceArg string
+		var refresh bool
+		for _, a := range os.Args[2:] {
+			if strings.HasPrefix(a, "-out=") { outPath = strings.TrimPrefix(a, "-out=") }
+			if strings.HasPrefix(a, "-replace=") { replaceArg = strings.TrimPrefix(a, "-replace=") }
+			if a == "-refresh-only" { refresh = true }
+		}
+		if refresh {
+			_ = os.WriteFile(outPath, []byte(` + "`{\"resource_changes\":[],\"resource_drift\":[]}`" + `), 0o600)
+			return
+		}
+		rawVars, _ := os.ReadFile("machines.auto.tfvars.json")
+		var tv tfVars
+		_ = json.Unmarshal(rawVars, &tv)
+		impRaw, _ := os.ReadFile("imports.tf")
+		var changes []map[string]any
+		if len(impRaw) == 0 {
+			for name := range tv.Machines {
+				addr := fmt.Sprintf("proxmox_virtual_environment_container.machine[%q]", name)
+				if replaceArg == addr {
+					changes = append(changes, map[string]any{"address": addr, "action_reason": "replace_by_request", "change": map[string]any{"actions": []string{"delete", "create"}}})
+				} else if _, err := os.Stat("terraform.tfstate"); os.IsNotExist(err) {
+					changes = append(changes, map[string]any{"address": addr, "change": map[string]any{"actions": []string{"create"}}})
+				}
+			}
+			for name := range tv.VMs {
+				addr := fmt.Sprintf("proxmox_virtual_environment_vm.vm[%q]", name)
+				if replaceArg == addr {
+					changes = append(changes, map[string]any{"address": addr, "action_reason": "replace_by_request", "change": map[string]any{"actions": []string{"delete", "create"}}})
+				} else if _, err := os.Stat("terraform.tfstate"); os.IsNotExist(err) {
+					changes = append(changes, map[string]any{"address": addr, "change": map[string]any{"actions": []string{"create"}}})
+				}
+			}
+		}
+		if changes == nil { changes = []map[string]any{} }
+		b, _ := json.Marshal(map[string]any{"resource_changes": changes, "resource_drift": []any{}})
+		_ = os.WriteFile(outPath, b, 0o600)
+	case "show":
+		var target string
+		for _, a := range os.Args[2:] {
+			if !strings.HasPrefix(a, "-") { target = a }
+		}
+		if target != "" {
+			b, _ := os.ReadFile(target)
+			os.Stdout.Write(b)
+			return
+		}
+		b, err := os.ReadFile("terraform.tfstate")
+		if err != nil || len(b) == 0 {
+			fmt.Println("{}")
+			return
+		}
+		os.Stdout.Write(b)
+	case "apply":
+		rawVars, _ := os.ReadFile("machines.auto.tfvars.json")
+		var tv tfVars
+		_ = json.Unmarshal(rawVars, &tv)
+		mOut := map[string]any{}
+		vmOut := map[string]any{}
+		mNames := make([]string, 0, len(tv.Machines))
+		for name := range tv.Machines { mNames = append(mNames, name) }
+		sort.Strings(mNames)
+		id := 101
+		for _, name := range mNames {
+			m := tv.Machines[name]
+			ip := strings.Split(m.IPCIDR, "/")[0]
+			mOut[name] = map[string]any{"vm_id": id, "node_name": m.Node, "ipv4": ip}
+			id++
+		}
+		vNames := make([]string, 0, len(tv.VMs))
+		for name := range tv.VMs { vNames = append(vNames, name) }
+		sort.Strings(vNames)
+		vmID := 201
+		for _, name := range vNames {
+			v := tv.VMs[name]
+			ip := strings.Split(v.IPCIDR, "/")[0]
+			vmOut[name] = map[string]any{"vm_id": vmID, "node_name": v.Node, "ipv4": ip}
+			vmID++
+		}
+		state := map[string]any{
+			"values": map[string]any{
+				"outputs": map[string]any{
+					"machines": map[string]any{"value": mOut},
+					"vms":      map[string]any{"value": vmOut},
+				},
+			},
+		}
+		sb, _ := json.Marshal(state)
+		_ = os.WriteFile("terraform.tfstate", sb, 0o600)
+		fmt.Println("Apply complete!")
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module stub\n\ngo 1.21\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(stubSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", binPath, ".")
+	build.Dir = srcDir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake terraform: %v\n%s", err, out)
+	}
+	a.s.tf.Bin = binPath
+
+	// Server-side validation rejects invalid VM inputs.
+	for _, badBody := range []map[string]any{
+		{"kind": "vm", "name": "bad-vlan", "node": "pve", "cores": 2, "memory_mb": 2048, "disk_gb": 20, "storage": "local-lvm", "bridge": "vmbr0", "vm_source": "clone", "template_vm_id": 9000, "ssh_user": "ubuntu", "vlan_id": 4095, "ip_mode": "dhcp"},
+		{"kind": "vm", "name": "bad-user", "node": "pve", "cores": 2, "memory_mb": 2048, "disk_gb": 20, "storage": "local-lvm", "bridge": "vmbr0", "vm_source": "clone", "template_vm_id": 9000, "ssh_user": "RootUser", "ip_mode": "dhcp"},
+		{"kind": "vm", "name": "bad-src", "node": "pve", "cores": 2, "memory_mb": 2048, "disk_gb": 20, "storage": "local-lvm", "bridge": "vmbr0", "vm_source": "iso", "ssh_user": "ubuntu", "ip_mode": "dhcp"},
+		{"kind": "vm", "name": "bad-img", "node": "pve", "cores": 2, "memory_mb": 2048, "disk_gb": 20, "storage": "local-lvm", "bridge": "vmbr0", "vm_source": "cloud_image", "cloud_image": "local:iso/installer.iso", "ssh_user": "ubuntu", "ip_mode": "dhcp"},
+		{"kind": "invalid", "name": "bad-kind", "node": "pve", "cores": 1, "memory_mb": 512, "disk_gb": 8, "storage": "local-lvm", "bridge": "vmbr0", "ip_mode": "dhcp"},
+	} {
+		want(t, a.do("POST", "/api/machines", admin, badBody), http.StatusBadRequest)
+	}
+
+	// Start minimal cross-platform Go SSH servers (runs on both Windows and Linux without sh).
+	type sshEndpoint struct {
+		host string
+		port int
+	}
+	pubParsed, _, _, _, perr := ssh.ParseAuthorizedKey([]byte(a.rem.PublicKey()))
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	startFakeSSH := func() sshEndpoint {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostSigner, err := ssh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &ssh.ServerConfig{
+			PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+				if bytes.Equal(key.Marshal(), pubParsed.Marshal()) {
+					return &ssh.Permissions{}, nil
+				}
+				return nil, fmt.Errorf("unauthorized key")
+			},
+		}
+		cfg.AddHostKey(hostSigner)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(nc net.Conn) {
+					defer nc.Close()
+					_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+					if err != nil {
+						return
+					}
+					go ssh.DiscardRequests(reqs)
+					for newCh := range chans {
+						if newCh.ChannelType() != "session" {
+							_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+							continue
+						}
+						ch, creqs, err := newCh.Accept()
+						if err != nil {
+							continue
+						}
+						go func(c ssh.Channel, in <-chan *ssh.Request) {
+							defer c.Close()
+							for req := range in {
+								if req.Type == "exec" {
+									if req.WantReply {
+										_ = req.Reply(true, nil)
+									}
+									_, _ = c.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+									return
+								}
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+							}
+						}(ch, creqs)
+					}
+				}(conn)
+			}
+		}()
+		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+		return sshEndpoint{host: host, port: port}
+	}
+
+	sshByName := map[string]sshEndpoint{}
+	for _, name := range []string{"web-ct", "app-vm", "db-vm", "legacy-vm"} {
+		sshByName[name] = startFakeSSH()
+	}
+	var enrolledUsers []string
+	var enrolledMu sync.Mutex
+	a.s.hostTarget = func(m store.Machine, ip string) remote.Target {
+		enrolledMu.Lock()
+		enrolledUsers = append(enrolledUsers, m.Name+"="+m.EffectiveSSHUser()+"@"+ip)
+		enrolledMu.Unlock()
+		ep := sshByName[m.Name]
+		return remote.Target{Address: ep.host, Port: ep.port, User: m.EffectiveSSHUser()}
+	}
+
+	// Create 1 LXC + 1 VM (clone, DHCP, VLAN 20, ssh_user ubuntu) + 1 VM (cloud_image, static IP, ssh_user debian).
+	want(t, a.do("POST", "/api/machines", admin, map[string]any{
+		"kind": "lxc", "name": "web-ct", "node": "pve", "cores": 1, "memory_mb": 512, "disk_gb": 8,
+		"storage": "local-lvm", "bridge": "vmbr0", "template": "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst",
+		"ip_mode": "static", "ip_cidr": "192.168.5.50/24", "gateway": "192.168.5.1",
+	}), http.StatusCreated)
+	want(t, a.do("POST", "/api/machines", admin, map[string]any{
+		"kind": "vm", "blueprint": "web_app_node", "name": "app-vm", "node": "pve", "cores": 2, "memory_mb": 2048, "disk_gb": 20,
+		"storage": "local-lvm", "bridge": "vmbr0", "vlan_id": 20, "disk_interface": "scsi0",
+		"vm_source": "clone", "template_vm_id": 9000, "ssh_user": "ubuntu", "ip_mode": "dhcp",
+	}), http.StatusCreated)
+	want(t, a.do("POST", "/api/machines", admin, map[string]any{
+		"kind": "vm", "blueprint": "proxmox_vm", "name": "db-vm", "node": "pve", "cores": 2, "memory_mb": 4096, "disk_gb": 32,
+		"storage": "local-lvm", "bridge": "vmbr0", "disk_interface": "virtio0",
+		"vm_source": "cloud_image", "cloud_image": "local:import/debian-12-cloud.qcow2",
+		"ssh_user": "debian", "ip_mode": "static", "ip_cidr": "192.168.5.62/24", "gateway": "192.168.5.1",
+		"dns_servers": []string{"1.1.1.1"},
+	}), http.StatusCreated)
+
+	// Plan & Apply all 3 in the single workspace.
+	planRec := a.do("POST", "/api/terraform/plan", admin, nil)
+	want(t, planRec, http.StatusOK)
+	var planOut struct {
+		Plan         struct{ ID string } `json:"plan"`
+		PlainSummary string              `json:"plain_summary"`
+		Applicable   bool                `json:"applicable"`
+	}
+	if err := json.Unmarshal(planRec.Body.Bytes(), &planOut); err != nil || !planOut.Applicable {
+		t.Fatalf("plan: %v %s", err, planRec.Body.String())
+	}
+	if planOut.PlainSummary != "3 machines will be created." {
+		t.Errorf("plain_summary = %q, want 3 machines will be created.", planOut.PlainSummary)
+	}
+
+	applyRec := a.do("POST", "/api/terraform/apply", admin, map[string]string{"plan_id": planOut.Plan.ID})
+	want(t, applyRec, http.StatusOK)
+	if !strings.Contains(applyRec.Body.String(), `"hosts_added":["app-vm","db-vm","web-ct"]`) || !strings.Contains(applyRec.Body.String(), "event: done\ndata: ok") {
+		t.Fatalf("apply outcome: %s", applyRec.Body.String())
+	}
+
+	// Verify auto-enrolled hosts kept each machine's ssh_user and resolved QEMU agent DHCP IP for app-vm!
+	hostsRec := a.do("GET", "/api/hosts", admin, nil)
+	want(t, hostsRec, http.StatusOK)
+	var hostsOut struct {
+		Hosts []struct {
+			Name string `json:"name"`
+			User string `json:"user"`
+		} `json:"hosts"`
+	}
+	_ = json.Unmarshal(hostsRec.Body.Bytes(), &hostsOut)
+	userByHost := map[string]string{}
+	for _, h := range hostsOut.Hosts {
+		userByHost[h.Name] = h.User
+	}
+	if userByHost["web-ct"] != "root" || userByHost["app-vm"] != "ubuntu" || userByHost["db-vm"] != "debian" {
+		t.Fatalf("auto-enrolled host users mismatch: %+v", userByHost)
+	}
+	enrolledJoined := strings.Join(enrolledUsers, ",")
+	if !strings.Contains(enrolledJoined, "app-vm=ubuntu@192.168.5.61") {
+		t.Errorf("expected app-vm DHCP IP from QEMU guest agent and ssh_user ubuntu, got: %s", enrolledJoined)
+	}
+
+	// Operator can Start/Stop QEMU VM and GET /api/machines shows live VM status + kind.
+	mRec := a.do("GET", "/api/machines", operator, nil)
+	want(t, mRec, http.StatusOK)
+	var mList struct {
+		Machines []struct {
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			Kind   string `json:"kind"`
+			Status string `json:"status"`
+		} `json:"machines"`
+	}
+	_ = json.Unmarshal(mRec.Body.Bytes(), &mList)
+	var appVMID int64
+	for _, m := range mList.Machines {
+		if m.Name == "app-vm" {
+			appVMID = m.ID
+			if m.Kind != "vm" || m.Status != "running" {
+				t.Errorf("app-vm view = %+v, want kind=vm status=running", m)
+			}
+		}
+	}
+	want(t, a.do("POST", fmt.Sprintf("/api/machines/%d/stop", appVMID), operator, nil), http.StatusOK)
+	mRec = a.do("GET", "/api/machines", operator, nil)
+	if !strings.Contains(mRec.Body.String(), `"name":"app-vm"`) || !strings.Contains(mRec.Body.String(), `"status":"stopped"`) {
+		t.Errorf("app-vm after stop: %s", mRec.Body.String())
+	}
+	want(t, a.do("POST", fmt.Sprintf("/api/machines/%d/start", appVMID), operator, nil), http.StatusOK)
+
+	// Rebuild (-replace) targets proxmox_virtual_environment_vm.vm["app-vm"].
+	repRec := a.do("POST", "/api/terraform/plan", admin, map[string]string{"replace": "app-vm"})
+	want(t, repRec, http.StatusOK)
+	rawArgs, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(rawArgs), `-replace=proxmox_virtual_environment_vm.vm["app-vm"]`) {
+		t.Errorf("VM replace args:\n%s", rawArgs)
+	}
+
+	// Accept drift targets proxmox_virtual_environment_vm.vm["app-vm"].
+	a.s.setLastDrift(&driftReport{
+		CheckedAt: time.Now().Unix(),
+		Items:     []tf.DriftDetail{{Machine: "app-vm", Action: "update", MemoryMB: 4096, Sentence: "app-vm memory 2048 → 4096"}},
+	})
+	want(t, a.do("POST", fmt.Sprintf("/api/machines/%d/accept-drift", appVMID), admin, nil), http.StatusNoContent)
+	rawArgs, _ = os.ReadFile(argsLog)
+	if !strings.Contains(string(rawArgs), `-target=proxmox_virtual_environment_vm.vm["app-vm"]`) {
+		t.Errorf("VM accept-drift args:\n%s", rawArgs)
+	}
+
+	// Adopt preview for a QEMU VM writes proxmox_virtual_environment_vm.vm["legacy-vm"] in imports.tf.
+	adoptRec := a.do("POST", "/api/machines/adopt/preview", admin, map[string]any{
+		"kind": "vm", "node": "pve", "vmid": 205, "name": "legacy-vm", "cores": 2, "memory_mb": 2048, "disk_gb": 20,
+		"storage": "local-lvm", "bridge": "vmbr0", "vm_source": "clone", "template_vm_id": 9000,
+		"ssh_user": "ubuntu", "ip_mode": "static", "ip_cidr": "192.168.5.91/24", "gateway": "192.168.5.1",
+	})
+	want(t, adoptRec, http.StatusOK)
+	if !strings.Contains(adoptRec.Body.String(), `"ready":true`) {
+		t.Fatalf("VM adopt preview: %s", adoptRec.Body.String())
+	}
+	impRaw, _ := os.ReadFile(filepath.Join(a.s.tf.Dir, "imports.tf"))
+	if !strings.Contains(string(impRaw), `proxmox_virtual_environment_vm.vm["legacy-vm"]`) {
+		t.Errorf("VM adopt imports.tf:\n%s", impRaw)
+	}
+	a.s.clearPendingPlan()
+
+	// RBAC: viewer and operator are refused on export routes.
+	for _, c := range []*http.Cookie{viewer, operator} {
+		want(t, a.do("GET", "/api/terraform/export", c, nil), http.StatusForbidden)
+		want(t, a.do("GET", fmt.Sprintf("/api/machines/%d/export", appVMID), c, nil), http.StatusForbidden)
+	}
+
+	// Full Terraform .zip export & single-machine .zip export.
+	fullExp := a.do("GET", "/api/terraform/export", admin, nil)
+	want(t, fullExp, http.StatusOK)
+	if ct := fullExp.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Errorf("content-type = %q, want application/zip", ct)
+	}
+	fullFiles := unzipBytes(t, fullExp.Body.Bytes())
+	for _, need := range []string{"README.md", "versions.tf", "provider.tf", "variables.tf", "main.tf", "outputs.tf", "terraform.tfvars.example"} {
+		if _, ok := fullFiles[need]; !ok {
+			t.Errorf("full terraform export missing %s", need)
+		}
+	}
+	if !strings.Contains(fullFiles["terraform.tfvars.example"], `"web-ct"`) ||
+		!strings.Contains(fullFiles["terraform.tfvars.example"], `"app-vm"`) ||
+		!strings.Contains(fullFiles["terraform.tfvars.example"], `"db-vm"`) {
+		t.Errorf("full tfvars example missing machines:\n%s", fullFiles["terraform.tfvars.example"])
+	}
+
+	singleExp := a.do("GET", fmt.Sprintf("/api/machines/%d/export", appVMID), admin, nil)
+	want(t, singleExp, http.StatusOK)
+	singleFiles := unzipBytes(t, singleExp.Body.Bytes())
+	if !strings.Contains(singleFiles["terraform.tfvars.example"], `"app-vm"`) ||
+		strings.Contains(singleFiles["terraform.tfvars.example"], `"db-vm"`) ||
+		strings.Contains(singleFiles["terraform.tfvars.example"], `"web-ct"`) {
+		t.Errorf("single-machine export leaked other machines:\n%s", singleFiles["terraform.tfvars.example"])
+	}
+
+	// Security invariant: neither export contains token secret, private key, state, or server local path.
+	privKeyBytes, _ := os.ReadFile(a.rem.PrivateKeyPath())
+	privKeyText := strings.TrimSpace(string(privKeyBytes))
+	for _, archive := range []map[string]string{fullFiles, singleFiles} {
+		for fname, content := range archive {
+			low := strings.ToLower(fname)
+			if strings.Contains(low, "tfstate") || strings.Contains(low, "backup") || strings.Contains(low, "id_ed25519") {
+				t.Errorf("forbidden file in export zip: %s", fname)
+			}
+			for _, forbidden := range []string{secret, a.dir, "BEGIN OPENSSH PRIVATE KEY", privKeyText} {
+				if forbidden != "" && strings.Contains(content, forbidden) {
+					t.Errorf("exported file %s leaked sensitive data (%q)", fname, forbidden)
+				}
+			}
+		}
+	}
+
+	if !a.has("terraform.export", store.ResultOK) || !a.has("machine.export", store.ResultOK) {
+		t.Errorf("export audit events missing:\n%s", a.eventsText())
 	}
 }

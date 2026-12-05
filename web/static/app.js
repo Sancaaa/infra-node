@@ -3,7 +3,7 @@
 // The whole UI in one file, read top to bottom, built the way k3s manager's is:
 //   1. helpers        h(), icons, the row menu, dialogs, api()
 //   2. login          the page before anybody is known
-//   3. pages          Hosts, Groups, Code, Overview, Access, Secrets, Playbooks, History, Users, Profile
+//   3. pages          Overview, Hosts, Machines, Users, Groups, Access, Secrets, Playbooks, Audit log, Settings, Profile
 //   4. shell          the sidebar, the router, start
 //
 // Nothing here is a security boundary: the server checks the session and the
@@ -93,13 +93,17 @@ const ICON_EXTERNAL = 'M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5v3A1 1 0 0 1 11 13.5H
 // kit:end icons
 
 const ICON_HOSTS = 'M3 3h10v4H3zM3 9h10v4H3zM5.5 5h.01M5.5 11h.01';
-const ICON_HISTORY = 'M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2.5v3h3M8 5v3.2l2 1.3';
+const ICON_HISTORY = 'M3.5 2.5h9v11h-9zM5.5 5.5h5M5.5 8h5M5.5 10.5h3';
 const ICON_USERS = 'M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M11 3a2.3 2.3 0 0 1 0 4.4M12 9.7c1.6.4 2.5 1.6 2.5 3.8';
 const ICON_PROFILE = 'M8 7.5a2.7 2.7 0 1 0 0-5.4 2.7 2.7 0 0 0 0 5.4zM2.5 14c0-2.6 2.5-4.2 5.5-4.2s5.5 1.6 5.5 4.2';
-const ICON_SETTINGS = 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1';
+const ICON_SETTINGS = 'M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6M9.5 3v3M5.5 10v3';
 
-// The other dashboards this tool links to, in sidebar order: settings key and label.
-const OTHER_DASHBOARDS = [['headnode_url', 'Headnode'], ['orchestra_url', 'Orchestra-node'], ['factory_url', 'Factory-node']];
+// The other dashboards this tool links to, in sidebar order: settings key, label, and badge.
+const OTHER_DASHBOARDS = [
+  ['headnode_url', 'Headnode', '/headnode-mark.svg'],
+  ['orchestra_url', 'Orchestra-node', '/orchestra-node-sole.svg'],
+  ['factory_url', 'Factory-node', '/factory-node-sole.svg'],
+];
 
 // kit:begin links — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
 // An address goes into an href only when it is https: the server checks the
@@ -109,12 +113,15 @@ function safeDashboardURL(url) {
 }
 
 // The links under the nav: other apps, so each opens in a new tab. Nothing
-// when none is set. OTHER_DASHBOARDS is the tool's own list.
+// when none is set. OTHER_DASHBOARDS is the tool's own list ([key, label, logo]).
+// The badge is each dashboard's own Special Node (OD-35, headnode's D-94), not a generic icon.
 function otherDashboardLinks() {
   const links = (me && me.links) || {};
   const items = OTHER_DASHBOARDS
     .filter(([key]) => safeDashboardURL(links[key]))
-    .map(([key, label]) => h('a', { href: links[key], target: '_blank', rel: 'noopener noreferrer' }, icon(ICON_EXTERNAL), label + ' ↗'));
+    .map(([key, label, logo]) => h('a', { href: links[key], target: '_blank', rel: 'noopener noreferrer' },
+      logo ? h('img', { class: 'nav-logo', src: logo, alt: '' }) : icon(ICON_EXTERNAL),
+      label + ' ↗'));
   return items.length > 0 ? [h('div', { class: 'nav-label' }, 'Other dashboards'), ...items] : [];
 }
 // kit:end links
@@ -758,6 +765,7 @@ function hostRow(host) {
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   return h('tr', {},
     h('td', { class: 'name' }, host.name,
+      facts && facts.pve_version ? h('span', { class: 'tag bp-kind', title: 'Detected Proxmox VE hypervisor node' }, 'Proxmox VE ' + facts.pve_version) : null,
       host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
       host.sudo_ok ? null : h('span', { class: 'tag tag-warn', title: 'sudo asks for a password, so this host can be looked at but not configured' }, 'no sudo')),
     h('td', {}, host.address + (host.port === 22 ? '' : ':' + host.port), h('div', { class: 'sub' }, 'as ' + host.user)),
@@ -781,7 +789,7 @@ function hostRow(host) {
       canOperate() && { label: 'Reboot…', danger: true, run: () => rebootDialog(host) },
       isAdmin() && { label: 'Run a command…', run: () => runDialog(host) },
       host.config && host.config.state === 'drifted' && { label: canOperate() ? 'Profile drift & Fix…' : 'See profile drift…', run: () => profileDriftDialog(host.id, host.name, host.config.drift) },
-      canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.' }) },
+      canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
       canOperate() && { label: 'Preview…', run: () => previewDialog(host.name, { host_id: host.id }) },
       canOperate() && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
       canOperate() && { label: 'Update packages…', run: () => patchDialog('host ' + host.name, { host_id: host.id }) },
@@ -840,6 +848,7 @@ function addHostDialog(prefill = {}) {
     name: prefill.name || '',
     address: prefill.address || '',
     port: prefill.port || 22,
+    user: prefill.user || '',
   });
   const method = h('select', { class: 'input' },
     h('option', { value: 'password' }, 'Password (used once)'),
@@ -931,8 +940,9 @@ function factRows(rows) {
 function insideSections(f, health, ports) {
   const rows = [];
   if (f) {
-    rows.push(['Host name', f.hostname || '—'], ['Operating system', f.os || '—'], ['Kernel', f.kernel || '—'],
-      ['Architecture', f.arch || '—'], ['CPUs', f.cpus ? String(f.cpus) : '—']);
+    rows.push(['Host name', f.hostname || '—'], ['Operating system', f.os || '—'],
+      ...(f.pve_version ? [['Proxmox VE', f.pve_version]] : []),
+      ['Kernel', f.kernel || '—'], ['Architecture', f.arch || '—'], ['CPUs', f.cpus ? String(f.cpus) : '—']);
   }
   if (health) {
     const total = health.mem_total_kb;
@@ -1133,10 +1143,11 @@ async function groupsPage(container) {
     return;
   }
   const groups = r.data.groups;
+  const previewCode = isAdmin() ? button('Preview code…', 'btn', () => previewCodeDialog('ansible')) : null;
   const add = isAdmin() ? button('Create group', 'btn btn-primary', createGroupDialog) : null;
 
   container.replaceChildren(
-    pageHead('Groups', 'Sets of hosts. A group is what a profile is given to and what an Ansible run is aimed at.', add),
+    pageHead('Groups', 'Sets of hosts. A group is what a profile is given to and what an Ansible run is aimed at.', previewCode, add),
     missing,
     groups.length === 0
       ? h('div', { class: 'empty' },
@@ -1336,33 +1347,52 @@ function factsDialog(host) {
   });
 }
 
-// View code: the files Ansible reads, as they are. Read-only: they are written
-// from the Groups and Hosts pages every time Ansible runs. The roles of the
-// library are many files, so they are folded.
-async function codePage(container) {
-  const [r, missing] = await Promise.all([api('GET', '/api/code'), ansibleNotice()]);
-  if (!r.ok) {
-    container.replaceChildren(pageHead('Code'), notice(r.data.error));
-    return;
-  }
-  const show = (f) => [h('h3', { class: 'mono' }, f.path), h('pre', { class: 'file' }, f.content)];
-  const roles = r.data.files.filter((f) => f.path.startsWith('roles/'));
-  const tfFiles = r.data.terraform || [];
-  container.replaceChildren(...[
-    pageHead('Code', 'The files Ansible and Terraform read, generated from your hosts, groups, profiles and machines. Read-only: change them on their pages.'),
-    missing,
-    sectionHead('Ansible', 'Inventory, configuration, variables and playbooks.'),
-    ...r.data.files.filter((f) => !f.path.startsWith('roles/')).flatMap(show),
-    h('details', { class: 'raw' },
-      h('summary', {}, 'The roles of the library (' + roles.length + ' files). They come with the dashboard and are the same for everybody.'),
-      roles.map(show)),
-    ...(tfFiles.length
-      ? [
-        sectionHead('Terraform', 'Provider, containers and variables. The Proxmox API token secret is kept separately in secrets/proxmox.tfvars.json (0600) and is never shown here.'),
-        ...tfFiles.flatMap((f) => show({ path: 'terraform/' + f.path, content: f.content })),
-      ]
-      : []),
-  ].filter(Boolean));
+// Preview generated Ansible or Terraform files in a modal (admin-only, OD-43).
+// Read-only: files are regenerated from the database before every run.
+function previewCodeDialog(scope) {
+  const isTF = scope === 'terraform';
+  const body = h('div', {}, h('div', { class: 'sub' }, 'Loading generated files…'));
+  openDialog({
+    title: isTF ? 'Generated Terraform code' : 'Generated Ansible code',
+    submitLabel: '',
+    wide: true,
+    body: [body],
+  });
+  api('GET', '/api/code').then((r) => {
+    if (!r.ok) {
+      body.replaceChildren(notice(r.data.error));
+      return;
+    }
+    const show = (path, content) => h('div', { class: 'dialog-group' },
+      h('div', { class: 'review-head' }, h('h3', { class: 'mono' }, path), copyButton('Copy', () => content)),
+      h('pre', { class: 'file' }, content));
+    if (isTF) {
+      const tfFiles = r.data.terraform || [];
+      if (tfFiles.length === 0) {
+        body.replaceChildren(emptyText('No Terraform files generated yet. Configure Proxmox in Settings and create a machine first.'));
+        return;
+      }
+      body.replaceChildren(
+        h('div', { class: 'review-head' },
+          h('p', { class: 'sub' }, 'Provider, machines and variables generated by infra-node. The Proxmox API token secret stays in secrets/proxmox.tfvars.json (0600) and is never shown here.'),
+          button('Export bundle (.zip)', 'btn btn-small', () => downloadExport('/api/terraform/export', 'infra-node-terraform.zip'))),
+        ...tfFiles.map((f) => show('terraform/' + f.path, f.content)));
+      return;
+    }
+    const files = r.data.files || [];
+    const main = files.filter((f) => !f.path.startsWith('roles/'));
+    const roles = files.filter((f) => f.path.startsWith('roles/'));
+    body.replaceChildren(
+      h('div', { class: 'review-head' },
+        h('p', { class: 'sub' }, 'Inventory, configuration, variables and custom playbooks generated from your hosts, groups, profiles and playbooks.'),
+        button('Export bundle (.zip)', 'btn btn-small', () => downloadExport('/api/ansible/export', 'infra-node-ansible.zip'))),
+      ...main.map((f) => show(f.path, f.content)),
+      roles.length
+        ? h('details', { class: 'raw' },
+          h('summary', {}, 'The roles of the library (' + roles.length + ' files). They come with the dashboard and are the same for everybody.'),
+          roles.map((f) => show(f.path, f.content)))
+        : null);
+  });
 }
 
 // ----------------------------------------------------------------- profiles
@@ -1414,7 +1444,7 @@ function paramControl(param, value, editable, secrets) {
   }
 }
 
-async function profileDialog({ title, url, intro }) {
+async function profileDialog({ title, url, intro, isPVE = null }) {
   const [library, current, secretList] = await Promise.all([getLibrary(), api('GET', url), isAdmin() ? api('GET', '/api/secrets') : null]);
   if (!current.ok) {
     infoDialog(title, notice(current.data.error));
@@ -1437,6 +1467,14 @@ async function profileDialog({ title, url, intro }) {
     return { role, box, controls, node };
   });
 
+  const generalNodes = sections.filter((s) => s.role.category !== 'proxmox').map((s) => s.node);
+  const pveNodes = sections.filter((s) => s.role.category === 'proxmox').map((s) => s.node);
+  const pveNoteText = isPVE === true
+    ? 'Proxmox VE hypervisor detected — pve_* roles are enabled. Watch guardrails before enabling ufw or docker directly on the host.'
+    : isPVE === false
+      ? 'Only assignable to hosts detected as Proxmox VE nodes (run Check now first if this host runs Proxmox VE).'
+      : 'Proxmox VE roles apply only to groups whose members are detected as Proxmox VE nodes.';
+
   const inherited = current.data.inherited || [];
   openDialog({
     title,
@@ -1448,7 +1486,10 @@ async function profileDialog({ title, url, intro }) {
         ? notice('It also gets the roles of its groups: ' + inherited.map((g) => g.group + ' (' + g.roles.join(', ') + ')').join('; ') +
           '. What is set here is added to them, and wins where both set the same thing.')
         : null,
-      sections.map((s) => s.node),
+      generalNodes,
+      pveNodes.length
+        ? [h('div', { class: 'profile-section-head' }, h('h3', {}, 'Proxmox VE'), h('div', { class: 'sub' }, pveNoteText)), pveNodes]
+        : null,
     ],
     onSubmit: async () => {
       const roles = sections.filter((s) => s.box.checked).map((s) => {
@@ -1617,11 +1658,16 @@ async function applyDialog(label, target, role, opts = {}) {
     return;
   }
   const hosts = r.data.hosts;
+  const gr = r.data.guardrails;
+  const needsAck = Boolean(gr && gr.status === 'warning');
+  const blocked = Boolean(gr && gr.status === 'blocked');
+  let acked = false;
+  const snapOpt = renderSnapshotOptIn(r.data.snapshot_policy, (r.data.proxmox_hosts || []).join(', '));
   const rolling = rollingSelect(opts.serial || 0, opts.allowAll !== false);
   let dlg = null;
   dlg = openDialog({
     title: opts.title || 'Apply to ' + label + '?',
-    submitLabel: hosts.length ? (opts.submitLabel || 'Apply') : '',
+    submitLabel: hosts.length && !blocked ? (opts.submitLabel || 'Apply') : '',
     wide: true,
     body: [
       hosts.length
@@ -1629,13 +1675,24 @@ async function applyDialog(label, target, role, opts = {}) {
           h('table', {}, h('thead', {}, h('tr', {}, th('Host'), th(opts.rolesHead || 'Roles'))),
             h('tbody', {}, hosts.map((x) => h('tr', {}, h('td', { class: 'name' }, x.name), h('td', {}, x.roles.join(', '))))))]
         : emptyText('There is nothing to configure.'),
+      gr ? renderGuardrailsBox(gr, needsAck ? (v) => { acked = v; } : null) : null,
+      hosts.length ? snapOpt.node : null,
       hosts.length && opts.rolling !== false && hosts.length > 1 ? rolling.node : null,
       leftOut(r.data.skipped, r.data.notes),
       r.data.commands ? h('div', { class: 'cmd' }, h('div', { class: 'cmd-label' }, 'Will run'), cmdBlock(r.data.commands[1])) : null,
       opts.extra ? opts.extra(() => dlg.close()) : null,
     ],
     onSubmit: async () => {
-      logDialog(opts.runTitle || 'Applying to ' + label, { mode: 'apply', ...base, ...(opts.rolling === false ? {} : { serial: hosts.length > 1 ? rolling.read() : 0 }) }, { path });
+      if (blocked) return 'Blocked by guardrails.';
+      if (needsAck && !acked) return 'Tick the acknowledgement box to proceed with guardrail warnings.';
+      const snapVal = snapOpt.read();
+      logDialog(opts.runTitle || 'Applying to ' + label, {
+        mode: 'apply',
+        ...base,
+        ...(opts.rolling === false ? {} : { serial: hosts.length > 1 ? rolling.read() : 0 }),
+        ...(snapVal !== undefined ? { take_snapshot: snapVal } : {}),
+        ...(needsAck ? { acknowledged_warnings: gr.items || [] } : {}),
+      }, { path });
       return null;
     },
   });
@@ -1912,18 +1969,22 @@ async function overviewPage(container) {
     sectionHead('Scheduled checks', 'Background checks for host health, Proxmox drift and nightly compliance.',
       isAdmin() ? h('a', { class: 'btn btn-small', href: '#/settings' }, 'Configure in Settings') : null),
     scheduleTable(o.schedule),
-    sectionHead('Last runs', 'Recent configuration, package, Terraform and compliance runs.',
-      h('a', { class: 'btn btn-small', href: '#/history' }, 'Full history')),
-    o.last_runs.length === 0
-      ? emptyText('No runs recorded yet.')
-      : h('table', {},
-        h('thead', {}, h('tr', {}, th('When'), th('What'), th('Target'), th('Result'), th('Detail', 'col-hide'))),
-        h('tbody', {}, o.last_runs.map((ev) => h('tr', {},
-          h('td', { class: 'num sub', title: when(ev.at) }, ago(ev.at)),
-          h('td', {}, ACTION_TEXT[ev.action] || ev.action),
-          h('td', { class: 'name' }, ev.target || '—'),
-          h('td', {}, h('span', { class: RESULT_CLASS[ev.result] || '' }, ev.result)),
-          h('td', { class: 'col-hide sub wrap' }, ev.detail || '—'))))),
+    ...(isAdmin()
+      ? [
+        sectionHead('Recent activity', 'Recent configuration, package, Terraform and compliance runs.',
+          h('a', { href: '#/audit' }, 'Audit log →')),
+        o.last_runs.length === 0
+          ? emptyText('No runs recorded yet.')
+          : h('table', {},
+            h('thead', {}, h('tr', {}, th('When'), th('What'), th('Target'), th('Result'), th('Detail', 'col-hide'))),
+            h('tbody', {}, o.last_runs.map((ev) => h('tr', {},
+              h('td', { class: 'num sub', title: when(ev.at) }, ago(ev.at)),
+              h('td', {}, ACTION_TEXT[ev.action] || ev.action),
+              h('td', { class: 'name' }, ev.target || '—'),
+              h('td', {}, h('span', { class: RESULT_CLASS[ev.result] || '' }, ev.result)),
+              h('td', { class: 'col-hide sub wrap' }, ev.detail || '—'))))),
+      ]
+      : []),
   ].filter(Boolean));
 }
 
@@ -1976,23 +2037,33 @@ function renderDiscovery(d) {
   if (!d) return null;
   const nodes = (d.nodes || []).map((n) => n.name + (n.status ? ' (' + n.status + ')' : ''));
   const storages = (d.storages || []).map((s) => s.node + ': ' + s.name + (s.type ? ' (' + s.type + ')' : ''));
+  const vmStorages = (d.vm_storages || []).map((s) => s.node + ': ' + s.name + (s.type ? ' (' + s.type + ')' : ''));
   const bridges = (d.bridges || []).map((b) => b.node + ': ' + b.name + (b.cidr ? ' — ' + b.cidr : ''));
   const templates = (d.templates || []).map((t) => t.node + ': ' + t.volid);
+  const vmTemplates = (d.vm_templates || []).map((t) => t.node + ': ' + t.vmid + (t.name ? ' (' + t.name + ')' : ''));
+  const cloudImages = (d.cloud_images || []).map((c) => c.node + ': ' + c.volid);
   return h('div', { class: 'me-gap' },
     factRows([
       ['Proxmox VE', d.version || '—'],
       ['Checked', when(d.checked_at)],
       ['Nodes', nodes.length ? nodes.join(', ') : 'None found'],
-      ['Container storages', storages.length ? storages.join(', ') : 'None with rootdir content'],
+      ['LXC storages (rootdir)', storages.length ? storages.join(', ') : 'None with rootdir content'],
+      ['VM storages (images)', vmStorages.length ? vmStorages.join(', ') : 'None with images content'],
       ['Network bridges', bridges.length ? bridges.join(', ') : 'None found'],
-      ['Templates', templates.length ? templates.map((t) => h('div', { class: 'mono' }, t)) : 'None found (download a container template in Proxmox)'],
+      ['LXC templates', templates.length ? templates.map((t) => h('div', { class: 'mono' }, t)) : 'None found (download a container template in Proxmox)'],
+      ['VM templates (QEMU)', vmTemplates.length ? vmTemplates.map((t) => h('div', { class: 'mono' }, t)) : 'None found (convert a VM to template in Proxmox)'],
+      ['Cloud images', cloudImages.length ? cloudImages.map((c) => h('div', { class: 'mono' }, c)) : 'None found in import/iso storage'],
     ]));
 }
 
 async function settingsPage(container) {
-  const [r, px, schedRes] = await Promise.all([api('GET', '/api/ssh-key'), api('GET', '/api/proxmox'), api('GET', '/api/schedule')]);
+  const [r, px, schedRes, grRes, snapRes] = await Promise.all([
+    api('GET', '/api/ssh-key'), api('GET', '/api/proxmox'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/snapshots'),
+  ]);
   const p = px.ok ? px.data : {};
   const sched = schedRes.ok ? schedRes.data : null;
+  const grPol = grRes.ok ? grRes.data : { max_cores: 16, max_memory_mb: 32768, max_disk_gb: 500, public_port_policy: 'warn' };
+  const snapPol = snapRes.ok ? snapRes.data : { auto_before_risky: 'opt_in', max_auto: 5 };
 
   const endpoint = input({ type: 'text', value: p.endpoint || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'https://192.168.1.10:8006' });
   const tokenID = input({ type: 'text', value: p.token_id || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'terraform@pve!infra' });
@@ -2001,6 +2072,7 @@ async function settingsPage(container) {
   const pxStatus = h('div');
   const discBox = h('div', {}, renderDiscovery(p.discovery));
 
+  let latestDiscovery = p.discovery || null;
   const saveBtn = button('Save settings', 'btn btn-primary', async () => {
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving…';
@@ -2017,25 +2089,36 @@ async function settingsPage(container) {
     }
     tokenSecret.placeholder = 'Saved — leave empty to keep it';
     pxStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Proxmox settings saved.'));
+    latestDiscovery = res.data.discovery || latestDiscovery;
     discBox.replaceChildren(renderDiscovery(res.data.discovery) || '');
   });
 
-  const testBtn = button('Test connection', 'btn', async () => {
+  const testBtn = button('Test / Refresh discovery', 'btn', async () => {
     testBtn.disabled = true;
-    testBtn.textContent = 'Testing…';
+    testBtn.textContent = 'Refreshing…';
     pxStatus.replaceChildren();
     const res = await api('POST', '/api/proxmox/test', {
       endpoint: endpoint.value, token_id: tokenID.value, token_secret: tokenSecret.value, insecure: insecure.checked,
     });
     testBtn.disabled = false;
-    testBtn.textContent = 'Test connection';
+    testBtn.textContent = 'Test / Refresh discovery';
     if (!res.ok) {
       pxStatus.replaceChildren(notice(res.data.error));
       return;
     }
     const d = res.data.discovery;
+    latestDiscovery = d;
     pxStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Connected to Proxmox VE ' + (d.version || '') + '. Discovered ' + (d.nodes || []).length + ' node(s) and ' + (d.templates || []).length + ' template(s).'));
     discBox.replaceChildren(renderDiscovery(d) || '');
+  });
+
+  const enrollNodeBtn = button('Enroll Proxmox node as Host…', 'btn', () => {
+    let addr = '';
+    try { addr = new URL(endpoint.value.trim()).hostname; } catch (e) { /* leave blank */ }
+    const nodeName = (latestDiscovery && latestDiscovery.nodes && latestDiscovery.nodes[0] && latestDiscovery.nodes[0].node) || '';
+    const hostName = (nodeName || addr || 'pve').toLowerCase().replace(/[^a-z0-9._-]/g, '-');
+    location.hash = '#/hosts';
+    addHostDialog({ name: hostName, address: addr, port: 22, user: 'root' });
   });
 
   const compEnabled = h('input', { type: 'checkbox', checked: sched ? Boolean(sched.compliance_enabled) : true });
@@ -2079,19 +2162,71 @@ async function settingsPage(container) {
     linkStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Saved.'));
   });
 
+  const sshPanel = r.ok
+    ? h('div', { hidden: true },
+      h('dl', { class: 'facts' }, h('dt', {}, 'Fingerprint'), h('dd', { class: 'mono' }, r.data.fingerprint)),
+      h('p', { class: 'note' }, 'Public key:'),
+      codeBlock(r.data.public_key),
+      h('p', { class: 'note' }, 'To give a host this key by hand, run this on it, as the user the dashboard logs in as:'),
+      codeBlock(authorizeCommand(r.data.public_key)))
+    : null;
+  const sshToggle = r.ok
+    ? button('Show SSH key', 'btn btn-small', () => {
+      sshPanel.hidden = !sshPanel.hidden;
+      sshToggle.textContent = sshPanel.hidden ? 'Show SSH key' : 'Hide SSH key';
+    })
+    : null;
+
+  const maxCores = input({ type: 'number', value: String(grPol.max_cores || 16), min: '1', max: '64', required: '' });
+  const maxMem = input({ type: 'number', value: String(grPol.max_memory_mb || 32768), min: '128', max: '262144', step: '128', required: '' });
+  const maxDisk = input({ type: 'number', value: String(grPol.max_disk_gb || 500), min: '2', max: '4096', required: '' });
+  const portPol = h('select', { class: 'input' },
+    h('option', { value: 'warn', selected: grPol.public_port_policy !== 'block' }, 'Warn (require acknowledgement before running)'),
+    h('option', { value: 'block', selected: grPol.public_port_policy === 'block' }, 'Block (refuse saving or running)'));
+  const grStatus = h('div');
+  const saveGrBtn = button('Save guardrails', 'btn btn-primary', async () => {
+    saveGrBtn.disabled = true;
+    grStatus.replaceChildren();
+    const res = await api('POST', '/api/settings/guardrails', {
+      max_cores: Number(maxCores.value),
+      max_memory_mb: Number(maxMem.value),
+      max_disk_gb: Number(maxDisk.value),
+      public_port_policy: portPol.value,
+    });
+    saveGrBtn.disabled = false;
+    if (!res.ok) {
+      grStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    grStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Guardrail policy saved.'));
+  });
+
+  const snapMode = h('select', { class: 'input' },
+    h('option', { value: 'opt_in', selected: snapPol.auto_before_risky === 'opt_in' || !snapPol.auto_before_risky }, 'Opt-in checkbox (recommended)'),
+    h('option', { value: 'required', selected: snapPol.auto_before_risky === 'required' }, 'Required (always take snapshot before risky changes)'),
+    h('option', { value: 'off', selected: snapPol.auto_before_risky === 'off' }, 'Off (manual snapshots only)'));
+  const snapMax = input({ type: 'number', value: String(snapPol.max_auto || 5), min: '1', max: '20', required: '' });
+  const snapStatus = h('div');
+  const saveSnapBtn = button('Save snapshot policy', 'btn btn-primary', async () => {
+    saveSnapBtn.disabled = true;
+    snapStatus.replaceChildren();
+    const res = await api('POST', '/api/settings/snapshots', {
+      auto_before_risky: snapMode.value,
+      max_auto: Number(snapMax.value),
+    });
+    saveSnapBtn.disabled = false;
+    if (!res.ok) {
+      snapStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    snapStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Snapshot policy saved.'));
+  });
+
   const tfInfo = p.terraform;
   container.replaceChildren(...[
     pageHead('Settings'),
-    sectionHead('SSH key', 'The key the dashboard logs in to your hosts with. Its private half never leaves this server.'),
-    ...(r.ok
-      ? [
-        h('dl', { class: 'facts' }, h('dt', {}, 'Fingerprint'), h('dd', { class: 'mono' }, r.data.fingerprint)),
-        h('p', { class: 'note' }, 'Public key:'),
-        codeBlock(r.data.public_key),
-        h('p', { class: 'note' }, 'To give a host this key by hand, run this on it, as the user the dashboard logs in as:'),
-        codeBlock(authorizeCommand(r.data.public_key)),
-      ]
-      : [notice(r.data.error)]),
+    sectionHead('SSH key', 'The key the dashboard logs in to your hosts with. Its private half never leaves this server.', sshToggle),
+    ...(r.ok ? [sshPanel] : [notice(r.data.error)]),
     sectionHead('Proxmox', 'Connect to your Proxmox VE API so Terraform can create, resize and destroy containers.'),
     ...(px.ok
       ? [
@@ -2102,7 +2237,7 @@ async function settingsPage(container) {
           field('API token ID', tokenID, 'Format: user@realm!tokenname (with permissions to manage containers and storage).'),
           field('API token secret', tokenSecret, 'Write-only: stored in secrets/proxmox.tfvars.json (mode 0600) and never shown again.'),
           check(insecure, 'Allow self-signed TLS certificate'),
-          h('div', { class: 'toolbar' }, saveBtn, testBtn)),
+          h('div', { class: 'toolbar' }, saveBtn, testBtn, enrollNodeBtn)),
         pxStatus,
         discBox,
       ]
@@ -2115,6 +2250,18 @@ async function settingsPage(container) {
       h('div', { class: 'toolbar' }, saveSchedBtn)),
     schedStatus,
     schedTableWrap,
+    sectionHead('Guardrails', 'Per-machine size quotas and sensitive public firewall port policy (ports 22, 3306, 5432, 6379, 27017).'),
+    h('div', { class: 'settings-form' },
+      h('div', { class: 'row three' }, field('Max CPU cores', maxCores), field('Max memory (MB)', maxMem), field('Max disk (GB)', maxDisk)),
+      field('Public sensitive port policy', portPol),
+      h('div', { class: 'toolbar' }, saveGrBtn)),
+    grStatus,
+    sectionHead('Snapshots', 'Take Proxmox snapshots automatically before profile applies, package updates, playbooks, or in-place machine changes.'),
+    h('div', { class: 'settings-form' },
+      field('Pre-change Proxmox snapshot', snapMode, 'Aborts the change safely if a requested snapshot fails (for example on storage without snapshot support).'),
+      field('Keep auto-snapshots per machine', snapMax, 'Only oldest im-pre-* auto-snapshots are pruned (1–20); manual snapshots are kept.'),
+      h('div', { class: 'toolbar' }, saveSnapBtn)),
+    snapStatus,
     h('h2', {}, 'Other dashboards'),
     h('div', { class: 'settings-form' },
       ...linkInputs.map(([, label, el]) => field(label + ' address', el)),
@@ -2177,6 +2324,8 @@ const ACTION_TEXT = {
   'playbook.save': 'Save a playbook',
   'playbook.delete': 'Delete a playbook',
   'playbook.apply': 'Run a playbook',
+  'playbook.export': 'Export a playbook',
+  'ansible.export': 'Export Ansible bundle',
   'proxmox.settings': 'Change Proxmox settings',
   'machines.manage': 'Manage machines',
   'machine.create': 'Create machine',
@@ -2185,12 +2334,20 @@ const ACTION_TEXT = {
   'machine.cancel': 'Revert machine changes',
   'machine.start': 'Start machine',
   'machine.stop': 'Stop machine',
+  'machine.export': 'Export machine Terraform',
   'machine.accept_drift': 'Accept Proxmox drift',
-  'machine.adopt': 'Adopt Proxmox container',
+  'machine.adopt': 'Adopt Proxmox machine',
   'terraform.apply': 'Apply Terraform plan',
+  'terraform.export': 'Export Terraform bundle',
   'terraform.restore': 'Restore Terraform state backup',
   'compliance.check': 'Compliance check',
   'schedule.update': 'Change compliance schedule',
+  'guardrails.settings': 'Change guardrail policy',
+  'snapshot.create': 'Take machine snapshot',
+  'snapshot.rollback': 'Rollback machine snapshot',
+  'snapshot.delete': 'Delete machine snapshot',
+  'snapshot.auto': 'Auto pre-change snapshot',
+  'snapshots.settings': 'Change snapshot policy',
 };
 const RESULT_CLASS = { ok: 'st-ok', refused: 'st-changed', failed: 'st-failed' };
 
@@ -2450,6 +2607,71 @@ function resetMyTOTPDialog() {
 }
 // kit:end account
 
+const AUDIT_PAGE_SIZE = 200; // matches headnode's Audit log
+
+function auditTime(unixSeconds) {
+  return unixSeconds
+    ? new Date(unixSeconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+    : '—';
+}
+
+// Audit log: admin-only activity log matching headnode's Audit log page.
+async function auditPage(container) {
+  const pill = h('div', { class: 'pill', hidden: true });
+  const body = h('tbody');
+  const table = h('table', { hidden: true },
+    h('thead', {}, h('tr', {},
+      th('Time'), th('User'), th('Target'), th('Action'), th('Result'), th('Detail'))),
+    body);
+  const more = button('Load more', 'btn', () => load());
+  more.hidden = true;
+  const status = h('div');
+  let before = 0;
+  let total = 0;
+
+  container.replaceChildren(
+    pageHead('Audit log', 'Who did what, newest first.'),
+    pill,
+    status,
+    table,
+    h('div', { class: 'toolbar' }, more));
+
+  async function load() {
+    more.disabled = true;
+    const r = await api('GET', '/api/audit?limit=' + AUDIT_PAGE_SIZE + (before ? '&before=' + before : ''));
+    more.disabled = false;
+    if (!r.ok) {
+      status.replaceChildren(notice(r.data.error));
+      return;
+    }
+    status.replaceChildren();
+    for (const e of r.data.events) {
+      body.append(h('tr', { class: 'static' },
+        h('td', { class: 'num sub' }, auditTime(e.at)),
+        h('td', { title: e.ip || null }, e.username || h('span', { class: 'sub' }, '—')),
+        h('td', {}, e.target || h('span', { class: 'sub' }, '—')),
+        h('td', { class: 'name' }, ACTION_TEXT[e.action] || e.action),
+        h('td', {}, h('span', { class: RESULT_CLASS[e.result] || '' }, e.result)),
+        h('td', { class: 'wrap sub' }, detailCell(e))));
+      before = e.id;
+      total++;
+    }
+    if (total === 0) {
+      table.hidden = true;
+      pill.hidden = true;
+      status.replaceChildren(h('div', { class: 'empty' }, 'Nothing has been recorded yet.'));
+    } else {
+      table.hidden = false;
+      pill.hidden = false;
+      pill.textContent = r.data.more
+        ? 'Showing ' + total + ' entries'
+        : total + (total === 1 ? ' entry' : ' entries');
+    }
+    more.hidden = !r.data.more;
+  }
+  await load();
+}
+
 const ROLE_HELP = {
   viewer: 'Can look at everything, and change nothing.',
   operator: 'Can also run the everyday actions on hosts.',
@@ -2693,32 +2915,36 @@ async function playbooksPage(container) {
     return;
   }
   const list = r.data.playbooks;
-  const add = button('New playbook', 'btn btn-primary', () => playbookDialog(''));
+  const previewCode = button('Preview / Export…', 'btn', () => previewCodeDialog('ansible'));
+  const addRaw = button('New raw YAML', 'btn', () => playbookDialog(''));
+  const addBuilder = button('New playbook (Builder)', 'btn btn-primary', () => playbookBuilderDialog(''));
   container.replaceChildren(
-    pageHead('Playbooks', 'Your own Ansible playbooks. They are checked when saved and run against a group or a host, with a Preview first.', add),
+    pageHead('Playbooks', 'Build idempotent playbooks with the guided Task Builder or write raw YAML. Checked with --syntax-check on save and Previewed before running.', previewCode, addRaw, addBuilder),
     missing,
     list.length === 0
       ? h('div', { class: 'empty' },
         h('div', { class: 'name' }, 'No playbooks yet'),
-        h('div', {}, 'Write one for what the roles do not cover.'),
-        add)
+        h('div', {}, 'Compose ordered tasks with the guided builder, or write raw YAML for anything the roles do not cover.'),
+        h('div', { class: 'empty-actions' }, addBuilder, addRaw))
       : h('table', {},
-        h('thead', {}, h('tr', {}, th('Name'), th('Saved'), th('', 'col-act'))),
+        h('thead', {}, h('tr', {}, th('Name'), th('Mode', 'col-hide'), th('Saved'), th('', 'col-act'))),
         h('tbody', {}, list.map((p) => h('tr', {},
           h('td', { class: 'name mono' }, p.name),
+          h('td', { class: 'col-hide' }, h('span', { class: 'tag' }, p.has_builder ? 'Builder' : 'YAML')),
           h('td', { class: 'num sub' }, when(p.updated_at)),
           h('td', { class: 'col-act' }, rowMenu([
             { label: 'Run on…', run: () => runPlaybookDialog(p.name) },
-            { label: 'Edit…', run: () => playbookDialog(p.name) },
+            { label: p.has_builder ? 'Edit in Builder…' : 'Edit YAML…', run: () => (p.has_builder ? playbookBuilderDialog(p.name) : playbookDialog(p.name)) },
+            { label: 'Export .zip', run: () => downloadExport('/api/playbooks/' + encodeURIComponent(p.name) + '/export', 'ansible-' + p.name + '.zip') },
             { label: 'Delete…', danger: true, run: () => deletePlaybookDialog(p.name) },
           ])))))));
 }
 
 const PLAYBOOK_START = '- name: What this playbook does\n  hosts: all\n  become: true\n  tasks:\n    - name: A first task\n      ansible.builtin.debug:\n        msg: hello\n';
 
-async function playbookDialog(name) {
-  let text = PLAYBOOK_START;
-  if (name) {
+async function playbookDialog(name, initialText) {
+  let text = initialText !== undefined ? initialText : PLAYBOOK_START;
+  if (name && initialText === undefined) {
     const r = await api('GET', '/api/playbooks/' + encodeURIComponent(name));
     if (!r.ok) {
       infoDialog('Edit ' + name, notice(r.data.error));
@@ -2843,12 +3069,30 @@ async function machinesPage(container) {
   const createBtn = isAdmin() && configured ? button('Create machine', has_pending ? 'btn' : 'btn btn-primary', createMachineDialog) : null;
   const reviewBtn = isAdmin() && configured && !has_pending && machines.length > 0
     ? button('Review changes…', 'btn', () => reviewTerraformDialog()) : null;
+  const previewCodeBtn = isAdmin() && (configured || machines.length > 0)
+    ? button('Preview / Export…', 'btn', () => previewCodeDialog('terraform')) : null;
+  const topoBtn = (configured || machines.length > 0) ? button('Topology', 'btn', topologyDialog) : null;
   const driftBtn = canOperate() && configured && hasApplied
     ? button('Check drift', 'btn', runDriftCheck) : null;
   const moreMenu = isAdmin() && configured
     ? rowMenu([
-      { label: 'Adopt container…', run: adoptMachineDialog },
+      {
+        label: 'Refresh Proxmox discovery',
+        run: async () => {
+          const done = toast('Refreshing Proxmox discovery…');
+          const res = await api('POST', '/api/proxmox/test', {});
+          done();
+          if (!res.ok) { infoDialog('Refresh discovery', notice(res.data.error)); return; }
+          const d = res.data.discovery || {};
+          infoDialog('Proxmox discovery refreshed', h('p', {}, 'Proxmox VE ' + (d.version || '') + ': ' +
+            (d.templates || []).length + ' LXC template(s), ' +
+            (d.vm_templates || []).length + ' VM template(s), ' +
+            (d.cloud_images || []).length + ' cloud image(s).'));
+        },
+      },
+      { label: 'Adopt machine…', run: adoptMachineDialog },
       { label: 'State backups…', run: stateBackupsDialog },
+      machines.length > 0 && { label: 'Export bundle (.zip)', run: () => downloadExport('/api/terraform/export', 'infra-node-terraform.zip') },
     ], 'More machine actions') : null;
 
   const banner = isAdmin() && configured && has_pending
@@ -2878,7 +3122,7 @@ async function machinesPage(container) {
   } else if (machines.length === 0) {
     body = h('div', { class: 'empty' },
       h('div', { class: 'name' }, 'No machines yet'),
-      h('div', {}, isAdmin() ? 'Create a Proxmox container, or adopt an existing one from the ⋯ menu.' : 'Proxmox containers created by an admin show up here.'),
+      h('div', {}, isAdmin() ? 'Create a Proxmox container or VM, or adopt an existing one from the ⋯ menu.' : 'Proxmox containers and VMs created by an admin show up here.'),
       createBtn);
   } else {
     body = h('table', {},
@@ -2887,7 +3131,7 @@ async function machinesPage(container) {
   }
 
   container.replaceChildren(...[
-    pageHead('Machines', 'Proxmox containers managed by Terraform. Created machines appear on Hosts automatically.', driftBtn, reviewBtn, createBtn, moreMenu),
+    pageHead('Machines', 'Proxmox containers and QEMU VMs managed by Terraform. Created machines appear on Hosts automatically.', topoBtn, previewCodeBtn, driftBtn, reviewBtn, createBtn, moreMenu),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     proxmox_error ? notice('Could not read live status from Proxmox: ' + proxmox_error) : null,
     driftBox,
@@ -2923,9 +3167,15 @@ function machineRow(m) {
     ? h('div', { class: 'sub' }, 'currently ' + m.real_status) : null;
   const addrPrimary = m.ip_resolved || (m.ip_mode === 'static' ? m.ip_cidr.split('/')[0] : 'DHCP');
   const hostStatus = m.host_status ? (STATUS[m.host_status] || STATUS.unknown) : null;
+  const isVM = m.kind === 'vm';
+  const kindTag = h('span', { class: 'tag bp-kind' }, isVM ? 'VM' : 'LXC');
+  const metaParts = [];
+  if (m.vm_id) metaParts.push((isVM ? 'VM ' : 'CT ') + m.vm_id);
+  if (isVM && m.extra && m.extra.ssh_user) metaParts.push(m.extra.ssh_user);
+  if (isVM && m.extra && m.extra.vlan_id) metaParts.push('VLAN ' + m.extra.vlan_id);
 
   return h('tr', {},
-    h('td', { class: 'name' }, m.name, m.vm_id ? h('div', { class: 'sub num' }, 'VM ' + m.vm_id) : null),
+    h('td', { class: 'name' }, m.name, kindTag, metaParts.length ? h('div', { class: 'sub num' }, metaParts.join(' · ')) : null),
     h('td', { class: 'col-hide' }, m.node),
     h('td', { class: 'num' }, sizeSummary(m)),
     h('td', { class: 'num' }, addrPrimary, m.ip_mode === 'dhcp' && m.ip_resolved ? h('div', { class: 'sub' }, 'DHCP') : null),
@@ -2937,8 +3187,10 @@ function machineRow(m) {
     h('td', { class: 'col-act' }, rowMenu([
       canOperate() && m.applied_at > 0 && m.vm_id > 0 && m.real_status === 'stopped' && { label: 'Start', run: () => powerMachine(m, 'start') },
       canOperate() && m.applied_at > 0 && m.vm_id > 0 && m.real_status === 'running' && { label: 'Stop', danger: true, run: () => powerMachine(m, 'stop') },
+      m.applied_at > 0 && m.vm_id > 0 && { label: 'Snapshots…', run: () => machineSnapshotsDialog(m) },
       isAdmin() && !m.pending_delete && { label: 'Resize…', run: () => resizeMachineDialog(m) },
       isAdmin() && m.applied_at > 0 && !m.pending_delete && { label: 'Rebuild…', danger: true, run: () => rebuildMachineDialog(m) },
+      isAdmin() && { label: 'Export .zip', run: () => downloadExport('/api/machines/' + m.id + '/export', 'terraform-' + m.name + '.zip') },
       isAdmin() && (m.status === 'will_change' || m.pending_delete) && { label: m.pending_delete ? 'Cancel removal' : 'Revert changes', run: () => cancelMachineChange(m) },
       isAdmin() && !m.pending_delete && { label: m.applied_at === 0 ? 'Discard…' : 'Remove…', danger: true, run: () => removeMachineDialog(m) },
     ])));
@@ -2995,80 +3247,7 @@ function selectOrInput(options, placeholder) {
     : input({ type: 'text', placeholder, autocapitalize: 'none', spellcheck: 'false', required: '' });
 }
 
-async function createMachineDialog() {
-  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/groups')]);
-  if (!px.ok) {
-    infoDialog('Create machine', notice(px.data.error));
-    return;
-  }
-  const disc = px.data.discovery || {};
-  const nodes = (disc.nodes || []).map((n) => ({ value: n.name, label: n.name + (n.status ? ' (' + n.status + ')' : '') }));
-  const groups = groupsRes.ok ? groupsRes.data.groups : [];
-
-  const name = input({ type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'web-1' });
-  const size = sizeControls(MACHINE_PRESETS[0]);
-  const nodeCtrl = selectOrInput(nodes, 'pve');
-  const storageWrap = h('div'), bridgeWrap = h('div'), templateWrap = h('div');
-  let storageCtrl, bridgeCtrl, templateCtrl;
-
-  function fillNodeLists() {
-    const n = nodeCtrl.value;
-    storageCtrl = selectOrInput((disc.storages || []).filter((s) => !n || s.node === n).map((s) => ({ value: s.name, label: s.name + (s.type ? ' (' + s.type + ')' : '') })), 'local-lvm');
-    bridgeCtrl = selectOrInput((disc.bridges || []).filter((b) => !n || b.node === n).map((b) => ({ value: b.name, label: b.name + (b.cidr ? ' — ' + b.cidr : '') })), 'vmbr0');
-    templateCtrl = selectOrInput((disc.templates || []).filter((t) => !n || t.node === n).map((t) => ({ value: t.volid, label: t.volid })), 'local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst');
-    storageWrap.replaceChildren(field('Storage', storageCtrl));
-    bridgeWrap.replaceChildren(field('Network bridge', bridgeCtrl));
-    templateWrap.replaceChildren(field('Template', templateCtrl, 'Debian or Ubuntu LXC template on the chosen node.'));
-  }
-  fillNodeLists();
-  if (nodeCtrl.tagName === 'SELECT') nodeCtrl.addEventListener('change', fillNodeLists);
-
-  const ipMode = h('select', { class: 'input' }, h('option', { value: 'static' }, 'Static IPv4'), h('option', { value: 'dhcp' }, 'DHCP'));
-  const ipCIDR = input({ type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.50/24', required: '' });
-  const gateway = input({ type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.1' });
-  const staticFields = h('div', { class: 'row' }, field('IP address / prefix', ipCIDR), field('Gateway (optional)', gateway));
-  ipMode.addEventListener('change', () => {
-    staticFields.hidden = ipMode.value !== 'static';
-    ipCIDR.required = ipMode.value === 'static';
-  });
-
-  const groupBoxes = groups.map((g) => ({ id: g.id, box: h('input', { type: 'checkbox' }), g }));
-  const autoCfg = h('input', { type: 'checkbox', checked: true });
-
-  openDialog({
-    title: 'Create machine',
-    submitLabel: 'Save and review changes',
-    busyLabel: 'Saving…',
-    wide: true,
-    body: [
-      !disc.checked_at ? notice('Run "Test connection" in Settings → Proxmox to fill the node, storage, bridge and template lists.') : null,
-      field('Name', name, 'Lowercase letters, digits and hyphens (for example web-1). Also used as the host name.'),
-      size.nodes,
-      h('div', { class: 'row' }, field('Node', nodeCtrl), storageWrap),
-      h('div', { class: 'row' }, bridgeWrap, field('IP address', ipMode)),
-      staticFields,
-      templateWrap,
-      groups.length
-        ? [h('div', { class: 'cmd-label-plain' }, 'Groups'), h('div', { class: 'choices' }, groupBoxes.map((b) => check(b.box, [b.g.name, h('span', { class: 'sub' }, b.g.hosts.length + ' hosts')])))]
-        : h('p', { class: 'sub' }, 'No groups yet. You can assign groups later.'),
-      check(autoCfg, 'Configure it after creation'),
-      h('p', { class: 'hint' }, 'Applies its groups\' profile once the container is created and online.'),
-    ],
-    onSubmit: async () => {
-      const r = await api('POST', '/api/machines', {
-        name: name.value.trim(), node: nodeCtrl.value.trim(), ...size.read(),
-        storage: storageCtrl.value.trim(), bridge: bridgeCtrl.value.trim(), template: templateCtrl.value.trim(),
-        ip_mode: ipMode.value, ip_cidr: ipMode.value === 'static' ? ipCIDR.value.trim() : '',
-        gateway: ipMode.value === 'static' ? gateway.value.trim() : '',
-        auto_configure: autoCfg.checked, group_ids: groupBoxes.filter((b) => b.box.checked).map((b) => b.id),
-      });
-      if (!r.ok) return r.data.error;
-      route();
-      reviewTerraformDialog();
-      return null;
-    },
-  });
-}
+// createMachineDialog() and adoptMachineDialog() live in web/static/blueprints.js.
 
 function resizeMachineDialog(m) {
   const size = sizeControls(m);
@@ -3077,7 +3256,7 @@ function resizeMachineDialog(m) {
     submitLabel: 'Save and review changes',
     busyLabel: 'Saving…',
     body: [
-      h('p', { class: 'sub' }, 'After saving, Terraform previews whether this change happens in place or destroys and recreates the container.'),
+      h('p', { class: 'sub' }, 'After saving, Terraform previews whether this change happens in place or destroys and recreates the machine.'),
       size.nodes,
     ],
     onSubmit: async () => {
@@ -3110,12 +3289,13 @@ function removeMachineDialog(m) {
 }
 
 function rebuildMachineDialog(m) {
+  const noun = m.kind === 'vm' ? 'VM' : 'container';
   openDialog({
     title: 'Rebuild ' + m.name + '?',
     submitLabel: 'Review rebuild',
     danger: true,
-    body: [h('p', {}, 'Terraform will destroy ' + m.name + ' and create a fresh container with the same name and IP. ' +
-      'Its new SSH host key will be trusted automatically (audited) and its profile applied again. Any unsaved data inside the container is lost.')],
+    body: [h('p', {}, 'Terraform will destroy ' + m.name + ' and create a fresh ' + noun + ' with the same name and IP. ' +
+      'Its new SSH host key will be trusted automatically (audited) and its profile applied again. Any unsaved data inside the ' + noun + ' is lost.')],
     onSubmit: async () => {
       reviewTerraformDialog({ replace: m.name });
       return null;
@@ -3156,112 +3336,31 @@ function reviewTerraformDialog(reqBody) {
       body.replaceChildren(...[r.data.missing ? notice(r.data.error) : problem(r.data), ranBlock(r.data.commands)].filter(Boolean));
       return;
     }
-    const { plan, plain_summary, changes, applicable, commands } = r.data;
+    const { plan, plain_summary, changes, guardrails, applicable, commands, snapshot_policy, has_inplace_updates } = r.data;
     const destructive = (plan.summary.replace || 0) > 0 || (plan.summary.destroy || 0) > 0;
+    const needsAck = Boolean(guardrails && guardrails.status === 'warning');
+    let acked = false;
+    const snapOpt = renderSnapshotOptIn(snapshot_policy, has_inplace_updates ? 'machines updated in place' : '');
     const applyBtn = applicable && isAdmin()
-      ? button(destructive ? 'Apply (destroys containers)' : 'Apply this plan', destructive ? 'btn btn-danger' : 'btn btn-primary', () => {
+      ? button(destructive ? 'Apply (destroys machines)' : 'Apply this plan', destructive ? 'btn btn-danger' : 'btn btn-primary', () => {
+        const snapVal = snapOpt.read();
         dlg.close();
-        logDialog('Applying Terraform plan', { plan_id: plan.id }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
+        logDialog('Applying Terraform plan', {
+          plan_id: plan.id,
+          ...(snapVal !== undefined ? { take_snapshot: snapVal } : {}),
+          ...(needsAck ? { acknowledged_warnings: guardrails.items || [] } : {}),
+        }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
       }) : null;
+    if (applyBtn && needsAck) applyBtn.disabled = true;
 
     body.replaceChildren(h('div', {},
       h('div', { class: 'review-head' }, h('p', { class: 'plan-summary' }, plain_summary), applyBtn),
-      destructive ? h('div', { class: 'notice danger-box' }, 'Warning: this plan will destroy or recreate containers. Data inside a destroyed container is lost.') : null,
+      destructive ? h('div', { class: 'notice danger-box' }, 'Warning: this plan will destroy or recreate machines. Data inside a destroyed machine is lost, and Proxmox snapshots do not survive destroy or replace — take a vzdump backup first.') : null,
+      snapOpt.node,
+      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; if (applyBtn) applyBtn.disabled = !acked; } : null),
       changes.length > 0 ? planChangesTable(changes) : h('p', { class: 'sub' }, 'Everything in Proxmox already matches the desired machines.'),
       applicable ? h('p', { class: 'sub' }, 'Only this exact saved plan is applied, once, within 15 minutes.') : null,
       ranBlock(commands)));
-  });
-}
-
-async function adoptMachineDialog() {
-  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/groups')]);
-  if (!px.ok) {
-    infoDialog('Adopt container', notice(px.data.error));
-    return;
-  }
-  const disc = px.data.discovery || {};
-  const nodes = (disc.nodes || []).map((n) => ({ value: n.name, label: n.name + (n.status ? ' (' + n.status + ')' : '') }));
-  const groups = groupsRes.ok ? groupsRes.data.groups : [];
-
-  const nodeCtrl = selectOrInput(nodes, 'pve');
-  const vmid = input({ type: 'number', min: '100', required: '', placeholder: '105' });
-  const name = input({ type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'praktikum' });
-  const size = sizeControls(MACHINE_PRESETS[0]);
-  const storageWrap = h('div'), bridgeWrap = h('div'), templateWrap = h('div');
-  let storageCtrl, bridgeCtrl, templateCtrl;
-
-  function fillNodeLists() {
-    const n = nodeCtrl.value;
-    storageCtrl = selectOrInput((disc.storages || []).filter((s) => !n || s.node === n).map((s) => ({ value: s.name, label: s.name + (s.type ? ' (' + s.type + ')' : '') })), 'local-lvm');
-    bridgeCtrl = selectOrInput((disc.bridges || []).filter((b) => !n || b.node === n).map((b) => ({ value: b.name, label: b.name + (b.cidr ? ' — ' + b.cidr : '') })), 'vmbr0');
-    templateCtrl = selectOrInput((disc.templates || []).filter((t) => !n || t.node === n).map((t) => ({ value: t.volid, label: t.volid })), 'local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst');
-    storageWrap.replaceChildren(field('Storage', storageCtrl));
-    bridgeWrap.replaceChildren(field('Network bridge', bridgeCtrl));
-    templateWrap.replaceChildren(field('Template (for OS type)', templateCtrl));
-  }
-  fillNodeLists();
-  if (nodeCtrl.tagName === 'SELECT') nodeCtrl.addEventListener('change', fillNodeLists);
-
-  const ipMode = h('select', { class: 'input' }, h('option', { value: 'static' }, 'Static IPv4'), h('option', { value: 'dhcp' }, 'DHCP'));
-  const ipCIDR = input({ type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.50/24', required: '' });
-  const gateway = input({ type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.1' });
-  const staticRow = h('div', { class: 'row' }, field('IP address / prefix', ipCIDR), field('Gateway (optional)', gateway));
-  ipMode.addEventListener('change', () => {
-    staticRow.hidden = ipMode.value !== 'static';
-    ipCIDR.required = ipMode.value === 'static';
-  });
-  const groupBoxes = groups.map((g) => ({ id: g.id, box: h('input', { type: 'checkbox' }), g }));
-  const preview = h('div');
-
-  let dlg = null;
-  dlg = openDialog({
-    title: 'Adopt a Proxmox container',
-    submitLabel: 'Check for adoption',
-    busyLabel: 'Checking…',
-    wide: true,
-    body: [
-      h('p', { class: 'sub' }, 'Imports a hand-made container into Terraform state. Enter its Proxmox node, VM ID and current settings; the review must show no changes before Adopt is allowed.'),
-      h('div', { class: 'row three' }, field('Node', nodeCtrl), field('VM ID', vmid), field('Name', name)),
-      size.nodes,
-      h('div', { class: 'row' }, storageWrap, bridgeWrap),
-      h('div', { class: 'row' }, field('IP address', ipMode), templateWrap),
-      staticRow,
-      groups.length ? [h('div', { class: 'cmd-label-plain' }, 'Groups'), h('div', { class: 'choices' }, groupBoxes.map((b) => check(b.box, b.g.name)))] : null,
-      preview,
-    ],
-    onSubmit: async () => {
-      preview.replaceChildren();
-      const r = await api('POST', '/api/machines/adopt/preview', {
-        node: nodeCtrl.value.trim(), vmid: Number(vmid.value), name: name.value.trim(), ...size.read(),
-        storage: storageCtrl.value.trim(), bridge: bridgeCtrl.value.trim(), template: templateCtrl.value.trim(),
-        ip_mode: ipMode.value, ip_cidr: ipMode.value === 'static' ? ipCIDR.value.trim() : '',
-        gateway: ipMode.value === 'static' ? gateway.value.trim() : '',
-        group_ids: groupBoxes.filter((b) => b.box.checked).map((b) => b.id),
-      });
-      if (!r.ok) {
-        if (r.data.detail || r.data.commands) {
-          preview.replaceChildren(...[problem(r.data), ranBlock(r.data.commands)].filter(Boolean));
-          return KEEP_OPEN;
-        }
-        return r.data.error;
-      }
-      if (!r.data.ready) {
-        preview.replaceChildren(h('div', {},
-          notice(r.data.plain_summary),
-          planChangesTable(r.data.changes || []),
-          ranBlock(r.data.commands)));
-        return KEEP_OPEN;
-      }
-      const adoptBtn = button('Adopt ' + name.value.trim(), 'btn btn-primary', () => {
-        dlg.close();
-        logDialog('Adopting ' + name.value.trim(), { plan_id: r.data.plan_id }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
-      });
-      preview.replaceChildren(h('div', {},
-        h('div', { class: 'notice ok-box' }, r.data.plain_summary),
-        h('div', { class: 'toolbar' }, adoptBtn),
-        ranBlock(r.data.commands)));
-      return KEEP_OPEN;
-    },
   });
 }
 
@@ -3326,10 +3425,9 @@ async function stateBackupsDialog() {
 const ICON_MACHINES = 'M8 2l5.5 3v6L8 14l-5.5-3V5zM8 8l5.5-3M8 8v6M8 8L2.5 5';
 const ICON_ACCESS = 'M5.5 10.5a3 3 0 1 0 0-.01M7.7 8.3L14 2M12 4l1.5 1.5M10 6l1.5 1.5';
 const ICON_SECRETS = 'M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2';
-const ICON_PLAYBOOKS = 'M4 2.5h8v11H4zM6 5.5h4M6 8h4M6 10.5h2.5';
+const ICON_PLAYBOOKS = 'M3 3.5h10M3 7.5h6M3 11.5h6M10.5 7.5l3.5 2.5-3.5 2.5z';
 const ICON_OVERVIEW = 'M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z';
 const ICON_GROUPS = 'M2.5 4.5h11v8h-11zM2.5 4.5l1.5-2h3l1 2';
-const ICON_CODE = 'M5.5 4.5l-3 3.5 3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9';
 
 // refresh: the page draws itself again every 15 seconds while nothing is being
 // done on it, because what it shows changes by itself (the check every minute,
@@ -3338,13 +3436,12 @@ const pages = [
   { id: 'overview', title: 'Overview', icon: ICON_OVERVIEW, render: overviewPage, refresh: true },
   { id: 'hosts', title: 'Hosts', icon: ICON_HOSTS, render: hostsPage, refresh: true },
   { id: 'machines', title: 'Machines', icon: ICON_MACHINES, render: machinesPage, refresh: true },
-  { id: 'groups', title: 'Groups', icon: ICON_GROUPS, render: groupsPage },
+  { id: 'users', title: 'Users', icon: ICON_USERS, render: usersPage, adminOnly: true },
+  { id: 'groups', title: 'Groups', icon: ICON_GROUPS, render: groupsPage, adminOnly: true },
   { id: 'access', title: 'Access', icon: ICON_ACCESS, render: accessPage, adminOnly: true },
   { id: 'secrets', title: 'Secrets', icon: ICON_SECRETS, render: secretsPage, adminOnly: true },
   { id: 'playbooks', title: 'Playbooks', icon: ICON_PLAYBOOKS, render: playbooksPage, adminOnly: true },
-  { id: 'code', title: 'Code', icon: ICON_CODE, render: codePage, operatorOnly: true },
-  { id: 'history', title: 'History', icon: ICON_HISTORY, render: historyPage },
-  { id: 'users', title: 'Users', icon: ICON_USERS, render: usersPage, adminOnly: true },
+  { id: 'audit', title: 'Audit log', icon: ICON_HISTORY, render: auditPage, adminOnly: true },
   { id: 'settings', title: 'Settings', icon: ICON_SETTINGS, render: settingsPage, adminOnly: true },
   { id: 'profile', title: 'Profile', icon: ICON_PROFILE, render: profilePage, inMenu: true }, // reached from the user menu, not the nav
 ];
@@ -3418,10 +3515,17 @@ function scheduleRefresh() {
 }
 
 // Also called after an admin saves the addresses of the other dashboards, so
-// the links appear without a reload.
+// the links appear without a reload. Mirrors headnode's sidebar sections (OD-43):
+// main pages, Other dashboards, then Admin (for admins only).
 function renderNav() {
-  nav.replaceChildren(...visiblePages().filter((p) => !p.inMenu).map((p) =>
-    h('a', { href: '#/' + p.id, 'data-page': p.id }, icon(p.icon), p.title)), ...otherDashboardLinks());
+  const navLink = (p) => h('a', { href: '#/' + p.id, 'data-page': p.id }, icon(p.icon), p.title);
+  const shown = visiblePages().filter((p) => !p.inMenu);
+  const main = shown.filter((p) => !p.adminOnly).map(navLink);
+  const admin = shown.filter((p) => p.adminOnly).map(navLink);
+  nav.replaceChildren(
+    ...main,
+    ...otherDashboardLinks(),
+    ...(admin.length > 0 ? [h('div', { class: 'nav-label' }, 'Admin'), ...admin] : []));
   const page = currentPage();
   nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.page === page.id));
 }

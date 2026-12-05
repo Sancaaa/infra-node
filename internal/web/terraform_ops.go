@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"infra-node/internal/run"
@@ -153,7 +152,7 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 	if found.Action == "destroy" {
-		s.failHost(w, r, me, "machine.accept_drift", target, http.StatusConflict, "This container was deleted outside the dashboard. Use Put it back to recreate it, or Remove to forget it.")
+		s.failHost(w, r, me, "machine.accept_drift", target, http.StatusConflict, "This machine was deleted outside the dashboard. Use Put it back to recreate it, or Remove to forget it.")
 		return
 	}
 	if s.terraformVersion() == "" {
@@ -185,7 +184,7 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 	if _, berr := tf.BackupState(s.tf.Dir, time.Now()); berr != nil {
 		slog.Error("backup state before accept drift", "err", berr)
 	}
-	targetFlag := fmt.Sprintf(`-target=proxmox_virtual_environment_container.machine[%q]`, m.Name)
+	targetFlag := "-target=" + tf.ResourceAddress(m.EffectiveKind(), m.Name)
 	_, planPath, _, status, msg, _ := s.runPlan("accept-", "-refresh-only", targetFlag)
 	if status != 0 {
 		s.failHost(w, r, me, "machine.accept_drift", target, status, msg)
@@ -238,55 +237,20 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 // terraform/ and runs `terraform plan`. Adopt is allowed ONLY when the plan
 // shows zero changes; otherwise the mismatches are returned and nothing is kept.
 func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.User) {
-	var req struct {
-		Node     string  `json:"node"`
-		VMID     int     `json:"vmid"`
-		Name     string  `json:"name"`
-		Cores    int     `json:"cores"`
-		MemoryMB int     `json:"memory_mb"`
-		DiskGB   int     `json:"disk_gb"`
-		Storage  string  `json:"storage"`
-		Bridge   string  `json:"bridge"`
-		Template string  `json:"template"`
-		IPMode   string  `json:"ip_mode"`
-		IPCIDR   string  `json:"ip_cidr"`
-		Gateway  string  `json:"gateway"`
-		GroupIDs []int64 `json:"group_ids"`
-	}
+	var req machineInputReq
 	if !readJSON(w, r, &req) {
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(req.Name))
-	node, storage, bridge := strings.TrimSpace(req.Node), strings.TrimSpace(req.Storage), strings.TrimSpace(req.Bridge)
-	tmpl := strings.TrimSpace(req.Template)
-	if tmpl == "" {
-		tmpl = "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst"
-	}
-	ipMode := strings.ToLower(strings.TrimSpace(req.IPMode))
-
 	if req.VMID < 100 {
 		writeError(w, http.StatusBadRequest, "VM ID must be 100 or higher.")
 		return
 	}
-	for _, err := range []error{
-		tf.CheckMachineName(name),
-		tf.CheckIdent(node, "Proxmox node"),
-		tf.CheckMachineSize(req.Cores, req.MemoryMB, req.DiskGB),
-		tf.CheckIdent(storage, "Proxmox storage"),
-		tf.CheckIdent(bridge, "network bridge"),
-		tf.CheckTemplateID(tmpl),
-	} {
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	cleanCIDR, staticIP, cleanGW, err := tf.CheckIPConfig(ipMode, req.IPCIDR, req.Gateway)
+	candidate, staticIP, err := parseAndCheckMachineInput(req, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := store.MachineConflict(s.db, name, staticIP); err != nil {
+	if err := store.MachineConflict(s.db, candidate.Name, staticIP); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -309,14 +273,28 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 	}
 	defer s.tfMu.Unlock()
 
-	candidate := store.Machine{
-		Name: name, Node: node, VMID: req.VMID, Cores: req.Cores, MemoryMB: req.MemoryMB, DiskGB: req.DiskGB,
-		Storage: storage, Bridge: bridge, Template: tmpl, IPMode: ipMode, IPCIDR: cleanCIDR, Gateway: cleanGW,
-		GroupIDs: req.GroupIDs,
+	groups, err := store.ListGroups(s.db)
+	if err != nil {
+		serverError(w, "list groups", err)
+		return
 	}
-	if candidate.GroupIDs == nil {
-		candidate.GroupIDs = []int64{}
+	known := map[int64]bool{}
+	for _, g := range groups {
+		known[g.ID] = true
 	}
+	cleanGroups := []int64{}
+	seen := map[int64]bool{}
+	for _, gid := range candidate.GroupIDs {
+		if !known[gid] {
+			writeError(w, http.StatusBadRequest, "One of the selected groups does not exist.")
+			return
+		}
+		if !seen[gid] {
+			seen[gid] = true
+			cleanGroups = append(cleanGroups, gid)
+		}
+	}
+	candidate.GroupIDs = cleanGroups
 
 	cleanup := func() {
 		tf.ClearImport(s.tf.Dir)
@@ -328,7 +306,7 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 		serverError(w, "write Terraform files", err)
 		return
 	}
-	if err := tf.WriteImport(s.tf.Dir, name, node, req.VMID); err != nil {
+	if err := tf.WriteImportForKind(s.tf.Dir, candidate.EffectiveKind(), candidate.Name, candidate.Node, req.VMID); err != nil {
 		cleanup()
 		serverError(w, "write import block", err)
 		return
@@ -356,14 +334,14 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 
 	s.setPendingPlan(&savedPlan{
 		ID: plan.ID, File: planPath, Created: plan.Created, Snapshot: snap,
-		Summary: fmt.Sprintf("Adopt %s (VM %d on %s)", name, req.VMID, node),
-		Actions: map[string]string{name: "adopt"},
+		Summary: fmt.Sprintf("Adopt %s (VM %d on %s)", candidate.Name, req.VMID, candidate.Node),
+		Actions: map[string]string{candidate.Name: "adopt"},
 		Adopt:   &candidate,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":         true,
 		"plan_id":       plan.ID,
-		"plain_summary": fmt.Sprintf("No changes: %s (VM %d) matches Proxmox and is ready to adopt.", name, req.VMID),
+		"plain_summary": fmt.Sprintf("No changes: %s (VM %d) matches Proxmox and is ready to adopt.", candidate.Name, req.VMID),
 		"changes":       []planChangeView{},
 		"commands":      cmds,
 	})

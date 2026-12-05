@@ -301,13 +301,30 @@ func PlainSummary(p *Plan) string {
 	if p == nil {
 		return "No changes: everything matches."
 	}
+	singular, plural := "container", "containers"
+	hasLXC, hasVM := false, false
+	for _, c := range p.Changes {
+		switch {
+		case strings.HasPrefix(c.Address, "proxmox_virtual_environment_vm."):
+			hasVM = true
+		case strings.HasPrefix(c.Address, "proxmox_virtual_environment_container."):
+			hasLXC = true
+		}
+	}
+	switch {
+	case hasVM && hasLXC:
+		singular, plural = "machine", "machines"
+	case hasVM:
+		singular, plural = "VM", "VMs"
+	}
+
 	s := p.Summary
 	var parts []string
 	unit := func(n int) string {
 		if n == 1 {
-			return "1 container"
+			return "1 " + singular
 		}
-		return fmt.Sprintf("%d containers", n)
+		return fmt.Sprintf("%d %s", n, plural)
 	}
 	if s.Add > 0 {
 		parts = append(parts, unit(s.Add)+" will be created")
@@ -327,7 +344,7 @@ func PlainSummary(p *Plan) string {
 	return strings.Join(parts, ", ") + "."
 }
 
-// StateMachine is what Terraform's current state knows about one container.
+// StateMachine is what Terraform's current state knows about one container or VM.
 type StateMachine struct {
 	Name string
 	VMID int
@@ -335,8 +352,8 @@ type StateMachine struct {
 	IPv4 string
 }
 
-// ParseState reads `terraform show -json` (state) and returns the containers
-// from output "machines", keyed by machine name.
+// ParseState reads `terraform show -json` (state) and returns the machines
+// from outputs "machines" and "vms", keyed by machine name.
 func ParseState(data []byte) (map[string]StateMachine, error) {
 	out := map[string]StateMachine{}
 	if len(strings.TrimSpace(string(data))) == 0 {
@@ -359,9 +376,11 @@ func ParseState(data []byte) (map[string]StateMachine, error) {
 	if doc.Values == nil {
 		return out, nil
 	}
-	for name, v := range doc.Values.Outputs["machines"].Value {
-		ip, _, _ := strings.Cut(v.IPv4, "/")
-		out[name] = StateMachine{Name: name, VMID: v.VMID, Node: v.NodeName, IPv4: ip}
+	for _, outputKey := range []string{"machines", "vms"} {
+		for name, v := range doc.Values.Outputs[outputKey].Value {
+			ip, _, _ := strings.Cut(v.IPv4, "/")
+			out[name] = StateMachine{Name: name, VMID: v.VMID, Node: v.NodeName, IPv4: ip}
+		}
 	}
 	return out, nil
 }
@@ -388,8 +407,10 @@ func driftAttrLabel(path string) string {
 		return "disk"
 	case "disk[0].datastore_id":
 		return "storage"
-	case "network_interface[0].bridge":
+	case "network_interface[0].bridge", "network_device[0].bridge":
 		return "bridge"
+	case "network_device[0].vlan_id":
+		return "VLAN"
 	}
 	return path
 }

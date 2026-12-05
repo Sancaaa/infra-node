@@ -155,8 +155,30 @@ func TestPlaybooks(t *testing.T) {
 		t.Errorf("unknown: %v", err)
 	}
 	list, _ := ListPlaybooks(db)
-	if len(list) != 1 || list[0].Content != "" {
+	if len(list) != 1 || list[0].Content != "" || list[0].HasBuilder {
 		t.Errorf("the list holds names only: %+v", list)
+	}
+	// Builder JSON round-trip and clearing when detached to raw YAML.
+	if err := SavePlaybookWithBuilder(db, "guided", "- hosts: all\n", `{"version":1}`, now); err != nil {
+		t.Fatal(err)
+	}
+	gp, err := GetPlaybook(db, "guided")
+	if err != nil || !gp.HasBuilder || gp.BuilderJSON != `{"version":1}` {
+		t.Fatalf("get guided: %+v %v", gp, err)
+	}
+	list, _ = ListPlaybooks(db)
+	if len(list) != 2 || !list[0].HasBuilder || list[0].BuilderJSON != "" {
+		t.Errorf("list with builder flag: %+v", list)
+	}
+	if err := SavePlaybook(db, "guided", "- hosts: web\n", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	gp, _ = GetPlaybook(db, "guided")
+	if gp.HasBuilder || gp.BuilderJSON != "" {
+		t.Errorf("raw save did not clear builder_json: %+v", gp)
+	}
+	if err := DeletePlaybook(db, "guided"); err != nil {
+		t.Fatal(err)
 	}
 	all, _ := AllPlaybooks(db)
 	if all["tune"] != "- hosts: web\n" {

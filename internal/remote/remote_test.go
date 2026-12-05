@@ -143,11 +143,18 @@ func TestParseFacts(t *testing.T) {
 		"disk=garbage",
 		"ip=eth0 192.168.5.20/24",
 		"ip=nonsense",
+		"pve_version=8.2.4",
 		"some warning from a login script",
 	}, "\n")
 	f := ParseFacts(out)
-	if f.Hostname != "web-1" || f.OS != "Debian GNU/Linux 12 (bookworm)" || f.Kernel != "Linux 6.1.0-18-amd64" || f.Arch != "x86_64" {
+	if f.Hostname != "web-1" || f.OS != "Debian GNU/Linux 12 (bookworm)" || f.Kernel != "Linux 6.1.0-18-amd64" || f.Arch != "x86_64" || f.PVEVersion != "8.2.4" {
 		t.Errorf("text facts: %+v", f)
+	}
+	if got := PVEVersionFromFacts(`{"hostname":"pve","pve_version":"8.2.4"}`); got != "8.2.4" {
+		t.Errorf("PVEVersionFromFacts = %q, want 8.2.4", got)
+	}
+	if got := PVEVersionFromFacts(`{"hostname":"web"}`); got != "" {
+		t.Errorf("PVEVersionFromFacts on guest = %q, want empty", got)
 	}
 	if f.CPUs != 4 || f.MemKB != 8147392 || f.UptimeS != 93211 {
 		t.Errorf("number facts: %+v", f)

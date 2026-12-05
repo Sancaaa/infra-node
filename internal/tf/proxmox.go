@@ -30,10 +30,14 @@ type CheckError string
 func (e CheckError) Error() string { return string(e) }
 
 var (
-	tokenIDRe     = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+$`)
-	machineNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	pveIdentRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	templateRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:vztmpl/[A-Za-z0-9._+-]{1,200}$`)
+	tokenIDRe       = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+$`)
+	machineNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	pveIdentRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	templateRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:vztmpl/[A-Za-z0-9._+-]{1,200}$`)
+	cloudImageRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:(import|iso)/[A-Za-z0-9._+-]{1,200}\.(?i:qcow2|img|raw)$`)
+	sshUserRe       = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
+	diskInterfaceRe = regexp.MustCompile(`^(scsi([0-9]|[12][0-9]|30)|virtio([0-9]|1[0-5])|sata[0-5])$`)
+	snapshotNameRe  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,39}$`)
 )
 
 func CheckEndpoint(raw string) (string, error) {
@@ -83,6 +87,76 @@ func CheckTemplateID(tmpl string) error {
 		return CheckError("Pick a valid container template (such as local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst).")
 	}
 	return nil
+}
+
+func CheckSSHUser(user string) error {
+	if !sshUserRe.MatchString(user) {
+		return CheckError("The SSH user is 1 to 32 characters: lowercase letters, digits, dot, dash or underscore, starting with a letter or underscore.")
+	}
+	return nil
+}
+
+func CheckVMSource(source string) error {
+	if source != "clone" && source != "cloud_image" {
+		return CheckError("Choose a VM image source: clone a VM template or use a cloud image.")
+	}
+	return nil
+}
+
+func CheckTemplateVMID(vmid int) error {
+	if vmid < 100 || vmid > 999999999 {
+		return CheckError("Template VM ID must be 100 or higher.")
+	}
+	return nil
+}
+
+func CheckCloudImage(volid string) error {
+	if !cloudImageRe.MatchString(volid) || strings.Contains(volid, "..") {
+		return CheckError("Pick a valid cloud image volume ID (.qcow2, .img, or .raw, such as local:import/ubuntu-24.04-cloudimg.qcow2).")
+	}
+	return nil
+}
+
+func CheckVLANID(vlan int) error {
+	if vlan == 0 {
+		return nil
+	}
+	if vlan < 1 || vlan > 4094 {
+		return CheckError("VLAN ID must be between 1 and 4094, or 0 for untagged.")
+	}
+	return nil
+}
+
+func CheckDiskInterface(iface string) error {
+	if !diskInterfaceRe.MatchString(iface) {
+		return CheckError("Disk interface must be scsi0..30, virtio0..15, or sata0..5.")
+	}
+	return nil
+}
+
+func CheckSnapshotName(name string) error {
+	if !snapshotNameRe.MatchString(name) || strings.EqualFold(name, "current") {
+		return CheckError("Snapshot name must start with a letter and use 1 to 40 letters, digits, hyphens, or underscores (not 'current').")
+	}
+	return nil
+}
+
+func CheckDNSServers(servers []string) ([]string, error) {
+	if len(servers) > 4 {
+		return nil, CheckError("Specify at most 4 DNS servers.")
+	}
+	out := make([]string, 0, len(servers))
+	for _, raw := range servers {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if ip := net.ParseIP(s); ip == nil {
+			return nil, CheckError("Each DNS server must be a valid IPv4 or IPv6 address.")
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 func CheckMachineSize(cores, memoryMB, diskGB int) error {
@@ -295,12 +369,15 @@ func explainProxmoxNetErr(raw string) string {
 
 // Discovery is cached from Test connection so Create machine can offer dropdowns.
 type Discovery struct {
-	Version   string            `json:"version"`
-	Nodes     []ProxmoxNode     `json:"nodes"`
-	Storages  []ProxmoxStorage  `json:"storages"`
-	Bridges   []ProxmoxBridge   `json:"bridges"`
-	Templates []ProxmoxTemplate `json:"templates"`
-	CheckedAt int64             `json:"checked_at"`
+	Version     string              `json:"version"`
+	Nodes       []ProxmoxNode       `json:"nodes"`
+	Storages    []ProxmoxStorage    `json:"storages"`
+	VMStorages  []ProxmoxStorage    `json:"vm_storages"`
+	Bridges     []ProxmoxBridge     `json:"bridges"`
+	Templates   []ProxmoxTemplate   `json:"templates"`
+	VMTemplates []ProxmoxVMTemplate `json:"vm_templates"`
+	CloudImages []ProxmoxTemplate   `json:"cloud_images"`
+	CheckedAt   int64               `json:"checked_at"`
 }
 
 type ProxmoxNode struct {
@@ -325,6 +402,12 @@ type ProxmoxTemplate struct {
 	VolID string `json:"volid"`
 }
 
+type ProxmoxVMTemplate struct {
+	Node string `json:"node"`
+	VMID int    `json:"vmid"`
+	Name string `json:"name"`
+}
+
 func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 	var ver struct {
 		Version string `json:"version"`
@@ -341,9 +424,13 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 	}
 
 	d := Discovery{
-		Version: ver.Version, Nodes: []ProxmoxNode{}, Storages: []ProxmoxStorage{},
-		Bridges: []ProxmoxBridge{}, Templates: []ProxmoxTemplate{}, CheckedAt: time.Now().Unix(),
+		Version: ver.Version, Nodes: []ProxmoxNode{},
+		Storages: []ProxmoxStorage{}, VMStorages: []ProxmoxStorage{},
+		Bridges: []ProxmoxBridge{}, Templates: []ProxmoxTemplate{},
+		VMTemplates: []ProxmoxVMTemplate{}, CloudImages: []ProxmoxTemplate{},
+		CheckedAt: time.Now().Unix(),
 	}
+	seenCloud := map[string]bool{}
 	sort.Slice(rawNodes, func(i, j int) bool { return rawNodes[i].Node < rawNodes[j].Node })
 	for _, rn := range rawNodes {
 		if rn.Node == "" {
@@ -371,6 +458,9 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 				if hasContent(st.Content, "rootdir") {
 					d.Storages = append(d.Storages, ProxmoxStorage{Node: rn.Node, Name: st.Storage, Type: st.Type})
 				}
+				if hasContent(st.Content, "images") {
+					d.VMStorages = append(d.VMStorages, ProxmoxStorage{Node: rn.Node, Name: st.Storage, Type: st.Type})
+				}
 				if hasContent(st.Content, "vztmpl") {
 					var items []struct {
 						VolID string `json:"volid"`
@@ -382,6 +472,35 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 							}
 						}
 					}
+				}
+				for _, contentKind := range []string{"import", "iso"} {
+					if !hasContent(st.Content, contentKind) {
+						continue
+					}
+					var items []struct {
+						VolID string `json:"volid"`
+					}
+					if c.doJSON(ctx, http.MethodGet, "/nodes/"+nodeEsc+"/storage/"+url.PathEscape(st.Storage)+"/content?content="+contentKind, nil, &items) == nil {
+						for _, item := range items {
+							if CheckCloudImage(item.VolID) == nil {
+								key := rn.Node + "/" + item.VolID
+								if !seenCloud[key] {
+									seenCloud[key] = true
+									d.CloudImages = append(d.CloudImages, ProxmoxTemplate{Node: rn.Node, VolID: item.VolID})
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if vms, err := c.ListVMs(ctx, rn.Node); err == nil {
+			for _, vm := range vms {
+				if vm.Template && vm.VMID > 0 {
+					d.VMTemplates = append(d.VMTemplates, ProxmoxVMTemplate{
+						Node: rn.Node, VMID: vm.VMID, Name: vm.Name,
+					})
 				}
 			}
 		}
@@ -401,6 +520,13 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 		}
 	}
 	sort.Slice(d.Templates, func(i, j int) bool { return d.Templates[i].Node+d.Templates[i].VolID < d.Templates[j].Node+d.Templates[j].VolID })
+	sort.Slice(d.CloudImages, func(i, j int) bool { return d.CloudImages[i].Node+d.CloudImages[i].VolID < d.CloudImages[j].Node+d.CloudImages[j].VolID })
+	sort.Slice(d.VMTemplates, func(i, j int) bool {
+		if d.VMTemplates[i].Node != d.VMTemplates[j].Node {
+			return d.VMTemplates[i].Node < d.VMTemplates[j].Node
+		}
+		return d.VMTemplates[i].VMID < d.VMTemplates[j].VMID
+	})
 	return d, nil
 }
 
@@ -419,6 +545,50 @@ type ContainerStatus struct {
 	Status string // "running" or "stopped"
 }
 
+type VMStatus struct {
+	VMID     int
+	Name     string
+	Status   string // "running" or "stopped"
+	Template bool
+}
+
+func parseIntAny(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	}
+	return 0
+}
+
+func parseBoolAny(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	case string:
+		s := strings.TrimSpace(x)
+		return s == "1" || strings.EqualFold(s, "true")
+	}
+	return false
+}
+
+func validGuestIPv4(raw string) string {
+	addr, _, _ := strings.Cut(strings.TrimSpace(raw), "/")
+	ip := net.ParseIP(addr)
+	if ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return ""
+	}
+	return ip.To4().String()
+}
+
 func (c *ProxmoxClient) ListContainers(ctx context.Context, node string) ([]ContainerStatus, error) {
 	var raw []struct {
 		VMID   any    `json:"vmid"` // Proxmox returns int or string depending on version
@@ -430,14 +600,29 @@ func (c *ProxmoxClient) ListContainers(ctx context.Context, node string) ([]Cont
 	}
 	out := make([]ContainerStatus, len(raw))
 	for i, r := range raw {
-		vmid := 0
-		switch v := r.VMID.(type) {
-		case float64:
-			vmid = int(v)
-		case string:
-			vmid, _ = strconv.Atoi(v)
+		out[i] = ContainerStatus{VMID: parseIntAny(r.VMID), Name: r.Name, Status: r.Status}
+	}
+	return out, nil
+}
+
+func (c *ProxmoxClient) ListVMs(ctx context.Context, node string) ([]VMStatus, error) {
+	var raw []struct {
+		VMID     any    `json:"vmid"`
+		Name     string `json:"name"`
+		Status   string `json:"status"`
+		Template any    `json:"template"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/nodes/"+url.PathEscape(node)+"/qemu", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]VMStatus, len(raw))
+	for i, r := range raw {
+		out[i] = VMStatus{
+			VMID:     parseIntAny(r.VMID),
+			Name:     r.Name,
+			Status:   r.Status,
+			Template: parseBoolAny(r.Template),
 		}
-		out[i] = ContainerStatus{VMID: vmid, Name: r.Name, Status: r.Status}
 	}
 	return out, nil
 }
@@ -455,29 +640,194 @@ func (c *ProxmoxClient) ContainerInterfaces(ctx context.Context, node string, vm
 		if iface.Name == "lo" || iface.Inet == "" {
 			continue
 		}
-		addr, _, _ := strings.Cut(iface.Inet, "/")
-		if ip := net.ParseIP(addr); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
-			ips = append(ips, ip.To4().String())
+		if ip := validGuestIPv4(iface.Inet); ip != "" {
+			ips = append(ips, ip)
 		}
 	}
 	return ips, nil
 }
 
-func (c *ProxmoxClient) StartContainer(ctx context.Context, node string, vmid int) error {
+func (c *ProxmoxClient) VMInterfaces(ctx context.Context, node string, vmid int) ([]string, error) {
+	type agentIface struct {
+		Name        string `json:"name"`
+		IPAddresses []struct {
+			IPAddress string `json:"ip-address"`
+			Type      string `json:"ip-address-type"`
+		} `json:"ip-addresses"`
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/nodes/%s/qemu/%d/agent/network-get-interfaces", url.PathEscape(node), vmid), nil, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Result []agentIface `json:"result"`
+	}
+	ifaces := []agentIface{}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Result != nil {
+		ifaces = wrapped.Result
+	} else {
+		_ = json.Unmarshal(raw, &ifaces)
+	}
+	var ips []string
+	for _, iface := range ifaces {
+		if iface.Name == "lo" {
+			continue
+		}
+		for _, addr := range iface.IPAddresses {
+			if addr.Type != "" && addr.Type != "ipv4" {
+				continue
+			}
+			if ip := validGuestIPv4(addr.IPAddress); ip != "" {
+				ips = append(ips, ip)
+			}
+		}
+	}
+	return ips, nil
+}
+
+func (c *ProxmoxClient) guestPower(ctx context.Context, guestType, node string, vmid int, start bool) error {
 	var upid string
-	if err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/nodes/%s/lxc/%d/status/start", url.PathEscape(node), vmid), nil, &upid); err != nil {
+	action := "shutdown"
+	var form url.Values
+	if start {
+		action = "start"
+	} else {
+		form = url.Values{"forceStop": {"1"}, "timeout": {"30"}}
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/status/%s", url.PathEscape(node), guestType, vmid, action)
+	if err := c.doJSON(ctx, http.MethodPost, path, form, &upid); err != nil {
 		return err
 	}
 	return c.waitTask(ctx, node, upid)
 }
 
+func (c *ProxmoxClient) StartContainer(ctx context.Context, node string, vmid int) error {
+	return c.guestPower(ctx, "lxc", node, vmid, true)
+}
+
 func (c *ProxmoxClient) StopContainer(ctx context.Context, node string, vmid int) error {
-	var upid string
-	form := url.Values{"forceStop": {"1"}, "timeout": {"30"}}
-	if err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("/nodes/%s/lxc/%d/status/shutdown", url.PathEscape(node), vmid), form, &upid); err != nil {
+	return c.guestPower(ctx, "lxc", node, vmid, false)
+}
+
+func (c *ProxmoxClient) StartVM(ctx context.Context, node string, vmid int) error {
+	return c.guestPower(ctx, "qemu", node, vmid, true)
+}
+
+func (c *ProxmoxClient) StopVM(ctx context.Context, node string, vmid int) error {
+	return c.guestPower(ctx, "qemu", node, vmid, false)
+}
+
+// ------------------------------------------------------------------ snapshots
+
+type ProxmoxSnapshot struct {
+	Name        string `json:"name"`
+	SnapTime    int64  `json:"snaptime,omitempty"`
+	Description string `json:"description,omitempty"`
+	VMState     bool   `json:"vmstate,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+}
+
+func guestTypeOf(kind string) string {
+	if kind == "vm" || kind == "qemu" {
+		return "qemu"
+	}
+	return "lxc"
+}
+
+func explainSnapshotErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "not supported") ||
+		strings.Contains(low, "does not support") ||
+		strings.Contains(low, "can't snapshot") ||
+		strings.Contains(low, "cannot snapshot") ||
+		(strings.Contains(low, "snapshot") && (strings.Contains(low, "feature") || strings.Contains(low, "unsupported") || strings.Contains(low, "not possible"))) {
+		return fmt.Errorf("This machine's storage backend does not support Proxmox snapshots (for example non-thin LVM or raw dir storage). Original error: %w", err)
+	}
+	return err
+}
+
+func (c *ProxmoxClient) ListSnapshots(ctx context.Context, node, kind string, vmid int) ([]ProxmoxSnapshot, error) {
+	var raw []struct {
+		Name        string `json:"name"`
+		SnapTime    any    `json:"snaptime"`
+		Description string `json:"description"`
+		VMState     any    `json:"vmstate"`
+		Parent      string `json:"parent"`
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/snapshot", url.PathEscape(node), guestTypeOf(kind), vmid)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, explainSnapshotErr(err)
+	}
+	out := make([]ProxmoxSnapshot, 0, len(raw))
+	for _, r := range raw {
+		if r.Name == "" || strings.EqualFold(r.Name, "current") {
+			continue
+		}
+		out = append(out, ProxmoxSnapshot{
+			Name:        r.Name,
+			SnapTime:    int64(parseIntAny(r.SnapTime)),
+			Description: r.Description,
+			VMState:     parseBoolAny(r.VMState),
+			Parent:      r.Parent,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SnapTime != out[j].SnapTime {
+			return out[i].SnapTime > out[j].SnapTime
+		}
+		return out[i].Name > out[j].Name
+	})
+	return out, nil
+}
+
+func (c *ProxmoxClient) CreateSnapshot(ctx context.Context, node, kind string, vmid int, snapName, description string, vmstate bool) error {
+	if err := CheckSnapshotName(snapName); err != nil {
 		return err
 	}
-	return c.waitTask(ctx, node, upid)
+	form := url.Values{"snapname": {snapName}}
+	if d := strings.TrimSpace(description); d != "" {
+		if len(d) > 256 {
+			d = d[:256]
+		}
+		form.Set("description", d)
+	}
+	gt := guestTypeOf(kind)
+	if gt == "qemu" && vmstate {
+		form.Set("vmstate", "1")
+	}
+	var upid string
+	path := fmt.Sprintf("/nodes/%s/%s/%d/snapshot", url.PathEscape(node), gt, vmid)
+	if err := c.doJSON(ctx, http.MethodPost, path, form, &upid); err != nil {
+		return explainSnapshotErr(err)
+	}
+	return explainSnapshotErr(c.waitTask(ctx, node, upid))
+}
+
+func (c *ProxmoxClient) RollbackSnapshot(ctx context.Context, node, kind string, vmid int, snapName string) error {
+	if err := CheckSnapshotName(snapName); err != nil {
+		return err
+	}
+	var upid string
+	path := fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s/rollback", url.PathEscape(node), guestTypeOf(kind), vmid, url.PathEscape(snapName))
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, &upid); err != nil {
+		return explainSnapshotErr(err)
+	}
+	return explainSnapshotErr(c.waitTask(ctx, node, upid))
+}
+
+func (c *ProxmoxClient) DeleteSnapshot(ctx context.Context, node, kind string, vmid int, snapName string) error {
+	if err := CheckSnapshotName(snapName); err != nil {
+		return err
+	}
+	var upid string
+	path := fmt.Sprintf("/nodes/%s/%s/%d/snapshot/%s", url.PathEscape(node), guestTypeOf(kind), vmid, url.PathEscape(snapName))
+	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &upid); err != nil {
+		return explainSnapshotErr(err)
+	}
+	return explainSnapshotErr(c.waitTask(ctx, node, upid))
 }
 
 func (c *ProxmoxClient) waitTask(ctx context.Context, node, upid string) error {

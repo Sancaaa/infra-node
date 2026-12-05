@@ -291,15 +291,21 @@ func DeleteSecret(db *sql.DB, name string) error {
 // ----------------------------------------------------------------- playbooks
 
 type Playbook struct {
-	Name      string `json:"name"`
-	Content   string `json:"content,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	Name        string `json:"name"`
+	Content     string `json:"content,omitempty"`
+	BuilderJSON string `json:"builder_json,omitempty"`
+	HasBuilder  bool   `json:"has_builder,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 func SavePlaybook(db *sql.DB, name, content string, now time.Time) error {
-	_, err := db.Exec(`INSERT INTO playbooks (name, content, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
-		name, content, now.Unix())
+	return SavePlaybookWithBuilder(db, name, content, "", now)
+}
+
+func SavePlaybookWithBuilder(db *sql.DB, name, content, builderJSON string, now time.Time) error {
+	_, err := db.Exec(`INSERT INTO playbooks (name, content, builder_json, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET content = excluded.content, builder_json = excluded.builder_json, updated_at = excluded.updated_at`,
+		name, content, builderJSON, now.Unix())
 	if err != nil {
 		return fmt.Errorf("store the playbook: %w", err)
 	}
@@ -308,19 +314,21 @@ func SavePlaybook(db *sql.DB, name, content string, now time.Time) error {
 
 func GetPlaybook(db *sql.DB, name string) (Playbook, error) {
 	var p Playbook
-	err := db.QueryRow(`SELECT name, content, updated_at FROM playbooks WHERE name = ?`, name).Scan(&p.Name, &p.Content, &p.UpdatedAt)
+	err := db.QueryRow(`SELECT name, content, builder_json, updated_at FROM playbooks WHERE name = ?`, name).
+		Scan(&p.Name, &p.Content, &p.BuilderJSON, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Playbook{}, ErrNotFound
 	}
 	if err != nil {
 		return Playbook{}, fmt.Errorf("read the playbook: %w", err)
 	}
+	p.HasBuilder = p.BuilderJSON != ""
 	return p, nil
 }
 
-// ListPlaybooks returns the playbooks, names and times only.
+// ListPlaybooks returns the playbooks, names, builder flag and times only.
 func ListPlaybooks(db *sql.DB) ([]Playbook, error) {
-	rows, err := db.Query(`SELECT name, updated_at FROM playbooks ORDER BY name`)
+	rows, err := db.Query(`SELECT name, builder_json != '', updated_at FROM playbooks ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list playbooks: %w", err)
 	}
@@ -328,7 +336,7 @@ func ListPlaybooks(db *sql.DB) ([]Playbook, error) {
 	out := []Playbook{}
 	for rows.Next() {
 		var p Playbook
-		if err := rows.Scan(&p.Name, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.Name, &p.HasBuilder, &p.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("read a playbook: %w", err)
 		}
 		out = append(out, p)

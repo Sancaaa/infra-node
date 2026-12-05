@@ -240,6 +240,15 @@ var migrations = []string{
 	`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0`,
+
+	// 31 (OD-43): structured Task Builder definition for guided playbooks.
+	// Empty for raw YAML playbooks so both modes coexist cleanly.
+	`ALTER TABLE playbooks ADD COLUMN builder_json TEXT NOT NULL DEFAULT ''`,
+
+	// 32 (OD-43 Stage 2): multi-blueprint machine support (LXC container vs QEMU VM)
+	// with VM-specific settings stored in extra_json without disturbing existing LXC rows.
+	`ALTER TABLE machines ADD COLUMN kind TEXT NOT NULL DEFAULT 'lxc' CHECK (kind IN ('lxc', 'vm'));
+	ALTER TABLE machines ADD COLUMN extra_json TEXT NOT NULL DEFAULT ''`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

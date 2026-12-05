@@ -163,6 +163,7 @@ func routeRequest(pattern string) (method, path string) {
 	}
 	path = strings.ReplaceAll(path, "{id}", "1")
 	path = strings.ReplaceAll(path, "{name}", "x")
+	path = strings.ReplaceAll(path, "{snap}", "snap1")
 	if path == "/api/" {
 		path = "/api/anything"
 	}
@@ -240,9 +241,10 @@ func TestEveryRouteRefusesRolesBelowItsAction(t *testing.T) {
 
 	want(t, a.do("GET", "/api/users", admin, nil), http.StatusOK)
 	want(t, a.do("GET", "/api/hosts", admin, nil), http.StatusOK)
+	want(t, a.do("GET", "/api/audit", admin, nil), http.StatusOK)
 	// Viewing and one's own profile are for every role.
 	for _, c := range []*http.Cookie{viewer, operator, admin} {
-		want(t, a.do("GET", "/api/history", c, nil), http.StatusOK)
+		want(t, a.do("GET", "/api/hosts", c, nil), http.StatusOK)
 		want(t, a.do("GET", "/api/me", c, nil), http.StatusOK)
 	}
 }
@@ -554,7 +556,7 @@ func TestProfileListsSessionsAndSignsOutTheOthers(t *testing.T) {
 
 func TestHistoryPages(t *testing.T) {
 	a := newTestApp(t)
-	_, c := a.user("alice", store.RoleViewer)
+	_, c := a.user("alice", store.RoleAdmin)
 	for i := 0; i < 5; i++ {
 		if err := store.AddEvent(a.db, store.Event{Username: "x", Action: "a", Result: store.ResultOK}); err != nil {
 			t.Fatal(err)
@@ -565,13 +567,13 @@ func TestHistoryPages(t *testing.T) {
 		Events []store.Event `json:"events"`
 		More   bool          `json:"more"`
 	}
-	rec := a.do("GET", "/api/history?limit=2", c, nil)
+	rec := a.do("GET", "/api/audit?limit=2", c, nil)
 	want(t, rec, http.StatusOK)
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Events) != 2 || !page.More {
 		t.Fatalf("first page: %s (%v)", rec.Body.String(), err)
 	}
 	last := page.Events[1].ID
-	rec = a.do("GET", "/api/history?limit=2&before="+strconv.FormatInt(last, 10), c, nil)
+	rec = a.do("GET", "/api/audit?limit=2&before="+strconv.FormatInt(last, 10), c, nil)
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Events) != 2 || page.Events[0].ID >= last {
 		t.Fatalf("second page: %s (%v)", rec.Body.String(), err)
 	}

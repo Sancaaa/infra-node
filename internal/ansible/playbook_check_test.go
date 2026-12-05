@@ -49,6 +49,13 @@ func TestCheckPlaybookContentRejectsControlPlaneEscape(t *testing.T) {
 		{"add_host", "- hosts: all\n  tasks:\n    - ansible.builtin.add_host:\n        name: localbox\n", "add_host"},
 		{"ansible_connection", "- hosts: all\n  vars:\n    ansible_connection: local\n  tasks: []\n", "connection"},
 		{"ansible_ssh_common_args", "- hosts: all\n  vars:\n    ansible_ssh_common_args: '-o ProxyCommand=id'\n  tasks: []\n", "SSH transport"},
+		{"flow hosts list", `[{"hosts": ["web", "localhost"], "tasks": []}]`, "localhost"},
+		{"flow delegate_to", `[{"hosts": "all", "tasks": [{"delegate_to": "localhost", "debug": {"msg": "x"}}]}]`, "delegate"},
+		{"quoted local_action key", "- hosts: all\n  tasks:\n    - \"local_action\": command id\n", "local_action"},
+		{"quoted transport key", "- \"hosts\": \"all\"\n  vars:\n    'ansible_ssh_common_args': '-o ProxyCommand=id'\n  tasks: []\n", "SSH transport"},
+		{"anchor alias delegate_to localhost", "- hosts: all\n  vars:\n    tgt: &local_tgt localhost\n  tasks:\n    - ansible.builtin.command: id\n      delegate_to: *local_tgt\n", "delegate"},
+		{"nested block delegate_to 127.0.0.1", "- hosts: all\n  tasks:\n    - block:\n        - ansible.builtin.command: id\n          delegate_to: 127.0.0.1\n", "delegate"},
+		{"set_fact scalar transport override", "- hosts: all\n  tasks:\n    - ansible.builtin.set_fact: \"ansible_connection=local\"\n", "SSH transport"},
 	}
 	for _, tc := range cases {
 		err := CheckPlaybookContent(tc.content)
@@ -59,5 +66,47 @@ func TestCheckPlaybookContentRejectsControlPlaneEscape(t *testing.T) {
 		if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantErr)) {
 			t.Errorf("%s: got %q, want %q", tc.name, err.Error(), tc.wantErr)
 		}
+	}
+}
+
+func TestYAMLMultilineStringCommentsAndShellAST(t *testing.T) {
+	// Multiline file content and # comments mentioning localhost/shell:/local_action
+	// are string literals/comments, not YAML keys, so neither security check nor shell guardrail false-positives.
+	multilineSafe := `---
+# shell: echo do not trigger
+- name: Write nginx doc
+  hosts: web
+  vars:
+    note: &doc_note |
+      local_action: not a key
+      delegate_to: localhost
+      shell: only documentation prose
+      hosts: localhost
+      lookup('file', '/etc/passwd')
+  tasks:
+    - name: Copy doc
+      ansible.builtin.copy:
+        dest: /etc/motd
+        content: *doc_note
+`
+	if err := CheckPlaybookContent(multilineSafe); err != nil {
+		t.Errorf("multiline prose false positive: %v", err)
+	}
+	if UsesShellOrRawModule(multilineSafe) {
+		t.Error("UsesShellOrRawModule false-positived on comment/multiline text")
+	}
+
+	realShell := `- hosts: all
+  tasks:
+    - block:
+        - name: Run script
+          ansible.builtin.shell: echo ok
+`
+	if !UsesShellOrRawModule(realShell) {
+		t.Error("UsesShellOrRawModule missed ansible.builtin.shell inside block")
+	}
+	rawMod := `[{"hosts": "all", "tasks": [{"raw": "id"}]}]`
+	if !UsesShellOrRawModule(rawMod) {
+		t.Error("UsesShellOrRawModule missed flow-style raw task")
 	}
 }
