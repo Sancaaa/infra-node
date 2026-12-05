@@ -39,8 +39,13 @@ echo "uptime_s=$(cut -d. -f1 /proc/uptime 2>/dev/null)"
 systemctl --failed --no-legend --plain --no-pager 2>/dev/null | awk '{ print "failed=" $1 }'
 reboot=0
 [ -f /var/run/reboot-required ] && reboot=1
-latest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)
-if [ -n "$latest" ] && [ "$latest" != "$(uname -r)" ]; then reboot=1; fi
+cur=$(uname -r)
+latest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|^.*/vmlinuz-||' | awk -v cur="$cur" '
+  function flavor(s) { sub(/^[0-9]+(\.[0-9]+)*(-[0-9]+(\.[0-9]+)*)?/, "", s); return s }
+  BEGIN { cf = flavor(cur) }
+  flavor($0) == cf { print }
+' | sort -V | tail -n 1)
+if [ -n "$latest" ] && [ "$latest" != "$cur" ]; then reboot=1; fi
 echo "reboot=$reboot"
 if [ "$1" = updates ] && command -v apt-get > /dev/null 2>&1; then
   echo "updates=$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst ')"

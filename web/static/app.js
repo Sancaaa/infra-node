@@ -772,7 +772,7 @@ function hostRow(host) {
     h('td', { class: 'col-hide' }, (host.groups || []).length ? host.groups.map((g) => h('span', { class: 'tag' }, g)) : h('span', { class: 'sub' }, '—')),
     h('td', { title: host.status_detail || null }, dot(status.dot), status.text,
       host.status !== 'online' && host.last_seen ? h('div', { class: 'sub' }, 'last seen ' + ago(host.last_seen)) : null,
-      tags.length ? h('div', {}, tags) : null),
+      tags.length ? h('div', {}, tags.flatMap((t, i) => (i ? [' ', t] : [t]))) : null),
     h('td', { class: 'col-hide' }, configCell(host)),
     h('td', { class: 'col-hide' }, (facts && facts.os) || '—'),
     h('td', { class: 'col-hide num' }, live ? [health.load1.toFixed(2), facts && facts.cpus ? h('div', { class: 'sub' }, facts.cpus + ' CPU') : null] : '—'),

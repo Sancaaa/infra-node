@@ -325,3 +325,37 @@ echo 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=700,fd=6))'
 		t.Errorf("details: %+v", d)
 	}
 }
+
+func TestProbeIgnoresOtherKernelFlavors(t *testing.T) {
+	// Raspberry Pi OS installs both -rpi-2712 and -rpi-v8; sort -V ranks -v8
+	// above -2712 at the same version, which must not falsely trigger reboot=1.
+	uname := "#!/bin/sh\ncase \"$1\" in -r) echo 6.18.33+rpt-rpi-2712 ;; *) exec /bin/uname \"$@\" ;; esac\n"
+	lsSame := `#!/bin/sh
+case "$*" in */boot/vmlinuz-*)
+  printf '%s\n' /boot/vmlinuz-6.12.75+rpt-rpi-2712 /boot/vmlinuz-6.12.75+rpt-rpi-v8 /boot/vmlinuz-6.18.33+rpt-rpi-2712 /boot/vmlinuz-6.18.33+rpt-rpi-v8
+;; *) exec /bin/ls "$@" ;; esac
+`
+	r, _, target, _ := enrolled(t, map[string]string{"uname": uname, "ls": lsSame})
+	h, err := r.Probe(target, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Reboot {
+		t.Errorf("got reboot_required=true when running latest matching flavor: %+v", h)
+	}
+
+	// Installing a newer kernel of the same flavor (-rpi-2712) must trigger reboot=1.
+	lsNewer := `#!/bin/sh
+case "$*" in */boot/vmlinuz-*)
+  printf '%s\n' /boot/vmlinuz-6.18.33+rpt-rpi-2712 /boot/vmlinuz-6.18.34+rpt-rpi-2712 /boot/vmlinuz-6.18.34+rpt-rpi-v8
+;; *) exec /bin/ls "$@" ;; esac
+`
+	r2, _, target2, _ := enrolled(t, map[string]string{"uname": uname, "ls": lsNewer})
+	h2, err := r2.Probe(target2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h2.Reboot {
+		t.Errorf("got reboot_required=false when newer matching flavor kernel is installed: %+v", h2)
+	}
+}
