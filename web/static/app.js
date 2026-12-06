@@ -275,6 +275,12 @@ function infoDialog(title, ...body) {
   dlg.showModal();
 }
 
+// Replaces an element's children while flattening nested arrays and skipping null/false,
+// matching h() so DOM replaceChildren never stringifies arrays or null.
+function setContent(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));
+}
+
 // Sizes and times, for the Hosts page. They are numbers from the host's own
 // report, so they only ever go through Number() and toFixed().
 function gigabytes(bytes) {
@@ -1395,10 +1401,10 @@ function pingDialog(label, target) {
   openDialog({ title: 'Ping with Ansible: ' + label, submitLabel: '', wide: true, body: [result] });
   api('POST', '/api/ansible/ping', target).then((r) => {
     if (!r.ok) {
-      result.replaceChildren(problem(r.data), ranBlock(r.data.commands));
+      setContent(result, problem(r.data), ranBlock(r.data.commands));
       return;
     }
-    result.replaceChildren(
+    setContent(result,
       r.data.results.length === 0
         ? emptyText('Nothing answered: the group has no hosts.')
         : h('table', {},
@@ -1426,7 +1432,7 @@ function factsDialog(host) {
   openDialog({ title: 'Ansible facts of ' + host.name, submitLabel: '', wide: true, body: [body] });
   api('POST', '/api/ansible/facts', { host_id: host.id }).then((r) => {
     if (!r.ok) {
-      body.replaceChildren(problem(r.data), ranBlock(r.data.commands));
+      setContent(body, problem(r.data), ranBlock(r.data.commands));
       return;
     }
     const useful = Object.entries(r.data.useful);
@@ -1441,7 +1447,7 @@ function factsDialog(host) {
     };
     search.addEventListener('input', draw);
     draw();
-    body.replaceChildren(
+    setContent(body,
       useful.length ? h('dl', { class: 'facts' }, useful.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])) : null,
       h('h3', {}, 'All facts'), search, count,
       h('table', {}, h('thead', {}, h('tr', {}, th('Fact'), th('Value'))), table),
@@ -1484,11 +1490,11 @@ function previewCodeDialog(scope) {
     const files = r.data.files || [];
     const main = files.filter((f) => !f.path.startsWith('roles/'));
     const roles = files.filter((f) => f.path.startsWith('roles/'));
-    body.replaceChildren(
+    setContent(body,
       h('div', { class: 'review-head' },
         h('p', { class: 'sub' }, 'Inventory, configuration, variables and custom playbooks generated from your hosts, groups, profiles and playbooks.'),
         button('Export bundle (.zip)', 'btn btn-small', () => downloadExport('/api/ansible/export', 'infra-node-ansible.zip'))),
-      ...main.map((f) => show(f.path, f.content)),
+      main.map((f) => show(f.path, f.content)),
       roles.length
         ? h('details', { class: 'raw' },
           h('summary', {}, 'The roles of the library (' + roles.length + ' files). They come with the dashboard and are the same for everybody.'),
@@ -1689,7 +1695,7 @@ function previewDialog(label, target, role, opts = {}) {
   const dlg = openDialog({ title: 'Preview: ' + label, submitLabel: '', wide: true, body: [result] });
   api('POST', path, { mode: 'preview', ...(role ? { role } : {}), ...target, ...(opts.request || {}) }).then((r) => {
     if (!r.ok) {
-      result.replaceChildren(
+      setContent(result,
         r.data.missing ? notice(r.data.error) : problem(r.data),
         leftOut(r.data.skipped, r.data.notes),
         ranBlock(r.data.commands));
@@ -1699,7 +1705,7 @@ function previewDialog(label, target, role, opts = {}) {
     const applyButton = withChanges > 0 && canOperate()
       ? button('Apply these changes…', 'btn btn-primary', () => { dlg.close(); (opts.onApply || (() => applyDialog(label, target, role)))(); })
       : null;
-    result.replaceChildren(
+    setContent(result,
       h('p', { class: 'sub' }, 'Nothing was changed. This is what applying would do right now.'),
       r.data.hosts.map(hostPreviewBlock),
       leftOut(r.data.skipped, r.data.notes),
@@ -1891,7 +1897,7 @@ function logDialog(title, request, opts = {}) {
       },
       (data) => { answer = data; });
 
-    if (answer) result.replaceChildren(recap(answer, request, path));
+    if (answer) setContent(result, recap(answer, request, path));
     const failed = answer && hadFailures(answer);
     if (!outcome.ok) status.replaceChildren(h('span', { class: 'st-failed' }, outcome.error));
     else status.replaceChildren(h('span', { class: failed ? 'st-failed' : 'st-ok' }, failed ? 'Finished, with failures.' : 'Finished.'));
