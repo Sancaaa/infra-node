@@ -650,6 +650,18 @@ function authorizeCommand(publicKey) {
     quoted + ' >> ~/.ssh/authorized_keys';
 }
 
+// Optional command for "I added the key myself" when the SSH user is not root
+// and still needs passwordless sudo for Ansible and quick actions.
+function sudoersCommand(user) {
+  const clean = (user || '').trim();
+  const valid = /^[A-Za-z_][A-Za-z0-9._-]*$/.test(clean);
+  const rule = valid ? "'" + clean + " ALL=(ALL) NOPASSWD:ALL'" : '"$USER ALL=(ALL) NOPASSWD:ALL"';
+  const file = valid
+    ? "'/etc/sudoers.d/infra-node-" + clean.replaceAll('.', '_') + "'"
+    : '"/etc/sudoers.d/infra-node-$(printf \'%s\' "$USER" | tr . _)"';
+  return 't=$(mktemp) && printf \'%s\\n\' ' + rule + ' > "$t" && sudo visudo -cf "$t" && sudo install -m 0440 -o root -g root "$t" ' + file + '; rm -f "$t"';
+}
+
 function filterHosts(hosts, query) {
   const needle = query.trim().toLowerCase();
   if (!needle) return hosts;
@@ -860,9 +872,22 @@ function addHostDialog(prefill = {}) {
     field('Password', password, 'Used once to put the dashboard\'s key on the host, then forgotten. It is never stored.'),
     sudo.node);
   const commandBox = h('div', {}, h('div', { class: 'sub' }, 'Loading the key…'));
+  const sudoCommandBox = h('div');
+  const sudoKeyBlock = h('div', {},
+    h('p', { class: 'note' }, 'Optional: if this user still needs passwordless sudo (required for Ansible and quick actions), run this too:'),
+    sudoCommandBox);
+  const updateSudoCommand = () => {
+    const u = f.user.value.trim();
+    sudoKeyBlock.hidden = u === 'root';
+    if (!sudoKeyBlock.hidden) sudoCommandBox.replaceChildren(codeBlock(sudoersCommand(u)));
+  };
+  updateSudoCommand();
+  f.user.addEventListener('input', updateSudoCommand);
+
   const keyBlock = h('div', { hidden: true },
     h('p', {}, 'Run this on the host, logged in as that user. Then press Add host: the dashboard tests the login.'),
-    commandBox);
+    commandBox,
+    sudoKeyBlock);
   api('GET', '/api/ssh-key').then((r) =>
     commandBox.replaceChildren(r.ok ? codeBlock(authorizeCommand(r.data.public_key)) : notice(r.data.error)));
 
