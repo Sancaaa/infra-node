@@ -776,7 +776,7 @@ function hostRow(host) {
 
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   return h('tr', {},
-    h('td', { class: 'name' }, host.name,
+    h('td', { class: 'name' }, button(host.name, 'link-button host-name-btn', () => detailsDialog(host)),
       facts && facts.pve_version ? h('span', { class: 'tag bp-kind', title: 'Detected Proxmox VE hypervisor node' }, 'Proxmox VE ' + facts.pve_version) : null,
       host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
       host.sudo_ok ? null : h('span', { class: 'tag tag-warn', title: 'sudo asks for a password, so this host can be looked at but not configured' }, 'no sudo')),
@@ -792,26 +792,98 @@ function hostRow(host) {
       ? usage(100 * memUsed / health.mem_total_kb, gigabytes(memUsed * 1024) + ' / ' + gigabytes(health.mem_total_kb * 1024)) : '—'),
     h('td', { class: 'col-hide' }, live && health.disk_size_kb
       ? usage(100 * health.disk_used_kb / health.disk_size_kb, gigabytes(health.disk_used_kb * 1024) + ' / ' + gigabytes(health.disk_size_kb * 1024)) : '—'),
-    h('td', { class: 'col-act' }, rowMenu([
+    h('td', { class: 'col-act' }, groupedMenu([
       { label: 'Details', run: () => detailsDialog(host) },
-      headnodeURL && { label: 'Open in headnode ↗', run: () => window.open(headnodeURL, '_blank', 'noopener,noreferrer') },
-      canOperate() && { label: 'Check now', run: () => checkNow(host) },
-      canOperate() && { label: 'Restart a service…', run: () => restartDialog(host) },
-      canOperate() && { label: 'Service logs…', run: () => logsDialog(host) },
-      canOperate() && { label: 'Reboot…', danger: true, run: () => rebootDialog(host) },
-      isAdmin() && { label: 'Run a command…', run: () => runDialog(host) },
-      host.config && host.config.state === 'drifted' && { label: canOperate() ? 'Profile drift & Fix…' : 'See profile drift…', run: () => profileDriftDialog(host.id, host.name, host.config.drift) },
-      canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
-      canOperate() && { label: 'Preview…', run: () => previewDialog(host.name, { host_id: host.id }) },
-      canOperate() && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
-      canOperate() && { label: 'Update packages…', run: () => patchDialog('host ' + host.name, { host_id: host.id }) },
-      canOperate() && { label: 'Ping with Ansible', run: () => pingDialog(host.name, { host_id: host.id }) },
-      canOperate() && { label: 'Ansible facts…', run: () => factsDialog(host) },
-      canOperate() && { label: 'Variables…', run: () => varsDialog({ title: 'Variables of ' + host.name, url: '/api/hosts/' + host.id + '/vars' }) },
-      isAdmin() && { label: 'Edit…', run: () => editHostDialog(host) },
       isAdmin() && host.status === 'key_changed' && { label: 'Trust the new key…', run: () => trustKeyDialog(host) },
-      isAdmin() && { label: 'Remove…', danger: true, run: () => removeHostDialog(host) },
+      canOperate() && { label: 'Check now', run: () => checkNow(host) },
+      canOperate() && { label: 'Update packages…', run: () => patchDialog('host ' + host.name, { host_id: host.id }) },
+      {
+        group: 'Host & Service',
+        items: [
+          canOperate() && { label: 'Restart a service…', run: () => restartDialog(host) },
+          canOperate() && { label: 'Service logs…', run: () => logsDialog(host) },
+          canOperate() && { label: 'Reboot…', danger: true, run: () => rebootDialog(host) },
+          isAdmin() && { label: 'Run a command…', run: () => runDialog(host) },
+        ],
+      },
+      {
+        group: 'Ansible & Config',
+        items: [
+          canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
+          canOperate() && { label: 'Variables…', run: () => varsDialog({ title: 'Variables of ' + host.name, url: '/api/hosts/' + host.id + '/vars' }) },
+          canOperate() && { label: 'Preview…', run: () => previewDialog(host.name, { host_id: host.id }) },
+          canOperate() && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
+        ],
+      },
+      {
+        group: 'Manage',
+        items: [
+          isAdmin() && { label: 'Edit…', run: () => editHostDialog(host) },
+          isAdmin() && { label: 'Remove…', danger: true, run: () => removeHostDialog(host) },
+        ],
+      },
     ])));
+}
+
+// Collapsible kebab menu (outside kit's flat rowMenu) for rows with many actions.
+// Top-level items sit above a divider; groups expand one at a time in place.
+function groupedMenu(entries, label) {
+  const anchor = h('div', { class: 'menu-anchor' });
+  const trigger = h('button', {
+    class: 'icon-button', type: 'button',
+    title: label || 'More actions', 'aria-label': label || 'More actions', 'aria-expanded': 'false',
+  }, icon(ICON_MORE));
+
+  trigger.addEventListener('click', () => {
+    const wasOpen = openMenu && openMenu.anchor === anchor;
+    closeMenu();
+    if (wasOpen) return;
+
+    const clean = entries
+      .filter(Boolean)
+      .map((e) => (e.group ? { group: e.group, items: (e.items || []).filter(Boolean) } : e))
+      .filter((e) => !e.group || e.items.length > 0);
+
+    const topItems = clean.filter((e) => !e.group);
+    const groups = clean.filter((e) => e.group);
+
+    const itemBtn = (item) => button(item.label, 'menu-item' + (item.danger ? ' danger-text' : ''), () => {
+      closeMenu();
+      item.run();
+    });
+
+    const groupNodes = groups.map((g) => {
+      const list = h('div', { class: 'menu-group-list', hidden: true }, g.items.map(itemBtn));
+      const toggle = h('button', { class: 'menu-group-toggle', type: 'button', 'aria-expanded': 'false' },
+        h('span', { class: 'menu-group-left' }, h('span', { class: 'menu-caret', 'aria-hidden': 'true' }, '▸'), g.group),
+        h('span', { class: 'menu-group-count' }, String(g.items.length)));
+      toggle.addEventListener('click', () => {
+        const opening = list.hidden;
+        // Accordion: keep at most one group expanded so the dropdown stays compact.
+        for (const other of groupNodes) {
+          other.list.hidden = true;
+          other.toggle.setAttribute('aria-expanded', 'false');
+        }
+        if (opening) {
+          list.hidden = false;
+          toggle.setAttribute('aria-expanded', 'true');
+        }
+      });
+      return { node: h('div', { class: 'menu-group' }, toggle, list), toggle, list };
+    });
+
+    const menu = h('div', { class: 'menu', role: 'menu' },
+      topItems.map(itemBtn),
+      topItems.length && groupNodes.length ? h('div', { class: 'menu-sep', role: 'separator' }) : null,
+      groupNodes.map((g) => g.node));
+
+    anchor.append(menu);
+    trigger.setAttribute('aria-expanded', 'true');
+    openMenu = { anchor, menu };
+  });
+
+  anchor.append(trigger);
+  return anchor;
 }
 
 async function checkNow(host) {
@@ -1004,7 +1076,13 @@ function detailsDialog(host) {
   const status = STATUS[host.status] || STATUS.unknown;
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   const live = h('div', {}, h('div', { class: 'sub' }, 'Reading the host…'));
-  openDialog({
+  let dlg = null;
+  const actions = [
+    headnodeURL ? h('a', { class: 'btn', href: headnodeURL, target: '_blank', rel: 'noopener noreferrer' }, 'Open in headnode ↗') : null,
+    canOperate() ? button('Ping with Ansible', 'btn', () => { dlg.close(); pingDialog(host.name, { host_id: host.id }); }) : null,
+    canOperate() ? button('Ansible facts…', 'btn', () => { dlg.close(); factsDialog(host); }) : null,
+  ].filter(Boolean);
+  dlg = openDialog({
     title: host.name,
     submitLabel: '',
     wide: true,
@@ -1018,8 +1096,7 @@ function detailsDialog(host) {
         ['sudo', host.sudo_ok ? 'Works without a password'
           : 'Not available. The host can be looked at, but configuring it will not work. Edit the host to let the dashboard use sudo without a password, or give that user passwordless sudo.'],
       ]),
-      headnodeURL ? h('div', { class: 'toolbar' },
-        h('a', { class: 'btn', href: headnodeURL, target: '_blank', rel: 'noopener noreferrer' }, 'Open in headnode ↗')) : null,
+      actions.length ? h('div', { class: 'toolbar' }, actions) : null,
       live,
     ],
   });
