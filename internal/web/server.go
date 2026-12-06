@@ -241,7 +241,7 @@ func (s *Server) routes() []route {
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},
-		{pattern: "POST /api/machines/preview", action: ActionManageMachines, handle: s.previewMachine},
+		{pattern: "POST /api/machines/preview", action: ActionOperate, handle: s.previewMachine},
 		{pattern: "POST /api/machines/{id}/edit", action: ActionManageMachines, handle: s.editMachine},
 		{pattern: "GET /api/machines/{id}/export", action: ActionManageMachines, handle: s.exportMachine},
 		{pattern: "POST /api/machines/{id}/resize", action: ActionManageMachines, handle: s.resizeMachine},
@@ -253,6 +253,18 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/machines/{id}/snapshots", action: ActionOperate, handle: s.createMachineSnapshot},
 		{pattern: "POST /api/machines/{id}/snapshots/{snap}/rollback", action: ActionManageMachines, handle: s.rollbackMachineSnapshot},
 		{pattern: "POST /api/machines/{id}/snapshots/{snap}/delete", action: ActionManageMachines, handle: s.deleteMachineSnapshot},
+
+		// Stage 8: Custom Blueprints (Mini Foundry), Draft Machine Requests, and Policy Campaigns.
+		{pattern: "GET /api/blueprints", action: ActionOperate, handle: s.listCustomBlueprints},
+		{pattern: "POST /api/blueprints", action: ActionManageMachines, handle: s.createCustomBlueprint},
+		{pattern: "POST /api/blueprints/{id}", action: ActionManageMachines, handle: s.updateCustomBlueprint},
+		{pattern: "POST /api/blueprints/{id}/delete", action: ActionManageMachines, handle: s.deleteCustomBlueprint},
+		{pattern: "GET /api/machine-requests", action: ActionOperate, handle: s.listMachineRequests},
+		{pattern: "POST /api/machine-requests", action: ActionOperate, handle: s.createMachineRequest},
+		{pattern: "POST /api/machine-requests/{id}/approve", action: ActionManageMachines, handle: s.approveMachineRequest},
+		{pattern: "POST /api/machine-requests/{id}/reject", action: ActionManageMachines, handle: s.rejectMachineRequest},
+		{pattern: "GET /api/machines/policy-scan", action: ActionManageMachines, handle: s.policyScan},
+		{pattern: "POST /api/machines/policy-remediate", action: ActionManageMachines, handle: s.policyRemediate},
 
 		{pattern: "GET /api/terraform/export", action: ActionManageMachines, handle: s.exportTerraformBundle},
 		{pattern: "POST /api/terraform/plan", action: ActionManageMachines, handle: s.terraformPlan},
@@ -274,9 +286,13 @@ func (s *Server) routes() []route {
 		// Addresses of the other dashboards (OD-34).
 		{pattern: "POST /api/settings/links", action: ActionSettings, handle: s.saveLinks},
 
-		// Guardrail policy knobs & read-only topology (OD-43 Stage 3).
+		// Guardrail policy knobs, structured rules & read-only topology (OD-43 Stage 3, OD-46 Stage 8).
 		{pattern: "GET /api/settings/guardrails", action: ActionSettings, handle: s.getGuardrails},
 		{pattern: "POST /api/settings/guardrails", action: ActionSettings, handle: s.saveGuardrails},
+		{pattern: "GET /api/settings/guardrail-rules", action: ActionSettings, handle: s.listGuardrailRules},
+		{pattern: "POST /api/settings/guardrail-rules", action: ActionSettings, handle: s.createGuardrailRule},
+		{pattern: "POST /api/settings/guardrail-rules/{id}", action: ActionSettings, handle: s.updateGuardrailRule},
+		{pattern: "POST /api/settings/guardrail-rules/{id}/delete", action: ActionSettings, handle: s.deleteGuardrailRule},
 		{pattern: "GET /api/settings/snapshots", action: ActionSettings, handle: s.getSnapshotSettings},
 		{pattern: "POST /api/settings/snapshots", action: ActionSettings, handle: s.saveSnapshotSettings},
 		{pattern: "GET /api/topology", action: ActionView, handle: s.topology},

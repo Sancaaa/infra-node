@@ -297,6 +297,49 @@ var migrations = []string{
 	WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'proxmox.endpoint' AND value != '');
 	UPDATE machines SET target_id = 1
 	WHERE target_id = 0 AND EXISTS (SELECT 1 FROM proxmox_targets WHERE id = 1);`,
+
+	// 35 (OD-46 Stage 8): Custom Blueprints (Mini Foundry), structured
+	// Guardrail Rules, and Operator Draft Machine Requests.
+	`CREATE TABLE custom_blueprints (
+		id          INTEGER PRIMARY KEY,
+		name        TEXT    NOT NULL UNIQUE,
+		title       TEXT    NOT NULL,
+		description TEXT    NOT NULL DEFAULT '',
+		kind        TEXT    NOT NULL CHECK (kind IN ('lxc', 'vm')),
+		target_id   INTEGER NOT NULL DEFAULT 0,
+		schema_json TEXT    NOT NULL,
+		updated_at  INTEGER NOT NULL,
+		created_at  INTEGER NOT NULL
+	);
+	CREATE TABLE guardrail_rules (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT    NOT NULL UNIQUE,
+		kind       TEXT    NOT NULL DEFAULT 'all' CHECK (kind IN ('all', 'lxc', 'vm')),
+		field      TEXT    NOT NULL,
+		op         TEXT    NOT NULL CHECK (op IN ('required', 'starts_with', 'equals', 'lte', 'in')),
+		value      TEXT    NOT NULL DEFAULT '',
+		action     TEXT    NOT NULL DEFAULT 'warn' CHECK (action IN ('warn', 'block')),
+		message    TEXT    NOT NULL DEFAULT '',
+		enabled    INTEGER NOT NULL DEFAULT 1,
+		created_at INTEGER NOT NULL
+	);
+	CREATE TABLE machine_requests (
+		id            INTEGER PRIMARY KEY,
+		requested_by  TEXT    NOT NULL,
+		target_id     INTEGER NOT NULL DEFAULT 0,
+		name          TEXT    NOT NULL,
+		kind          TEXT    NOT NULL CHECK (kind IN ('lxc', 'vm')),
+		payload_json  TEXT    NOT NULL,
+		note          TEXT    NOT NULL DEFAULT '',
+		warnings_json TEXT    NOT NULL DEFAULT '[]',
+		status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+		decision_by   TEXT    NOT NULL DEFAULT '',
+		decision_note TEXT    NOT NULL DEFAULT '',
+		machine_id    INTEGER NOT NULL DEFAULT 0,
+		created_at    INTEGER NOT NULL,
+		decided_at    INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX idx_machine_requests_status ON machine_requests (status, created_at);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

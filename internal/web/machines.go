@@ -563,6 +563,7 @@ func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request) (store.Mach
 
 type machineInputReq struct {
 	TargetID          int64                 `json:"target_id"`
+	CustomBlueprintID int64                 `json:"custom_blueprint_id"`
 	Kind              string                `json:"kind"`
 	Name              string                `json:"name"`
 	Node              string                `json:"node"`
@@ -1040,6 +1041,16 @@ func (s *Server) previewMachine(w http.ResponseWriter, r *http.Request, _ store.
 	if !readJSONLimit(w, r, &req, 32*1024) {
 		return
 	}
+	bp, bpErr := s.applyCustomBlueprintConstraints(&req, false)
+	if bpErr != nil {
+		var cerr tf.CheckError
+		if errors.As(bpErr, &cerr) {
+			writeError(w, http.StatusBadRequest, bpErr.Error())
+			return
+		}
+		serverError(w, "load custom blueprint", bpErr)
+		return
+	}
 	_, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
 	if err != nil {
 		var cerr tf.CheckError
@@ -1058,6 +1069,7 @@ func (s *Server) previewMachine(w http.ResponseWriter, r *http.Request, _ store.
 		serverError(w, "read guardrail settings", err)
 		return
 	}
+	rules, _ := store.ListGuardrailRules(s.db)
 
 	mIn, _, valErr := parseAndCheckMachineInput(req, false)
 	valid := valErr == nil
@@ -1075,7 +1087,7 @@ func (s *Server) previewMachine(w http.ResponseWriter, r *http.Request, _ store.
 		targetPtr = &pTarget
 	}
 	hasPW := req.InitialPassword != ""
-	guard := evaluateMachineFormGuardrails(policy, targetPtr, previewM, hasPW)
+	guard := evaluateMachineFormGuardrails(policy, targetPtr, previewM, bp, hasPW, rules)
 	previewName := firstNonEmpty(previewM.Name, "machine-1")
 
 	var hcl, tfvars, cloudCfg string
@@ -1101,19 +1113,38 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.
 	if !readJSONLimit(w, r, &req, 32*1024) {
 		return
 	}
+	m, ok := s.createMachineFromInput(w, r, me, "machine.create", req)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"machine": m})
+}
+
+func (s *Server) createMachineFromInput(w http.ResponseWriter, r *http.Request, me store.User, auditAction string, req machineInputReq) (store.Machine, bool) {
 	req.VMID = 0
 	name := strings.ToLower(strings.TrimSpace(req.Name))
 	target := "machine " + name
+
+	bp, bpErr := s.applyCustomBlueprintConstraints(&req, true)
+	if bpErr != nil {
+		var cerr tf.CheckError
+		if errors.As(bpErr, &cerr) {
+			s.failHost(w, r, me, auditAction, target, http.StatusBadRequest, bpErr.Error())
+			return store.Machine{}, false
+		}
+		serverError(w, "load custom blueprint", bpErr)
+		return store.Machine{}, false
+	}
 
 	targetID, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
 	if err != nil {
 		var cerr tf.CheckError
 		if errors.As(err, &cerr) {
-			s.failHost(w, r, me, "machine.create", target, http.StatusBadRequest, err.Error())
-			return
+			s.failHost(w, r, me, auditAction, target, http.StatusBadRequest, err.Error())
+			return store.Machine{}, false
 		}
 		serverError(w, "resolve Proxmox target", err)
-		return
+		return store.Machine{}, false
 	}
 	if hasTarget {
 		applyTargetDefaultsToReq(&req, pTarget.Defaults)
@@ -1121,24 +1152,30 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.
 
 	mIn, staticIP, err := parseAndCheckMachineInput(req, false)
 	if err != nil {
-		s.failHost(w, r, me, "machine.create", target, http.StatusBadRequest, err.Error())
-		return
+		s.failHost(w, r, me, auditAction, target, http.StatusBadRequest, err.Error())
+		return store.Machine{}, false
 	}
 	mIn.TargetID = targetID
 	policy, err := s.loadGuardrailPolicy()
 	if err != nil {
 		serverError(w, "read guardrail settings", err)
-		return
+		return store.Machine{}, false
 	}
-	if msg := checkMachineQuota(policy, mIn.Cores, mIn.MemoryMB, mIn.DiskGB); msg != "" {
-		s.failHost(w, r, me, "machine.create", target, http.StatusBadRequest, msg)
-		return
+	rules, _ := store.ListGuardrailRules(s.db)
+	var targetPtr *store.ProxmoxTarget
+	if hasTarget {
+		targetPtr = &pTarget
+	}
+	gr := evaluateMachineFormGuardrails(policy, targetPtr, mIn, bp, req.InitialPassword != "", rules)
+	if gr.Status == guardrailStatusBlocked {
+		s.failHost(w, r, me, auditAction, target, http.StatusBadRequest, strings.Join(gr.Items, " "))
+		return store.Machine{}, false
 	}
 
 	groups, err := store.ListGroups(s.db)
 	if err != nil {
 		serverError(w, "list groups", err)
-		return
+		return store.Machine{}, false
 	}
 	known := map[int64]bool{}
 	for _, g := range groups {
@@ -1148,8 +1185,8 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.
 	seen := map[int64]bool{}
 	for _, gid := range mIn.GroupIDs {
 		if !known[gid] {
-			s.failHost(w, r, me, "machine.create", target, http.StatusBadRequest, "One of the selected groups does not exist.")
-			return
+			s.failHost(w, r, me, auditAction, target, http.StatusBadRequest, "One of the selected groups does not exist.")
+			return store.Machine{}, false
 		}
 		if !seen[gid] {
 			seen[gid] = true
@@ -1158,29 +1195,29 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.
 	}
 	mIn.GroupIDs = cleanGroups
 	if err := store.MachineConflict(s.db, mIn.Name, staticIP); err != nil {
-		s.failHost(w, r, me, "machine.create", target, http.StatusConflict, err.Error())
-		return
+		s.failHost(w, r, me, auditAction, target, http.StatusConflict, err.Error())
+		return store.Machine{}, false
 	}
 
 	m, err := store.CreateMachine(s.db, mIn, time.Now())
 	if errors.Is(err, store.ErrMachineNameTaken) {
-		s.failHost(w, r, me, "machine.create", target, http.StatusConflict, err.Error())
-		return
+		s.failHost(w, r, me, auditAction, target, http.StatusConflict, err.Error())
+		return store.Machine{}, false
 	}
 	if err != nil {
 		serverError(w, "create machine", err)
-		return
+		return store.Machine{}, false
 	}
 	if m.EffectiveKind() == store.MachineKindLXC && req.InitialPassword != "" {
 		if err := tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, req.InitialPassword); err != nil {
 			serverError(w, "save initial LXC password", err)
-			return
+			return store.Machine{}, false
 		}
 	}
 	s.clearPendingPlan(m.TargetID)
-	s.record(r, me, "machine.create", target, store.ResultOK,
+	s.record(r, me, auditAction, target, store.ResultOK,
 		fmt.Sprintf("%s %s: %d CPU, %d MB, %d GB (%s)", m.EffectiveKind(), m.Node, m.Cores, m.MemoryMB, m.DiskGB, firstNonEmpty(m.IPCIDR, "DHCP")))
-	writeJSON(w, http.StatusCreated, map[string]any{"machine": m})
+	return m, true
 }
 
 func machineTFSpecSignature(m store.Machine) string {
@@ -1248,6 +1285,17 @@ func (s *Server) editMachine(w http.ResponseWriter, r *http.Request, me store.Us
 		}
 	}
 
+	bp, bpErr := s.applyCustomBlueprintConstraints(&req, true)
+	if bpErr != nil {
+		var cerr tf.CheckError
+		if errors.As(bpErr, &cerr) {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, bpErr.Error())
+			return
+		}
+		serverError(w, "load custom blueprint", bpErr)
+		return
+	}
+
 	targetID, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
 	if err != nil {
 		var cerr tf.CheckError
@@ -1279,8 +1327,14 @@ func (s *Server) editMachine(w http.ResponseWriter, r *http.Request, me store.Us
 		serverError(w, "read guardrail settings", err)
 		return
 	}
-	if msg := checkMachineQuota(policy, updated.Cores, updated.MemoryMB, updated.DiskGB); msg != "" {
-		s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, msg)
+	rules, _ := store.ListGuardrailRules(s.db)
+	var targetPtr *store.ProxmoxTarget
+	if hasTarget {
+		targetPtr = &pTarget
+	}
+	gr := evaluateMachineFormGuardrails(policy, targetPtr, updated, bp, req.InitialPassword != "", rules)
+	if gr.Status == guardrailStatusBlocked {
+		s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, strings.Join(gr.Items, " "))
 		return
 	}
 
@@ -1691,9 +1745,10 @@ func (s *Server) terraformPlan(w http.ResponseWriter, r *http.Request, me store.
 	}
 	summary := tf.PlainSummary(plan)
 	policy, _ := s.loadGuardrailPolicy()
+	rules, _ := store.ListGuardrailRules(s.db)
 	snapPolicy, _ := s.loadSnapshotPolicy()
 	machines, _ := store.ListMachinesByTarget(s.db, targetID)
-	gr := evaluateTerraformGuardrails(policy, plan, machines)
+	gr := evaluateTerraformGuardrails(policy, rules, plan, machines)
 	applicable := len(plan.Changes) > 0 && gr.Status != guardrailStatusBlocked
 	hasInplaceUpdates := false
 	for _, m := range machines {

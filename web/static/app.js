@@ -2601,13 +2601,14 @@ function proxmoxTargetDefaultsDialog(target, onSaved) {
 }
 
 async function settingsPage(container) {
-  const [r, px, schedRes, grRes, snapRes] = await Promise.all([
-    api('GET', '/api/ssh-key'), api('GET', '/api/proxmox'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/snapshots'),
+  const [r, px, schedRes, grRes, grRulesRes, snapRes] = await Promise.all([
+    api('GET', '/api/ssh-key'), api('GET', '/api/proxmox'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'),
   ]);
   const p = px.ok ? px.data : {};
   const targets = (p.targets || []);
   const sched = schedRes.ok ? schedRes.data : null;
   const grPol = grRes.ok ? grRes.data : { max_cores: 16, max_memory_mb: 32768, max_disk_gb: 500, public_port_policy: 'warn' };
+  const grRules = grRulesRes.ok ? (grRulesRes.data.rules || []) : [];
   const snapPol = snapRes.ok ? snapRes.data : { auto_before_risky: 'opt_in', max_auto: 5 };
 
   const reloadSettings = () => settingsPage(container);
@@ -2819,12 +2820,13 @@ async function settingsPage(container) {
       h('div', { class: 'toolbar' }, saveSchedBtn)),
     schedStatus,
     schedTableWrap,
-    sectionHead('Guardrails', 'Per-machine size quotas and sensitive public firewall port policy (ports 22, 3306, 5432, 6379, 27017).'),
+    sectionHead('Guardrails', 'Per-machine size quotas, sensitive public firewall port policy, and custom blueprint/machine rules.'),
     h('div', { class: 'settings-form' },
       h('div', { class: 'row three' }, field('Max CPU cores', maxCores), field('Max memory (MB)', maxMem), field('Max disk (GB)', maxDisk)),
       field('Public sensitive port policy', portPol),
       h('div', { class: 'toolbar' }, saveGrBtn)),
     grStatus,
+    renderGuardrailRulesSection(grRules, reloadSettings),
     sectionHead('Snapshots', 'Take Proxmox snapshots automatically before template config applies, package updates, playbooks, or in-place machine changes.'),
     h('div', { class: 'settings-form' },
       field('Pre-change Proxmox snapshot', snapMode, 'Aborts the change safely if a requested snapshot fails (for example on storage without snapshot support).'),
@@ -2911,6 +2913,14 @@ const ACTION_TEXT = {
   'machine.cancel': 'Revert machine changes',
   'machine.start': 'Start machine',
   'machine.stop': 'Stop machine',
+  'blueprint.save': 'Save custom blueprint',
+  'blueprint.delete': 'Delete custom blueprint',
+  'guardrails.rule.save': 'Save guardrail rule',
+  'guardrails.rule.delete': 'Delete guardrail rule',
+  'machine.request.submit': 'Request machine',
+  'machine.request.approve': 'Approve machine request',
+  'machine.request.reject': 'Reject machine request',
+  'policy.remediate': 'Remediate policy findings',
   'machine.export': 'Export machine Terraform',
   'machine.accept_drift': 'Accept Proxmox drift',
   'machine.adopt': 'Adopt Proxmox machine',
@@ -3724,12 +3734,16 @@ function pickTargetDialog(title, targets, submitLabel, onPick) {
 }
 
 async function machinesPage(container) {
-  const r = await api('GET', '/api/machines');
+  const [r, reqsRes] = await Promise.all([
+    api('GET', '/api/machines'),
+    canOperate() ? api('GET', '/api/machine-requests') : Promise.resolve({ ok: false }),
+  ]);
   if (!r.ok) {
     container.replaceChildren(pageHead('Machines'), notice(r.data.error));
     return;
   }
   const { machines, targets = [], configured, has_pending, proxmox_error, terraform, drift } = r.data;
+  const requests = reqsRes && reqsRes.ok ? (reqsRes.data.requests || []) : [];
   const hasApplied = machines.some((m) => m.applied_at > 0);
   const configuredTargets = targets.filter((t) => t.configured);
   const pendingTargets = targets.filter((t) => t.has_pending);
@@ -3749,6 +3763,7 @@ async function machinesPage(container) {
   };
 
   const createBtn = isAdmin() && configured ? button('Create machine', has_pending ? 'btn' : 'btn btn-primary', createMachineDialog) : null;
+  const requestBtn = canOperate() && !isAdmin() && configured ? button('Request machine', 'btn btn-primary', requestMachineDialog) : null;
   const reviewBtn = isAdmin() && configured && !has_pending && machines.length > 0
     ? button('Review changes…', 'btn', reviewForMachines) : null;
   const topoBtn = (configured || machines.length > 0) ? button('Topology', 'btn', topologyDialog) : null;
@@ -3756,6 +3771,8 @@ async function machinesPage(container) {
     ? button('Check drift', 'btn', runDriftCheck) : null;
   const moreMenu = isAdmin() && configured
     ? rowMenu([
+      { label: 'Custom blueprints…', run: manageBlueprintsDialog },
+      machines.length > 0 && { label: 'Policy compliance scan…', run: policyCampaignDialog },
       {
         label: 'Refresh Proxmox discovery',
         run: async () => {
@@ -3851,9 +3868,10 @@ async function machinesPage(container) {
   }
 
   container.replaceChildren(...[
-    pageHead('Machines', 'Proxmox containers and QEMU VMs managed by Terraform. Created machines appear on Hosts automatically.', topoBtn, driftBtn, reviewBtn, createBtn, moreMenu),
+    pageHead('Machines', 'Proxmox containers and QEMU VMs managed by Terraform. Created machines appear on Hosts automatically.', topoBtn, driftBtn, reviewBtn, requestBtn, createBtn, moreMenu),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     proxmox_error ? notice('Could not read live status from Proxmox: ' + proxmox_error) : null,
+    canOperate() ? renderMachineRequestsSection(requests, isAdmin()) : null,
     driftBox,
     ...banners,
     body,

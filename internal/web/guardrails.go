@@ -123,7 +123,7 @@ func checkMachineQuota(p GuardrailPolicy, cores, memoryMB, diskGB int) string {
 	return ""
 }
 
-func evaluateTerraformGuardrails(p GuardrailPolicy, plan *tf.Plan, machines []store.Machine) GuardrailCheck {
+func evaluateTerraformGuardrails(p GuardrailPolicy, rules []store.GuardrailRule, plan *tf.Plan, machines []store.Machine) GuardrailCheck {
 	byName := make(map[string]store.Machine, len(machines))
 	for _, m := range machines {
 		byName[m.Name] = m
@@ -139,6 +139,13 @@ func evaluateTerraformGuardrails(p GuardrailPolicy, plan *tf.Plan, machines []st
 				if msg := checkMachineQuota(p, m.Cores, m.MemoryMB, m.DiskGB); msg != "" {
 					blocked = append(blocked, name+": "+msg)
 				}
+				rb, rw := evaluateGuardrailRulesForMachine(rules, m)
+				for _, b := range rb {
+					blocked = append(blocked, name+": "+b)
+				}
+				for _, w := range rw {
+					warnings = append(warnings, name+": "+w)
+				}
 			}
 		}
 	}
@@ -151,10 +158,21 @@ func evaluateTerraformGuardrails(p GuardrailPolicy, plan *tf.Plan, machines []st
 	return GuardrailCheck{Status: guardrailStatusPass, Items: []string{}}
 }
 
-func evaluateMachineFormGuardrails(p GuardrailPolicy, target *store.ProxmoxTarget, m store.Machine, hasPassword bool) GuardrailCheck {
+func evaluateMachineFormGuardrails(p GuardrailPolicy, target *store.ProxmoxTarget, m store.Machine, bp *store.CustomBlueprint, hasPassword bool, rules []store.GuardrailRule) GuardrailCheck {
 	var blocked, warnings []string
 	if msg := checkMachineQuota(p, m.Cores, m.MemoryMB, m.DiskGB); msg != "" {
 		blocked = append(blocked, msg)
+	}
+	if bp != nil {
+		if bp.Schema.MaxCores > 0 && m.Cores > bp.Schema.MaxCores {
+			blocked = append(blocked, fmt.Sprintf("Blocked by blueprint %q: %d CPU cores exceeds max %d.", bp.Title, m.Cores, bp.Schema.MaxCores))
+		}
+		if bp.Schema.MaxMemoryMB > 0 && m.MemoryMB > bp.Schema.MaxMemoryMB {
+			blocked = append(blocked, fmt.Sprintf("Blocked by blueprint %q: %d MB memory exceeds max %d MB.", bp.Title, m.MemoryMB, bp.Schema.MaxMemoryMB))
+		}
+		if bp.Schema.MaxDiskGB > 0 && m.DiskGB > bp.Schema.MaxDiskGB {
+			blocked = append(blocked, fmt.Sprintf("Blocked by blueprint %q: %d GB disk exceeds max %d GB.", bp.Title, m.DiskGB, bp.Schema.MaxDiskGB))
+		}
 	}
 	if target != nil && target.Defaults.NamingPrefix != "" && m.Name != "" && !strings.HasPrefix(m.Name, target.Defaults.NamingPrefix) {
 		warnings = append(warnings, fmt.Sprintf("Machine name %q does not match target naming prefix %q.", m.Name, target.Defaults.NamingPrefix))
@@ -171,6 +189,9 @@ func evaluateMachineFormGuardrails(p GuardrailPolicy, target *store.ProxmoxTarge
 	} else if (len(m.Extra.CloudInitPackages) > 0 || strings.TrimSpace(m.Extra.UserData) != "") && m.Extra.UserDataFileID == "" {
 		warnings = append(warnings, "Cloud-init packages/user-data need a Proxmox snippet volid in User-data snippet ID (e.g. local:snippets/...) to apply via API token; exported under snippets/ in .zip.")
 	}
+	rb, rw := evaluateGuardrailRulesForMachine(rules, m)
+	blocked = append(blocked, rb...)
+	warnings = append(warnings, rw...)
 	if len(blocked) > 0 {
 		return GuardrailCheck{Status: guardrailStatusBlocked, Items: blocked}
 	}
@@ -197,35 +218,6 @@ func evaluatePlaybookGuardrails(p GuardrailPolicy, pb store.Playbook) GuardrailC
 		}
 	} else if ansible.UsesShellOrRawModule(pb.Content) {
 		warnings = append(warnings, "Playbook uses shell/raw commands; confirm idempotency before running.")
-	}
-	if len(blocked) > 0 {
-		return GuardrailCheck{Status: guardrailStatusBlocked, Items: blocked}
-	}
-	if len(warnings) > 0 {
-		return GuardrailCheck{Status: guardrailStatusWarning, Items: warnings}
-	}
-	return GuardrailCheck{Status: guardrailStatusPass, Items: []string{}}
-}
-
-func evaluateMachineFormGuardrails(p GuardrailPolicy, target *store.ProxmoxTarget, m store.Machine, hasPassword bool) GuardrailCheck {
-	var blocked, warnings []string
-	if msg := checkMachineQuota(p, m.Cores, m.MemoryMB, m.DiskGB); msg != "" {
-		blocked = append(blocked, msg)
-	}
-	if target != nil && target.Defaults.NamingPrefix != "" && m.Name != "" && !strings.HasPrefix(m.Name, target.Defaults.NamingPrefix) {
-		warnings = append(warnings, fmt.Sprintf("Machine name %q does not match target naming prefix %q.", m.Name, target.Defaults.NamingPrefix))
-	}
-	if m.EffectiveKind() == store.MachineKindLXC {
-		for _, mp := range m.Extra.MountPoints {
-			if strings.HasPrefix(mp.Volume, "/") {
-				warnings = append(warnings, fmt.Sprintf("Host bind mount %s → %s requires root@pam / SSH privileges on Proxmox.", mp.Volume, mp.Path))
-			}
-		}
-		if hasPassword || m.Extra.HasInitialPassword {
-			warnings = append(warnings, "Initial LXC root password is kept in a 0600 secret file only until first Apply; SSH key login is already configured.")
-		}
-	} else if (len(m.Extra.CloudInitPackages) > 0 || strings.TrimSpace(m.Extra.UserData) != "") && m.Extra.UserDataFileID == "" {
-		warnings = append(warnings, "Cloud-init packages/user-data need a Proxmox snippet volid in User-data snippet ID (e.g. local:snippets/...) to apply via API token; exported under snippets/ in .zip.")
 	}
 	if len(blocked) > 0 {
 		return GuardrailCheck{Status: guardrailStatusBlocked, Items: blocked}
@@ -271,35 +263,6 @@ func evaluateHostProfileGuardrails(targets []store.Host, rolesByHost map[string]
 				}
 			}
 		}
-	}
-	if len(blocked) > 0 {
-		return GuardrailCheck{Status: guardrailStatusBlocked, Items: blocked}
-	}
-	if len(warnings) > 0 {
-		return GuardrailCheck{Status: guardrailStatusWarning, Items: warnings}
-	}
-	return GuardrailCheck{Status: guardrailStatusPass, Items: []string{}}
-}
-
-func evaluateMachineFormGuardrails(p GuardrailPolicy, target *store.ProxmoxTarget, m store.Machine, hasPassword bool) GuardrailCheck {
-	var blocked, warnings []string
-	if msg := checkMachineQuota(p, m.Cores, m.MemoryMB, m.DiskGB); msg != "" {
-		blocked = append(blocked, msg)
-	}
-	if target != nil && target.Defaults.NamingPrefix != "" && m.Name != "" && !strings.HasPrefix(m.Name, target.Defaults.NamingPrefix) {
-		warnings = append(warnings, fmt.Sprintf("Machine name %q does not match target naming prefix %q.", m.Name, target.Defaults.NamingPrefix))
-	}
-	if m.EffectiveKind() == store.MachineKindLXC {
-		for _, mp := range m.Extra.MountPoints {
-			if strings.HasPrefix(mp.Volume, "/") {
-				warnings = append(warnings, fmt.Sprintf("Host bind mount %s → %s requires root@pam / SSH privileges on Proxmox.", mp.Volume, mp.Path))
-			}
-		}
-		if hasPassword || m.Extra.HasInitialPassword {
-			warnings = append(warnings, "Initial LXC root password is kept in a 0600 secret file only until first Apply; SSH key login is already configured.")
-		}
-	} else if (len(m.Extra.CloudInitPackages) > 0 || strings.TrimSpace(m.Extra.UserData) != "") && m.Extra.UserDataFileID == "" {
-		warnings = append(warnings, "Cloud-init packages/user-data need a Proxmox snippet volid in User-data snippet ID (e.g. local:snippets/...) to apply via API token; exported under snippets/ in .zip.")
 	}
 	if len(blocked) > 0 {
 		return GuardrailCheck{Status: guardrailStatusBlocked, Items: blocked}

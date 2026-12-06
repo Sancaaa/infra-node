@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Stage 6 (OD-46 Multi-Target Proxmox, Extended Discovery & Global Defaults), and Stage 7 (OD-46 Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform) are implemented (awaiting owner verification of Stages 6–7). Next planned milestone: OD-46 Stage 8 — Custom Blueprints (Mini Foundry), Guardrail Rules & Policy Campaigns.**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), and Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8) are implemented (awaiting owner verification of Stages 6–8).**
 
 ---
 
@@ -384,7 +384,7 @@ Refines the Ansible and fleet UX, unifies variable/secret scoping across `Global
 
 ---
 
-## Multi-Target Proxmox, Guided Blueprints & Expanded Terraform (OD-46 — Planned)
+## Multi-Target Proxmox, Guided Blueprints & Expanded Terraform (OD-46)
 
 Adapts the highest-value self-service patterns from Resourcely (Guided Blueprints with live `.tf` preview, Knowledge-Graph discovery, Global Defaults, real-time Guardrail rules, and Policy Campaigns) to `infra-node`'s architecture (single Go binary, SQLite source of truth, zero new dependencies, zero build step) while adding **multi-Proxmox targets** and richer `bpg/proxmox` Terraform capabilities.
 
@@ -418,12 +418,12 @@ Adapts the highest-value self-service patterns from Resourcely (Guided Blueprint
 - Users can toggle between *Essential* and *Advanced* without clutter, and the live HCL preview updates immediately on every input change.
 
 ### Stage 8 — Custom Blueprints (Mini Foundry), Guardrail Rules & Policy Campaigns
-- [ ] **Custom Blueprints ("Mini Foundry", admin):**
+- [x] **Custom Blueprints ("Mini Foundry", admin):**
   - Let admins define reusable constrained blueprints (stored in SQLite as structured JSON schemas mapped to validated `LXC`/`VM` parameters — no external template parser or heavy web IDE), choosing which fields are **Locked** (e.g. fixed `pool_id`, storage, template, `nesting=false`) vs **Editable** (with allowed ranges/options), complete with a **Preview Form & HCL** simulator before saving.
-- [ ] **Structured Guardrail Rules & Operator Draft Requests:**
+- [x] **Structured Guardrail Rules & Operator Draft Requests:**
   - Add an admin **Guardrail Rules** builder (`When [LXC/VM] → Field → Condition [required / starts_with / equals / <= / in] → Action [Warn / Block]`) evaluated both live in the form and on the server during `Plan`/`Apply`.
   - Allow `operator` (when group-scoped or enabled by admin) to submit **Draft Machine Requests** that pass form validation and await one-click **Approve & Apply** by an `admin` (audited).
-- [ ] **Policy Campaigns (Standards Remediation):**
+- [x] **Policy Campaigns (Standards Remediation):**
   - Extend the Drift / Compliance engine to scan existing Proxmox machines against current Guardrail rules and target Global Defaults, listing non-compliant machines (e.g., missing `pool_id` or over updated quota) with a one-click **Generate remediation plan** action.
 
 **Done when:**

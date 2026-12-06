@@ -60,7 +60,8 @@ func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
 
 	// 1. Live Terraform Preview returns guardrails: blocked on quota excess, warning on bind mount + password, and masks secrets.
 	const initPW = "ephemeral-init-pass-123"
-	prevRec := a.do("POST", "/api/machines/preview", viewer, map[string]any{
+	want(t, a.do("POST", "/api/machines/preview", viewer, map[string]any{"name": "x"}), http.StatusForbidden)
+	prevRec := a.do("POST", "/api/machines/preview", admin, map[string]any{
 		"target_id":        tid,
 		"kind":             "lxc",
 		"name":             "custom-box",

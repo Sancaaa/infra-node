@@ -684,6 +684,52 @@ function blueprintMachineControls(initialDisc, opts) {
       }
       syncVisibility();
     },
+    applyBlueprintSchema(schema, lockedFields, applyDefaults) {
+      const d = (schema && schema.defaults) || {};
+      const locked = new Set(lockedFields || []);
+      if (applyDefaults) {
+        if (d.pool_id !== undefined) poolCtrl.setValue(d.pool_id);
+        if (d.storage) {
+          if (currentKind === 'vm') vmStorageCtrl.setValue(d.storage);
+          else lxcStorageCtrl.setValue(d.storage);
+        }
+        if (d.bridge) bridgeCtrl.setValue(d.bridge);
+        if (d.template) lxcTemplateCtrl.setValue(d.template);
+        if (d.vm_source) vmSource.value = d.vm_source;
+        if (d.template_vm_id) vmTemplateCtrl.setValue(String(d.template_vm_id));
+        if (d.cloud_image) cloudImageCtrl.setValue(d.cloud_image);
+        if (d.ssh_user) { sshUser.value = d.ssh_user; sshUserEdited = true; }
+        if (d.swap_mb !== undefined && d.swap_mb !== null) swapMB.value = String(d.swap_mb);
+        if (d.nesting !== undefined && d.nesting !== null) featNesting.checked = Boolean(d.nesting);
+        if (d.on_boot !== undefined && d.on_boot !== null) onBoot.checked = Boolean(d.on_boot);
+        if (d.vlan_id) vlanID.value = String(d.vlan_id);
+        if (Array.isArray(d.dns_servers) && d.dns_servers.length) { dnsServers.value = d.dns_servers.join(', '); dnsEdited = true; }
+        if (Array.isArray(d.tags) && d.tags.length) { tagsInput.value = d.tags.join(', '); tagsEdited = true; }
+        if (d.agent_enabled !== undefined && d.agent_enabled !== null) agentEnabled.checked = Boolean(d.agent_enabled);
+        if (d.agent_trim !== undefined) agentTrim.checked = Boolean(d.agent_trim);
+        if (d.serial_console !== undefined) serialConsole.checked = Boolean(d.serial_console);
+      }
+
+      poolCtrl.setDisabled(locked.has('pool_id'));
+      lxcStorageCtrl.setDisabled(locked.has('storage'));
+      vmStorageCtrl.setDisabled(locked.has('storage'));
+      bridgeCtrl.setDisabled(locked.has('bridge'));
+      lxcTemplateCtrl.setDisabled(locked.has('template'));
+      vmSource.disabled = locked.has('vm_source');
+      vmTemplateCtrl.setDisabled(locked.has('template_vm_id'));
+      cloudImageCtrl.setDisabled(locked.has('cloud_image'));
+      sshUser.disabled = locked.has('ssh_user');
+      swapMB.disabled = locked.has('swap_mb');
+      featNesting.disabled = locked.has('nesting');
+      onBoot.disabled = locked.has('on_boot');
+      vlanID.disabled = locked.has('vlan_id');
+      dnsServers.disabled = locked.has('dns_servers');
+      tagsInput.disabled = locked.has('tags');
+      agentEnabled.disabled = locked.has('agent_enabled');
+      agentTrim.disabled = locked.has('agent_trim');
+      serialConsole.disabled = locked.has('serial_console');
+      syncVisibility();
+    },
     read(blueprintId) {
       const isVM = currentKind === 'vm';
       const payload = {
@@ -746,23 +792,52 @@ function buildTargetHintsNode(target) {
 }
 
 function createMachineDialog() {
-  return machineFormDialog(null);
+  return machineFormDialog(null, {});
 }
 
 function editMachineDialog(machine) {
-  return machineFormDialog(machine);
+  return machineFormDialog(machine, {});
 }
 
-async function machineFormDialog(existing) {
+function requestMachineDialog() {
+  return machineFormDialog(null, { requestMode: true });
+}
+
+async function machineFormDialog(existing, opts) {
   const isEdit = Boolean(existing);
+  const requestMode = Boolean(opts && opts.requestMode);
   const isApplied = Boolean(existing && existing.applied_at > 0);
   const ex = (existing && existing.extra) || {};
-  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox/targets'), api('GET', '/api/groups')]);
+  const [px, groupsRes, customRes] = await Promise.all([
+    api('GET', '/api/proxmox/targets'),
+    api('GET', '/api/groups'),
+    api('GET', '/api/blueprints'),
+  ]);
   if (!px.ok) {
-    infoDialog(isEdit ? 'Edit ' + existing.name : 'Create machine', notice(px.data.error));
+    infoDialog(isEdit ? 'Edit ' + existing.name : (requestMode ? 'Request machine' : 'Create machine'), notice(px.data.error));
     return;
   }
   const targets = px.data.targets || [];
+  const customBPs = customRes && customRes.ok ? (customRes.data.blueprints || []) : [];
+  const allBlueprints = [
+    ...MACHINE_BLUEPRINTS.map((b) => ({ ...b, isCustom: false })),
+    ...customBPs.map((cb) => ({
+      id: 'custom:' + cb.name,
+      customID: cb.id,
+      kind: cb.kind,
+      title: cb.title,
+      subtitle: cb.description || ('Custom ' + cb.kind.toUpperCase() + ' blueprint' + (cb.schema && cb.schema.locked_fields && cb.schema.locked_fields.length ? ' (' + cb.schema.locked_fields.length + ' locked)' : '')),
+      target_id: cb.target_id || 0,
+      cores: (cb.schema && cb.schema.defaults && cb.schema.defaults.cores) || (cb.kind === 'vm' ? 2 : 1),
+      memory_mb: (cb.schema && cb.schema.defaults && cb.schema.defaults.memory_mb) || (cb.kind === 'vm' ? 2048 : 512),
+      disk_gb: (cb.schema && cb.schema.defaults && cb.schema.defaults.disk_gb) || (cb.kind === 'vm' ? 16 : 8),
+      ssh_user: (cb.schema && cb.schema.defaults && cb.schema.defaults.ssh_user) || 'ubuntu',
+      auto_configure: Boolean(cb.schema && cb.schema.defaults && cb.schema.defaults.auto_configure),
+      schema: cb.schema || { defaults: {}, locked_fields: [] },
+      isCustom: true,
+    })),
+  ];
+
   let selectedTarget = existing && existing.target_id
     ? (targets.find((t) => t.id === existing.target_id) || targets.find((t) => t.is_default) || targets[0] || null)
     : (targets.find((t) => t.is_default) || targets[0] || null);
@@ -771,8 +846,8 @@ async function machineFormDialog(existing) {
   const groups = groupsRes.ok ? groupsRes.data.groups : [];
 
   let activeBP = existing
-    ? (MACHINE_BLUEPRINTS.find((b) => b.id === ex.blueprint) || MACHINE_BLUEPRINTS.find((b) => b.kind === existing.kind) || MACHINE_BLUEPRINTS[0])
-    : MACHINE_BLUEPRINTS[0];
+    ? (allBlueprints.find((b) => b.id === ex.blueprint) || allBlueprints.find((b) => b.kind === existing.kind) || allBlueprints[0])
+    : allBlueprints[0];
 
   let lastPrefix = defaults.naming_prefix || '';
   const name = input({
@@ -865,6 +940,8 @@ async function machineFormDialog(existing) {
     g,
   }));
   const autoCfg = h('input', { type: 'checkbox', checked: existing ? Boolean(existing.auto_configure) : true });
+  const requestNote = requestMode ? input({ type: 'text', placeholder: 'Reason or notes for the admin reviewer', autocomplete: 'off' }) : null;
+  const lockNoticeWrap = h('div');
 
   const bpButtons = new Map();
   function selectBlueprint(def) {
@@ -872,18 +949,59 @@ async function machineFormDialog(existing) {
     for (const [id, btn] of bpButtons.entries()) {
       btn.classList.toggle('active', id === def.id);
     }
+    if (def.isCustom && def.target_id && targetSel) {
+      const pinned = targets.find((t) => t.id === def.target_id);
+      if (pinned) {
+        selectedTarget = pinned;
+        targetSel.value = String(pinned.id);
+        bp.setDiscovery(pinned.discovery, pinned.defaults);
+        syncTargetMeta();
+      }
+      targetSel.disabled = true;
+    } else if (targetSel) {
+      targetSel.disabled = isApplied;
+    }
+
     bp.setKind(def.kind, def.ssh_user);
+    const locked = new Set((def.isCustom && def.schema && def.schema.locked_fields) || []);
     if (!existing) {
       size = sizeControls({ cores: def.cores, memory_mb: def.memory_mb, disk_gb: def.disk_gb });
       sizeWrap.replaceChildren(...size.nodes);
+      const sizeInputs = sizeWrap.querySelectorAll('select, input');
+      if (sizeInputs.length >= 4) {
+        sizeInputs[0].disabled = locked.has('cores') || locked.has('memory_mb') || locked.has('disk_gb');
+        sizeInputs[1].disabled = locked.has('cores');
+        sizeInputs[2].disabled = locked.has('memory_mb');
+        sizeInputs[3].disabled = locked.has('disk_gb');
+      }
       autoCfg.checked = Boolean(def.auto_configure);
-      if (def.matchGroups && def.matchGroups.length > 0) {
+      if (def.isCustom && def.schema && def.schema.defaults) {
+        const d = def.schema.defaults;
+        if (d.ip_mode) {
+          ipMode.value = d.ip_mode;
+          staticFields.hidden = ipMode.value !== 'static';
+          ipCIDR.required = ipMode.value === 'static';
+        }
+        if (Array.isArray(d.group_ids)) {
+          const wanted = new Set(d.group_ids);
+          for (const b of groupBoxes) b.box.checked = wanted.has(b.id);
+        }
+      } else if (def.matchGroups && def.matchGroups.length > 0) {
         const targetsSet = new Set(def.matchGroups);
         for (const b of groupBoxes) {
           if (targetsSet.has(b.g.name.toLowerCase())) b.box.checked = true;
         }
       }
     }
+    ipMode.disabled = locked.has('ip_mode');
+    autoCfg.disabled = locked.has('auto_configure');
+    for (const b of groupBoxes) b.box.disabled = locked.has('group_ids');
+    bp.applyBlueprintSchema(def.isCustom ? def.schema : null, Array.from(locked), !existing);
+    lockNoticeWrap.replaceChildren(
+      locked.size > 0
+        ? h('p', { class: 'hint' }, 'Locked by blueprint "' + def.title + '": ' + Array.from(locked).join(', ') + '.')
+        : ''
+    );
     schedulePreview();
   }
 
@@ -895,14 +1013,14 @@ async function machineFormDialog(existing) {
       existing.vm_id ? ' (ID ' + existing.vm_id + ' on ' + existing.node + ')' : '');
   } else {
     bpSectionBody = h('div', { class: 'bp-grid' },
-      MACHINE_BLUEPRINTS.map((def) => {
+      allBlueprints.map((def) => {
         const btn = h('button', {
           type: 'button',
           class: 'bp-card' + (def.id === activeBP.id ? ' active' : ''),
         },
         h('div', { class: 'bp-card-head' },
           h('span', { class: 'bp-card-title' }, def.title),
-          h('span', { class: 'tag' }, def.kind === 'vm' ? 'VM' : 'LXC')),
+          h('span', { class: 'tag' }, (def.isCustom ? 'Custom ' : '') + (def.kind === 'vm' ? 'VM' : 'LXC'))),
         h('div', { class: 'sub bp-card-desc' }, def.subtitle));
         btn.addEventListener('click', () => selectBlueprint(def));
         bpButtons.set(def.id, btn);
@@ -944,6 +1062,7 @@ async function machineFormDialog(existing) {
     const targetID = selectedTarget ? selectedTarget.id : 0;
     return {
       ...(targetID ? { target_id: targetID } : {}),
+      ...(activeBP && activeBP.isCustom && activeBP.customID ? { custom_blueprint_id: activeBP.customID } : {}),
       name: name.value.trim(),
       ...size.read(),
       ...bp.read(activeBP.id),
@@ -952,6 +1071,7 @@ async function machineFormDialog(existing) {
       gateway: ipMode.value === 'static' ? gateway.value.trim() : '',
       auto_configure: autoCfg.checked,
       group_ids: groupBoxes.filter((b) => b.box.checked).map((b) => b.id),
+      ...(requestMode && requestNote ? { note: requestNote.value.trim() } : {}),
     };
   }
 
@@ -988,6 +1108,7 @@ async function machineFormDialog(existing) {
       targetField,
       discNoticeWrap,
       hintsWrap,
+      lockNoticeWrap,
       isApplied ? bpSectionBody : [h('div', { class: 'cmd-label-plain' }, 'Blueprint or stack preset'), bpSectionBody]),
     h('div', { class: 'bp-section' },
       h('div', { class: 'bp-section-head' }, '2. Essential'),
@@ -1003,7 +1124,8 @@ async function machineFormDialog(existing) {
         ? [h('div', { class: 'cmd-label-plain' }, 'Groups'), h('div', { class: 'choices' }, groupBoxes.map((b) => check(b.box, [b.g.name, h('span', { class: 'sub' }, b.g.hosts.length + ' hosts')])))]
         : h('p', { class: 'sub' }, 'No groups yet. You can assign groups later.'),
       check(autoCfg, 'Configure it after creation'),
-      h('p', { class: 'hint' }, 'Applies its groups\' template config once the machine is created and online.')),
+      h('p', { class: 'hint' }, 'Applies its groups\' template config once the machine is created and online.'),
+      requestNote ? field('Request note (optional)', requestNote) : null),
     h('details', { class: 'bp-adv', open: hasAdvancedValues ? '' : null },
       h('summary', {}, '3. Advanced options', h('span', { class: 'sub' }, 'Swap, features, disks, NICs, cloud-init')),
       ...bp.advancedNodes));
@@ -1021,16 +1143,26 @@ async function machineFormDialog(existing) {
     previewCode);
 
   if (!isEdit) selectBlueprint(activeBP);
-  else runPreview();
+  else {
+    if (activeBP && activeBP.isCustom) selectBlueprint(activeBP);
+    else runPreview();
+  }
 
   openDialog({
-    title: isEdit ? 'Edit ' + existing.name : 'Create machine',
-    submitLabel: isEdit ? 'Save changes' : 'Save and review changes',
-    busyLabel: 'Saving…',
+    title: isEdit ? 'Edit ' + existing.name : (requestMode ? 'Request machine' : 'Create machine'),
+    submitLabel: isEdit ? 'Save changes' : (requestMode ? 'Submit request' : 'Save and review changes'),
+    busyLabel: requestMode ? 'Submitting…' : 'Saving…',
     wide: true,
     body: [h('div', { class: 'bp-split' }, formCol, previewCol)],
     onSubmit: async () => {
       const payload = buildPayload();
+      if (requestMode) {
+        const r = await api('POST', '/api/machine-requests', payload);
+        if (!r.ok) return r.data.error;
+        route();
+        toast('Submitted request for ' + payload.name);
+        return null;
+      }
       const targetID = selectedTarget ? selectedTarget.id : 0;
       const endpoint = isEdit ? '/api/machines/' + existing.id + '/edit' : '/api/machines';
       const r = await api('POST', endpoint, payload);
@@ -1225,6 +1357,355 @@ async function topologyDialog() {
             h('div', { class: 'sub topo-m-meta' },
               'Groups: ', m.groups.length ? m.groups.map((g) => g.name + (g.roles.length ? ' (' + g.roles.join(', ') + ')' : '')).join(' · ') : 'none',
               m.roles.length ? ' | Effective roles: ' + m.roles.join(', ') : ''))))))),
+    ],
+  });
+}
+
+// ------------------------------------------------------------ Stage 8: Mini Foundry, Guardrail Rules, Requests & Policy Campaigns
+
+async function manageBlueprintsDialog() {
+  const [bpRes, pxRes] = await Promise.all([api('GET', '/api/blueprints'), api('GET', '/api/proxmox/targets')]);
+  if (!bpRes.ok) {
+    infoDialog('Custom blueprints', notice(bpRes.data.error));
+    return;
+  }
+  const blueprints = bpRes.data.blueprints || [];
+  const targets = pxRes && pxRes.ok ? (pxRes.data.targets || []) : [];
+  const targetNames = new Map(targets.map((t) => [t.id, t.name]));
+
+  let dlg = null;
+  const tableWrap = h('div');
+  function renderList(list) {
+    if (!list.length) {
+      tableWrap.replaceChildren(h('p', { class: 'sub' }, 'No custom blueprints yet. Create constrained LXC/VM templates with locked defaults and size caps.'));
+      return;
+    }
+    tableWrap.replaceChildren(h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Blueprint'), h('th', {}, 'Kind'), h('th', {}, 'Target'), h('th', {}, 'Locked fields'), h('th', { class: 'col-act' }, ''))),
+      h('tbody', {}, list.map((b) => h('tr', {},
+        h('td', { class: 'name' }, b.title, h('div', { class: 'sub mono' }, 'custom:' + b.name)),
+        h('td', {}, h('span', { class: 'tag' }, b.kind.toUpperCase())),
+        h('td', {}, b.target_id ? (targetNames.get(b.target_id) || 'Target #' + b.target_id) : 'Any'),
+        h('td', { class: 'sub' }, (b.schema && b.schema.locked_fields && b.schema.locked_fields.length) ? b.schema.locked_fields.join(', ') : '—'),
+        h('td', { class: 'col-act' },
+          button('Edit', 'btn btn-small', () => {
+            dlg.close();
+            customBlueprintEditorDialog(b, targets, () => manageBlueprintsDialog());
+          }),
+          ' ',
+          button('Delete', 'btn btn-small danger-text', async () => {
+            const dr = await api('POST', '/api/blueprints/' + b.id + '/delete', {});
+            if (!dr.ok) { infoDialog('Delete blueprint', notice(dr.data.error)); return; }
+            const ref = await api('GET', '/api/blueprints');
+            renderList(ref.ok ? (ref.data.blueprints || []) : []);
+          })))))));
+  }
+  renderList(blueprints);
+
+  dlg = openDialog({
+    title: 'Custom blueprints (Mini Foundry)',
+    submitLabel: '',
+    wide: true,
+    body: [
+      h('div', { class: 'toolbar' },
+        button('+ New custom blueprint', 'btn btn-primary', () => {
+          dlg.close();
+          customBlueprintEditorDialog(null, targets, () => manageBlueprintsDialog());
+        })),
+      tableWrap,
+    ],
+  });
+}
+
+function customBlueprintEditorDialog(existing, targets, onDone) {
+  const isEdit = Boolean(existing);
+  const sch = (existing && existing.schema) || {};
+  const d = sch.defaults || {};
+  const locked = new Set(sch.locked_fields || []);
+
+  const name = input({ type: 'text', value: existing ? existing.name : '', placeholder: 'lab-lxc', required: '', autocapitalize: 'none', spellcheck: 'false' });
+  const title = input({ type: 'text', value: existing ? existing.title : '', placeholder: 'Lab Container', required: '' });
+  const desc = input({ type: 'text', value: existing ? existing.description : '', placeholder: 'Pre-configured container pinned to homelab pool' });
+  const kind = h('select', { class: 'input' },
+    h('option', { value: 'lxc', selected: !existing || existing.kind === 'lxc' }, 'LXC Container'),
+    h('option', { value: 'vm', selected: existing && existing.kind === 'vm' }, 'QEMU VM (Cloud-Init)'));
+  const targetSel = h('select', { class: 'input' },
+    h('option', { value: '0', selected: !existing || !existing.target_id }, 'Any target'),
+    (targets || []).map((t) => h('option', { value: String(t.id), selected: existing && existing.target_id === t.id }, t.name)));
+
+  const cores = input({ type: 'number', value: String(d.cores || 1), min: '1', max: '64' });
+  const memory = input({ type: 'number', value: String(d.memory_mb || 512), min: '128', max: '262144', step: '128' });
+  const disk = input({ type: 'number', value: String(d.disk_gb || 8), min: '2', max: '4096' });
+  const maxCores = input({ type: 'number', value: sch.max_cores ? String(sch.max_cores) : '', min: '1', max: '64', placeholder: 'Global' });
+  const maxMem = input({ type: 'number', value: sch.max_memory_mb ? String(sch.max_memory_mb) : '', min: '128', max: '262144', step: '128', placeholder: 'Global' });
+  const maxDisk = input({ type: 'number', value: sch.max_disk_gb ? String(sch.max_disk_gb) : '', min: '2', max: '4096', placeholder: 'Global' });
+
+  const pool = input({ type: 'text', value: d.pool_id || '', placeholder: 'homelab', autocapitalize: 'none' });
+  const storage = input({ type: 'text', value: d.storage || '', placeholder: 'local-lvm', autocapitalize: 'none' });
+  const bridge = input({ type: 'text', value: d.bridge || '', placeholder: 'vmbr0', autocapitalize: 'none' });
+  const template = input({ type: 'text', value: d.template || '', placeholder: 'local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst', autocapitalize: 'none' });
+  const cloudImg = input({ type: 'text', value: d.cloud_image || '', placeholder: 'local:import/ubuntu-24.04.qcow2', autocapitalize: 'none' });
+  const sshUser = input({ type: 'text', value: d.ssh_user || '', placeholder: 'ubuntu', autocapitalize: 'none' });
+  const swapMB = input({ type: 'number', value: d.swap_mb !== undefined && d.swap_mb !== null ? String(d.swap_mb) : '512', min: '0', max: '262144' });
+  const tags = input({ type: 'text', value: Array.isArray(d.tags) ? d.tags.join(', ') : '', placeholder: 'lab, managed' });
+  const nesting = h('input', { type: 'checkbox', checked: d.nesting !== false });
+  const onBoot = h('input', { type: 'checkbox', checked: d.on_boot !== false });
+  const autoCfg = h('input', { type: 'checkbox', checked: Boolean(d.auto_configure) });
+
+  const lockFields = ['pool_id', 'storage', 'bridge', 'template', 'cloud_image', 'ssh_user', 'cores', 'memory_mb', 'disk_gb', 'swap_mb', 'nesting', 'on_boot', 'tags', 'auto_configure'];
+  const lockBoxes = new Map(lockFields.map((f) => [f, h('input', { type: 'checkbox', checked: locked.has(f) })]));
+
+  const simOut = h('pre', { class: 'file bp-preview-code' }, 'Click "Simulate preview" to preview form defaults and rendered HCL.');
+  function readBlueprintBody() {
+    const isVM = kind.value === 'vm';
+    const swapVal = swapMB.value.trim() === '' ? null : Number(swapMB.value);
+    const nVal = nesting.checked;
+    const obVal = onBoot.checked;
+    return {
+      name: name.value.trim(),
+      title: title.value.trim(),
+      description: desc.value.trim(),
+      kind: kind.value,
+      target_id: Number(targetSel.value) || 0,
+      schema: {
+        defaults: {
+          cores: Number(cores.value) || 1,
+          memory_mb: Number(memory.value) || 512,
+          disk_gb: Number(disk.value) || 8,
+          pool_id: pool.value.trim(),
+          storage: storage.value.trim(),
+          bridge: bridge.value.trim(),
+          template: !isVM ? template.value.trim() : '',
+          vm_source: isVM && cloudImg.value.trim() ? 'cloud_image' : '',
+          cloud_image: isVM ? cloudImg.value.trim() : '',
+          ssh_user: isVM ? sshUser.value.trim() : '',
+          swap_mb: !isVM && swapVal !== null ? swapVal : undefined,
+          nesting: !isVM ? nVal : undefined,
+          on_boot: obVal,
+          tags: parseCSVList(tags.value),
+          auto_configure: autoCfg.checked,
+        },
+        locked_fields: lockFields.filter((f) => lockBoxes.get(f).checked && (isVM ? !['template', 'swap_mb', 'nesting'].includes(f) : !['cloud_image', 'ssh_user'].includes(f))),
+        max_cores: Number(maxCores.value) || 0,
+        max_memory_mb: Number(maxMem.value) || 0,
+        max_disk_gb: Number(maxDisk.value) || 0,
+      },
+    };
+  }
+
+  const simBtn = button('Simulate preview HCL', 'btn btn-small', async () => {
+    const body = readBlueprintBody();
+    const d0 = body.schema.defaults;
+    const pr = await api('POST', '/api/machines/preview', {
+      target_id: body.target_id,
+      name: 'preview-1',
+      kind: body.kind,
+      node: 'pve',
+      cores: d0.cores,
+      memory_mb: d0.memory_mb,
+      disk_gb: d0.disk_gb,
+      pool_id: d0.pool_id,
+      storage: d0.storage || 'local-lvm',
+      bridge: d0.bridge || 'vmbr0',
+      template: d0.template || 'local:vztmpl/debian-12-standard.tar.zst',
+      vm_source: d0.cloud_image ? 'cloud_image' : 'clone',
+      cloud_image: d0.cloud_image || '',
+      template_vm_id: d0.cloud_image ? 0 : 9000,
+      ssh_user: d0.ssh_user || 'ubuntu',
+      ip_mode: 'dhcp',
+      swap_mb: d0.swap_mb,
+      tags: d0.tags,
+      on_boot: d0.on_boot,
+      features: { nesting: Boolean(d0.nesting), keyctl: false, fuse: false },
+    });
+    simOut.textContent = pr.ok ? (pr.data.hcl || '') : pr.data.error;
+  });
+
+  openDialog({
+    title: isEdit ? 'Edit blueprint: ' + existing.title : 'New custom blueprint',
+    submitLabel: 'Save blueprint',
+    wide: true,
+    body: [
+      h('div', { class: 'row' },
+        field('Slug name', name, 'Lowercase letters, digits, hyphens (for example lab-lxc).'),
+        field('Display title', title)),
+      field('Description', desc),
+      h('div', { class: 'row' }, field('Machine kind', kind), field('Pin Proxmox target', targetSel)),
+      h('div', { class: 'row three' }, field('Default CPU', cores), field('Default RAM (MB)', memory), field('Default disk (GB)', disk)),
+      h('div', { class: 'row three' }, field('Max CPU cap', maxCores), field('Max RAM cap (MB)', maxMem), field('Max disk cap (GB)', maxDisk)),
+      h('div', { class: 'row three' }, field('Default pool_id', pool), field('Default storage', storage), field('Default bridge', bridge)),
+      h('div', { class: 'row three' }, field('Default LXC template', template), field('Default VM cloud image', cloudImg), field('Default SSH user', sshUser)),
+      h('div', { class: 'row' }, field('Default LXC swap (MB)', swapMB), field('Default tags', tags)),
+      h('div', { class: 'bp-checks-inline' }, check(onBoot, 'On boot'), check(nesting, 'LXC nesting'), check(autoCfg, 'Auto-configure after creation')),
+      h('div', { class: 'cmd-label-plain' }, 'Lock fields against editing in deployment form'),
+      h('div', { class: 'bp-checks-inline' }, lockFields.map((f) => check(lockBoxes.get(f), f))),
+      h('div', { class: 'toolbar' }, simBtn),
+      simOut,
+    ],
+    onSubmit: async () => {
+      const endpoint = isEdit ? '/api/blueprints/' + existing.id : '/api/blueprints';
+      const r = await api('POST', endpoint, readBlueprintBody());
+      if (!r.ok) return r.data.error;
+      if (onDone) onDone();
+      return null;
+    },
+  });
+}
+
+function renderGuardrailRulesSection(rules, onChanged) {
+  const addBtn = button('+ Add guardrail rule', 'btn', () => guardrailRuleDialog(null, onChanged));
+  const tbl = rules.length === 0
+    ? h('p', { class: 'sub' }, 'No custom guardrail rules yet. Add rules such as requiring pool_id or capping cores cleanly.')
+    : h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Rule'), h('th', {}, 'Scope'), h('th', {}, 'Condition'), h('th', {}, 'Action'), h('th', { class: 'col-act' }, ''))),
+      h('tbody', {}, rules.map((rule) => h('tr', {},
+        h('td', { class: 'name' }, rule.name, !rule.enabled ? h('span', { class: 'tag bp-kind' }, 'disabled') : null),
+        h('td', {}, rule.kind),
+        h('td', { class: 'mono' }, rule.field + ' ' + rule.op + (rule.value ? ' ' + rule.value : '')),
+        h('td', {}, h('span', { class: rule.action === 'block' ? 'tag danger-text' : 'tag' }, rule.action)),
+        h('td', { class: 'col-act' },
+          button('Edit', 'btn btn-small', () => guardrailRuleDialog(rule, onChanged)),
+          ' ',
+          button('Delete', 'btn btn-small danger-text', async () => {
+            const dr = await api('POST', '/api/settings/guardrail-rules/' + rule.id + '/delete', {});
+            if (!dr.ok) infoDialog('Delete rule', notice(dr.data.error));
+            else if (onChanged) onChanged();
+          }))))));
+  return h('div', { class: 'me-gap' },
+    h('div', { class: 'toolbar' }, h('strong', {}, 'Structured Guardrail Rules'), ' ', addBtn),
+    tbl);
+}
+
+function guardrailRuleDialog(existing, onSaved) {
+  const isEdit = Boolean(existing);
+  const name = input({ type: 'text', value: existing ? existing.name : '', placeholder: 'require-pool', required: '' });
+  const kind = h('select', { class: 'input' },
+    ['all', 'lxc', 'vm'].map((k) => h('option', { value: k, selected: (existing ? existing.kind : 'all') === k }, k)));
+  const ruleField = h('select', { class: 'input' },
+    ['pool_id', 'name', 'storage', 'bridge', 'node', 'cores', 'memory_mb', 'disk_gb', 'swap_mb', 'vlan_id', 'tags', 'ip_mode', 'on_boot', 'nesting'].map((f) =>
+      h('option', { value: f, selected: (existing ? existing.field : 'pool_id') === f }, f)));
+  const op = h('select', { class: 'input' },
+    [
+      ['required', 'required (must be set)'],
+      ['starts_with', 'starts_with'],
+      ['equals', 'equals'],
+      ['lte', '<= (max numeric threshold)'],
+      ['in', 'in (comma-separated allowed)'],
+    ].map(([v, lbl]) => h('option', { value: v, selected: (existing ? existing.op : 'required') === v }, lbl)));
+  const val = input({ type: 'text', value: existing ? existing.value : '', placeholder: 'Optional for required; e.g. lab- or 4 or local-lvm,nvme' });
+  const action = h('select', { class: 'input' },
+    h('option', { value: 'warn', selected: !existing || existing.action === 'warn' }, 'Warn (require acknowledgement)'),
+    h('option', { value: 'block', selected: existing && existing.action === 'block' }, 'Block (prevent preview/create/plan)'));
+  const msg = input({ type: 'text', value: existing ? existing.message : '', placeholder: 'Optional custom message shown to users' });
+  const enabled = h('input', { type: 'checkbox', checked: existing ? Boolean(existing.enabled) : true });
+
+  openDialog({
+    title: isEdit ? 'Edit guardrail rule' : 'New guardrail rule',
+    submitLabel: 'Save rule',
+    body: [
+      field('Rule name', name),
+      h('div', { class: 'row three' }, field('Applies to', kind), field('Field', ruleField), field('Requirement', op)),
+      field('Expected value / limit', val),
+      h('div', { class: 'row' }, field('On violation', action), field('Custom message (optional)', msg)),
+      check(enabled, 'Rule enabled'),
+    ],
+    onSubmit: async () => {
+      const endpoint = isEdit ? '/api/settings/guardrail-rules/' + existing.id : '/api/settings/guardrail-rules';
+      const r = await api('POST', endpoint, {
+        name: name.value.trim(),
+        kind: kind.value,
+        field: ruleField.value,
+        op: op.value,
+        value: val.value.trim(),
+        action: action.value,
+        message: msg.value.trim(),
+        enabled: enabled.checked,
+      });
+      if (!r.ok) return r.data.error;
+      if (onSaved) onSaved();
+      return null;
+    },
+  });
+}
+
+function renderMachineRequestsSection(requests, adminMode) {
+  const list = (requests || []).filter((q) => adminMode ? q.status === 'pending' : true).slice(0, 10);
+  if (!list.length) return null;
+  return h('div', { class: 'notice me-gap' },
+    h('strong', {}, adminMode ? 'Pending operator machine requests' : 'Machine requests'),
+    h('table', { class: 'me-gap' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Requested by'), h('th', {}, 'Notes / warnings'), h('th', {}, 'Status'), h('th', { class: 'col-act' }, ''))),
+      h('tbody', {}, list.map((q) => h('tr', {},
+        h('td', { class: 'name' }, q.name, ' ', h('span', { class: 'tag bp-kind' }, q.kind.toUpperCase())),
+        h('td', {}, q.requested_by),
+        h('td', { class: 'sub' }, [q.note, q.warnings && q.warnings.length ? q.warnings.join('; ') : ''].filter(Boolean).join(' · ') || '—'),
+        h('td', {}, h('span', { class: 'tag' }, q.status), q.decision_note ? h('div', { class: 'sub' }, q.decision_note) : null),
+        h('td', { class: 'col-act' }, adminMode && q.status === 'pending'
+          ? [
+            button('Approve', 'btn btn-small btn-primary', async () => {
+              const r = await api('POST', '/api/machine-requests/' + q.id + '/approve', {});
+              if (!r.ok) { infoDialog('Approve request', notice(r.data.error)); return; }
+              route();
+              reviewTerraformDialog(q.target_id ? { target_id: q.target_id } : undefined);
+            }),
+            ' ',
+            button('Reject', 'btn btn-small danger-text', async () => {
+              const r = await api('POST', '/api/machine-requests/' + q.id + '/reject', {});
+              if (!r.ok) { infoDialog('Reject request', notice(r.data.error)); return; }
+              route();
+            }),
+          ]
+          : '—'))))));
+}
+
+async function policyCampaignDialog() {
+  const r = await api('GET', '/api/machines/policy-scan');
+  if (!r.ok) {
+    infoDialog('Policy compliance scan', notice(r.data.error));
+    return;
+  }
+  const { scanned, compliant, non_compliant, items = [] } = r.data;
+  const boxes = items.filter((it) => it.can_remediate).map((it) => ({
+    id: it.machine_id,
+    box: h('input', { type: 'checkbox', checked: true }),
+  }));
+  const boxMap = new Map(boxes.map((b) => [b.id, b.box]));
+
+  let dlg = null;
+  const remBtn = boxes.length > 0
+    ? button('Apply safe remediations & review plan…', 'btn btn-primary', async () => {
+      const selected = boxes.filter((b) => b.box.checked).map((b) => b.id);
+      if (!selected.length) return;
+      const rr = await api('POST', '/api/machines/policy-remediate', { machine_ids: selected });
+      if (!rr.ok) { infoDialog('Policy remediation', notice(rr.data.error)); return; }
+      dlg.close();
+      route();
+      const tids = (rr.data && rr.data.target_ids) || [];
+      toast('Updated ' + (rr.data ? rr.data.updated : 0) + ' machine(s). Review Terraform plan to apply.');
+      if (tids.length === 1) reviewTerraformDialog({ target_id: tids[0] });
+    })
+    : null;
+
+  dlg = openDialog({
+    title: 'Policy campaign scan',
+    submitLabel: '',
+    wide: true,
+    body: [
+      h('p', {}, 'Scanned ', h('strong', {}, String(scanned)), ' machine(s): ',
+        h('strong', {}, String(compliant)), ' compliant, ',
+        h('strong', {}, String(non_compliant)), ' non-compliant.'),
+      items.length === 0
+        ? h('div', { class: 'builder-ok' }, 'All managed machines match active guardrail rules and target defaults.')
+        : [
+          remBtn ? h('div', { class: 'toolbar' }, remBtn) : null,
+          h('table', {},
+            h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Machine'), h('th', {}, 'Findings'), h('th', {}, 'Safe auto-fix'))),
+            h('tbody', {}, items.map((it) => h('tr', {},
+              h('td', {}, boxMap.get(it.machine_id) || '—'),
+              h('td', { class: 'name' }, it.name, ' ', h('span', { class: 'tag bp-kind' }, it.kind.toUpperCase())),
+              h('td', {}, h('ul', {}, (it.findings || []).map((f) => h('li', {}, h('span', { class: f.severity === 'block' ? 'tag danger-text' : 'tag' }, f.severity), ' ', f.message)))),
+              h('td', { class: 'sub mono' }, (it.remediable_fields || []).length ? it.remediable_fields.join(', ') : 'Manual edit/resize'))))),
+        ],
     ],
   });
 }
