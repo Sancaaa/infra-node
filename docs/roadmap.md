@@ -1,22 +1,22 @@
-# infra manager — Roadmap (v2: hosts first)
+# infra-node — Roadmap (v2: hosts first)
 
-This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). Those were a Terraform/Ansible **command runner**: you gave it folders, wrote the `.tf` files, inventory and playbooks yourself, and it ran them. The owner's verdict: "a tutorial page, but fancy". The decision behind this roadmap is **OD-06** in `otherDashboard/decisions.md`.
+This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). Those were a Terraform/Ansible **command runner**: you gave it folders, wrote the `.tf` files, inventory and playbooks yourself, and it ran them. The owner's verdict: "a tutorial page, but fancy". The decision behind this roadmap is **OD-06** in `otherDashboard/decisions.md` (later renamed from `infra-manager` to `infra-node` per **OD-24** and `cmd/infra-node` in **OD-45**).
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9 and Guided IaC Generator & Guardrails (OD-43 Stages 0–3) are done. Next: Proxmox Resilience & Host Configuration (Stage 4: Proxmox Snapshots before Risky Changes; Stage 5: Proxmox VE as a Configuration Target).**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), and Stage 6 (OD-46 Multi-Target Proxmox, Extended Discovery & Global Defaults) are implemented (awaiting owner verification of Stage 6). Next planned milestone: OD-46 Stage 7 — Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform.**
 
 ---
 
 ## The idea
 
-You manage **hosts**, not folders and files. Adding a host is a form: address, user, password. Configuring it is ticking what it should have. Creating a container on Proxmox is a form too. Terraform and Ansible do the work underneath. The dashboard writes their files from its own data, runs them, and shows the result in plain words. You never pick a folder or pass a path.
+You manage **hosts**, not folders and files. Adding a host is a form: address, user, password. Configuring it is ticking what it should have (**Template Config**). Creating a container or VM on Proxmox is a form too. Terraform and Ansible do the work underneath. The dashboard writes their files from its own data, runs them, and shows the result in plain words. You never pick a folder or pass a path.
 
-For learning, nothing is hidden. Admins can open **Preview / Export…** on **Machines**, **Playbooks**, and **Groups** to inspect the exact files generated for Terraform and Ansible or export portable `.zip` bundles without secrets. The **Show commands** switch (off by default) shows the command behind an action, in its confirm dialog and on the first line of its log.
+For learning, nothing is hidden. Admins can open **Code** (`#/code`) to inspect all generated Ansible and Terraform files and download full `.zip` bundles without secrets, and can also export single playbooks or machines from **Playbooks** and **Machines**. The **Show commands** switch (off by default) shows the command behind an action, in its confirm dialog and on the first line of its log.
 
 ## Where it runs
 
-On a **VPS** (Linux), as a systemd service, behind Caddy for HTTPS. `terraform` and `ansible` are installed on the same VPS. The VPS can reach the Proxmox API and the hosts over SSH.
+On a **VPS** (Linux), as a systemd service (`infra-node`), behind Caddy for HTTPS. `terraform` and `ansible` are installed on the same VPS. The VPS can reach the Proxmox API and the hosts over SSH.
 
 Because it holds an SSH key that opens every managed host, and the Proxmox API token, **login comes before anything else** (IM1). It listens on `127.0.0.1` and Caddy is the only door.
 
@@ -26,22 +26,23 @@ Because it holds an SSH key that opens every managed host, and the Proxmox API t
                  browser
                     │  HTTPS (Caddy) + login
 ┌───────────────────▼──────────────────────────────────┐
-│ infra-manager  (one Go binary, systemd)              │
+│ infra-node  (one Go binary, systemd)                 │
 │                                                      │
-│  Data: the truth          /var/lib/infra-manager 0700│
+│  Data: the truth            /var/lib/infra-node 0700 │
 │    database      users, sessions, hosts, groups,     │
-│                  profiles, machines, history         │
+│                  template configs, vault_vars,       │
+│                  playbooks, machines, history        │
 │    keys/         the dashboard's SSH key, known_hosts│
 │    secrets/      vault password, Proxmox token  0600 │
 │                                                      │
 │  Generated workspaces (rebuilt from the data)        │
 │    ansible/      inventory, ansible.cfg, group_vars, │
-│                  roles, site.yml                     │
+│                  host_vars, roles, site.yml          │
 │    terraform/    main.tf, machines.auto.tfvars.json  │
 │                                                      │
 │  Engines                                             │
-│    Go SSH     → hosts: add, status, quick actions    │
-│    ansible    → hosts: configure (profiles)          │
+│    Go SSH     → hosts: add, status, apt preview, ops │
+│    ansible    → hosts: configure (template configs)  │
 │    terraform  → Proxmox: create / change / destroy   │
 └──────────────────────────────────────────────────────┘
 ```
@@ -63,13 +64,13 @@ Every change follows the same loop:
 |---|---|
 | **viewer** | See Overview (summary without audit activity), Hosts, status, details, and Machines. Change nothing. |
 | **operator** | Everything a viewer can, plus the fixed quick actions (restart a service, read logs, update packages, reboot), Ansible ping/facts, Preview and Apply of profiles, drift/compliance checks, and Start/Stop of machines. |
-| **admin** | Everything, plus: add and remove hosts, run any command, manage Groups/profiles/variables, Access, Secrets, Playbooks (Task Builder, raw YAML, and portable `.zip` export), Preview/Export generated code, Audit log, create/resize/rebuild/adopt/remove machines, manage Proxmox settings and users. |
+| **admin** | Everything, plus: add and remove hosts, run any command, manage Groups/Template Configs/variables, Access, Vault, Playbooks (Task Builder, raw YAML, and portable `.zip` export), the **Code** page (`/api/code`), Audit log, create/resize/rebuild/adopt/remove machines, manage Proxmox settings and users. |
 
 One `can(user, action)` function on the server decides. The browser only hides buttons.
 
 ## Rules for every agent (on top of `plans/README.md`)
 
-- Work only in `otherDashboard/infra-manager/`, and on the active milestone only. Decisions go to `otherDashboard/decisions.md` (the next free `OD-xx`, or an update of OD-06). Never edit headnode files.
+- Work only in `otherDashboard/infra-node/`, and on the active milestone only. Decisions go to `otherDashboard/decisions.md` (the next free `OD-xx`, or an update of OD-06). Never edit headnode files.
 - Read headnode's `CLAUDE.md`, `docs/principles.md` and `docs/design.md` as the style guide only.
 - Do not run `go`, `git` or other terminal commands. End each milestone with the exact commands for the owner, and what they should print.
 - **Exception to `plans/README.md`:** this app is **not** a no-login lab tool. Every `/api/*` route except login checks the session and the role. Every change checks `Origin` and `Sec-Fetch-Site` (`security.go`).
@@ -281,7 +282,7 @@ Extends `infra-node` into a guided IaC authoring and operations platform built o
 ### Stage 0 — Admin navigation & `/api/code` hardening
 - [x] Lock `GET /api/code` to admin-only (`ActionSettings`) because generated files include `custom/*.yml`, vault secret names/`!vault` blocks, and `im_access` SSH keys.
 - [x] Reorganize sidebar to match `headnode`: main pages (`Overview`, `Hosts`, `Machines`), `Other dashboards`, and an `Admin` section (`.nav-label`, admin-only: `Users`, `Groups`, `Access`, `Secrets`, `Playbooks`, `Audit log`, `Settings`) with distinct icons for `Playbooks` and `Audit log`.
-- [x] Remove `#/code` from the sidebar and replace it with contextual admin-only **Preview / Export…** dialogs on `Machines` (Terraform), `Playbooks` (Ansible), and `Groups` (Ansible).
+- [x] Remove `#/code` from the sidebar and replace it with contextual admin-only **Preview / Export…** dialogs on `Machines` (Terraform), `Playbooks` (Ansible), and `Groups` (Ansible) *(later consolidated back into the dedicated admin **Code** page `#/code` in OD-45)*.
 
 ### Stage 1 — Ansible Guided Task Builder & Portable Export (`.zip`)
 - [x] Add `builder_json` column to `playbooks` (migration #31) so guided playbooks are round-trip editable via forms while existing raw YAML playbooks (`builder_json == ''`) keep using the YAML editor, with one-way *Switch to raw YAML…*.
@@ -302,7 +303,7 @@ Extends `infra-node` into a guided IaC authoring and operations platform built o
 
 ---
 
-## Proxmox Resilience & Host Configuration (Planned)
+## Proxmox Resilience & Host Configuration (Done)
 
 Builds on IM7–IM9 and OD-43 Stages 0–3 with the same constraints: zero new Go or frontend dependencies, strict CSP, server-side validation, preview-before-apply, full Audit log coverage, and no secrets in DB, logs, or exports.
 
@@ -360,9 +361,81 @@ Builds on IM7–IM9 and OD-43 Stages 0–3 with the same constraints: zero new G
 
 ---
 
+## Ansible UX, Scoped Vault & Code Page (OD-45)
+
+Refines the Ansible and fleet UX, unifies variable/secret scoping across `Global → Group → Host`, restores a dedicated admin **Code** page, and finishes the `infra-manager` → `infra-node` backend rename:
+
+- [x] **Backend & service rename (`infra-manager` → `infra-node`):** renamed `cmd/infra-manager` to `cmd/infra-node`, binary/unit/system user/data directory defaults (`/var/lib/infra-node`, `infra-node.db`, `infra-node.service`), sudoers filenames (`/etc/sudoers.d/infra-node-*`), `start.sh`, `kit.json`, and deployment docs.
+- [x] **Host onboarding & UX simplification (`Hosts`, `Details`, `Patch`):**
+  - **Add host → I added the key myself**: shows an optional `visudo -cf`-checked `NOPASSWD` sudoers snippet when the SSH user is not `root`.
+  - **Hosts table**: host names open **Details** directly; row `⋯` uses a collapsible `groupedMenu` (`Host & Service`, `Ansible`, `Manage`); **Open in headnode ↗**, **Ping with Ansible**, and **Ansible facts…** live in the **Details** dialog toolbar.
+  - **Package update preview (`POST /api/patch` `mode: "preview"`):** runs `LC_ALL=C apt-get -s upgrade` directly over Go SSH (`Remote.PendingUpgrades` / `ParseAptUpgrades`) so **Preview first…** displays exact pending package upgrades (`pkg: old → new`), folding >15 packages into a toggleable list.
+- [x] **Template Config rename & cleaner Groups / Playbooks pages:**
+  - Renamed host/group **Profile** to **Template Config** across the UI, API error/overview strings, compliance scheduler labels, audit labels, and export READMEs (avoiding confusion with user **Profile** `#/profile`), and hid the `Proxmox VE` role section on non-PVE hosts unless already enabled.
+  - Fixed multiline Jinja YAML parsing in `internal/ansible/roles/pve_storage/tasks/main.yml` using a folded scalar (`>-`).
+  - Simplified **Groups** (click group name for **Template Config…**, host count column, inline quick action icons, and a collapsible `Hosts (N)` jump menu into `#/hosts?q=`) and polished **Playbooks** (mode/time icons and inline `Run on…` / `Edit…` icons).
+- [x] **Dedicated `Code` page (`#/code`):** moved generated Ansible & Terraform inspection and full `.zip` bundle exports out of per-page modals into an admin-only **Code** sidebar entry (`GET /api/code`, `ActionSettings`) with collapsible file sections and **Expand all / Collapse all** (while keeping per-playbook and per-machine `.zip` exports in their row menus).
+- [x] **Unified Scoped Variables & One-Way Vault (`Global → Group → Host`, migration #33):**
+  - Added `vault_vars` table (`scope IN ('global', 'group', 'host')`) migrating `secrets`, `group_vars`, and `host_vars`.
+  - Replaced **Secrets** (`#/secrets`) with **Vault** (`#/vault`, `/api/vault`, keeping `#/secrets` & `/api/secrets` compatibility), managing both plain global variables (`group_vars/all.yml`) and one-way `ansible-vault` encrypted secrets (also generating `secret_<name>` aliases for role `secret:<name>` parameters and playbooks).
+  - Updated Group and Host **Variables…** dialogs (`GET/POST /api/groups/{id}/vars`, `/api/hosts/{id}/vars`) to show **Inherited** parent entries (`Global` for Groups; `Global` + sorted `Group`s for Hosts), support one-click **Override**, and allow one-way `ansible-vault` encryption at every scope (`!vault |` in `group_vars/all.yml`, `group_vars/<group>.yml`, `host_vars/<host>.yml`).
+  - Enforced **one-way encryption**: encrypted variables and overrides of encrypted parent keys cannot be downgraded to plain text (`400` server-side + locked UI toggle).
+  - Updated portable Ansible `.zip` exports (`internal/ansible/export.go`) to include plain global vars in `group_vars/all.yml` and redact encrypted keys across all scopes into `group_vars/all.yml.example`, `group_vars/<group>.yml.example`, and `host_vars/<host>.yml.example`.
+
+---
+
+## Multi-Target Proxmox, Guided Blueprints & Expanded Terraform (OD-46 — Planned)
+
+Adapts the highest-value self-service patterns from Resourcely (Guided Blueprints with live `.tf` preview, Knowledge-Graph discovery, Global Defaults, real-time Guardrail rules, and Policy Campaigns) to `infra-node`'s architecture (single Go binary, SQLite source of truth, zero new dependencies, zero build step) while adding **multi-Proxmox targets** and richer `bpg/proxmox` Terraform capabilities.
+
+### Stage 6 — Multi-Proxmox Targets, Extended Discovery & Global Defaults
+- [x] **Proxmox Targets (`proxmox_targets` table + isolated secrets & workspaces):**
+  - Replace the single Proxmox setting with named **Proxmox Targets** (`Settings → Proxmox Targets`: add/edit/test/remove, e.g. `homelab-pve`, `lab-kampus`), each keeping its own `secrets/proxmox-<id>.tfvars.json` (`0600`) and isolated Terraform workspace (`<data>/terraform/targets/<id>/`, with safe automatic migration of the existing default workspace + 30-deep state backups).
+  - Bind each machine (`machines.target_id`) and drift/backup job to its target; lock per target (`tfMu` per target ID) so independent Proxmox targets do not block each other while preserving strict single-job serialization per workspace.
+- [x] **Extended Proxmox Discovery (Knowledge Graph per target):**
+  - Extend `ProxmoxClient` discovery beyond nodes, storages, bridges, and templates to also fetch **Resource Pools** (`pool_id`, e.g. `/pools`), **storage capabilities** (snapshot support, thin/rootdir/images/snippets/import), **bridge CIDR/VLAN hints**, and **next available VMID** suggestions.
+- [x] **Per-Target Global Defaults ("Global Values"):**
+  - Allow admins to configure optional target defaults in Settings (`default_pool_id`, `default_storage`, `default_vm_storage`, `default_bridge`, `default_dns`, `default_ssh_user`, `naming_prefix`, `default_tags`) that pre-populate machine forms and enforce consistent conventions across teams/labs.
+
+**Done when:**
+- Two separate standalone Proxmox servers can be configured simultaneously in **Settings → Proxmox Targets**, each discovers its own nodes, pools, storages, bridges, and templates, and machines can be created/resized/drifted on either target without overwriting settings or colliding in Terraform state.
+- An existing single-target installation migrates cleanly with zero lost state or credentials.
+
+### Stage 7 — Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform Capabilities
+- [ ] **Guided Create / Edit Machine UX (`web/static/blueprints.js`):**
+  - Replace the single long modal with a structured, less-cluttered flow:
+    1. **Target & Blueprint** selection (Proxmox Target + `LXC Container`, `QEMU VM (Cloud-Init)`, or saved Custom Blueprint).
+    2. **Essential** inputs (Name, Node, Pool, Template/Image, Size, Bridge + DHCP/Static IP, SSH Access, Ansible Groups + Auto-configure).
+    3. Collapsible **Advanced** section (swap, LXC features, extra mounts/disks, extra NICs, VLAN, DNS, tags, cloud-init packages/user-data, `on_boot`).
+  - Add a **Live Terraform Preview & Guardrails** pane (mirroring the Ansible Task Builder's live YAML preview) showing the exact rendered HCL/`tfvars` and real-time Pass/Warn/Block guardrail feedback as the user types, plus a one-click copy/learn view.
+- [ ] **Expanded `bpg/proxmox` Terraform Capabilities:**
+  - **LXC enhancements:** optional `pool_id`, configurable `swap` MB, LXC `features` (`nesting`, `keyctl`, `fuse`), additional `mount_point` entries (volume/bind), `tags`, and optional initial `password` alongside the dashboard's `ssh_public_key` (matching real-world lab/praktikum `.tf` configs).
+  - **QEMU VM enhancements:** optional `pool_id`, multiple disks, multiple network interfaces (with per-NIC bridge/VLAN), `tags`, cloud-init `packages` / custom `user_data` snippet support, serial console, and QEMU Guest Agent options.
+  - **Lifecycle & Export parity:** extend `Resize`, `Drift check`, `Adopt`, `Topology`, and standalone `.zip` `.tf` export to handle every new field cleanly without breaking existing machines.
+
+**Done when:**
+- A machine matching a standard Proxmox lab `.tf` (including `pool_id`, DHCP, bridge, custom memory/swap/disk, and tags) can be created and inspected live in the **Create machine** form before clicking Review/Apply.
+- Users can toggle between *Essential* and *Advanced* without clutter, and the live HCL preview updates immediately on every input change.
+
+### Stage 8 — Custom Blueprints (Mini Foundry), Guardrail Rules & Policy Campaigns
+- [ ] **Custom Blueprints ("Mini Foundry", admin):**
+  - Let admins define reusable constrained blueprints (stored in SQLite as structured JSON schemas mapped to validated `LXC`/`VM` parameters — no external template parser or heavy web IDE), choosing which fields are **Locked** (e.g. fixed `pool_id`, storage, template, `nesting=false`) vs **Editable** (with allowed ranges/options), complete with a **Preview Form & HCL** simulator before saving.
+- [ ] **Structured Guardrail Rules & Operator Draft Requests:**
+  - Add an admin **Guardrail Rules** builder (`When [LXC/VM] → Field → Condition [required / starts_with / equals / <= / in] → Action [Warn / Block]`) evaluated both live in the form and on the server during `Plan`/`Apply`.
+  - Allow `operator` (when group-scoped or enabled by admin) to submit **Draft Machine Requests** that pass form validation and await one-click **Approve & Apply** by an `admin` (audited).
+- [ ] **Policy Campaigns (Standards Remediation):**
+  - Extend the Drift / Compliance engine to scan existing Proxmox machines against current Guardrail rules and target Global Defaults, listing non-compliant machines (e.g., missing `pool_id` or over updated quota) with a one-click **Generate remediation plan** action.
+
+**Done when:**
+- An admin can author a Custom Blueprint (e.g. *"Lab LXC"*) with locked `pool_id` and storage, preview the resulting form and HCL, and let users deploy from it with real-time guardrail enforcement.
+- Changing a Guardrail rule or Global Default flags existing non-compliant machines in a Policy Campaign view and generates a clean Terraform plan to remediate them.
+
+---
+
 ## After the MVP (not scheduled)
 To be chosen later by the owner:
 - ~~**Proxmox itself as a configuration target**~~ Promoted to Stage 5 above.
+- **GitOps PR workflow (GitHub / GitLab integration):** optionally commit generated Terraform/Ansible changes to a Git repository, open Pull Requests automatically, run CI guardrail/plan checks on PRs, and route exceptions through PR approvals before applying (deferred after MVP; current standalone `.zip` export remains the manual bridge to external Git repos).
 - Roles scoped to groups: a viewer or operator for group `web` only, as in headnode (prerequisite for v2 operator self-service blueprint requests).
 - [x] 2FA: mandatory RFC 6238 TOTP for every user (OD-22).
 - ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Dropped by OD-23: headnode is the one place that notifies.

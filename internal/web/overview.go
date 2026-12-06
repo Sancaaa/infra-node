@@ -71,11 +71,16 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User)
 		serverError(w, "list machines", err)
 		return
 	}
-	px, _ := s.loadProxmoxSettings()
-
 	o := summarize(hosts, configs)
 	o.Machines = len(machines)
-	o.ProxmoxConfigured = px.Configured
+	if views, verr := s.listTargetViews(); verr == nil {
+		for _, tv := range views {
+			if tv.Configured {
+				o.ProxmoxConfigured = true
+				break
+			}
+		}
+	}
 	for _, m := range machines {
 		if m.AppliedAt == 0 || m.PendingDelete || m.SizeSpec() != m.AppliedSpec {
 			o.MachinesPending++
@@ -92,9 +97,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User)
 		}
 	}
 
-	// Proxmox drift from the last refresh-only check.
+	// Proxmox drift from the last refresh-only check across all targets.
 	o.MachineDrift = []tf.DriftDetail{}
-	if d := s.getLastDrift(); d != nil && len(d.Items) > 0 {
+	if d := s.allTargetDrifts(); d != nil && len(d.Items) > 0 {
 		o.MachineDrift = d.Items
 		o.MachinesDrifted = len(d.Items)
 	}

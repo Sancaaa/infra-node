@@ -163,7 +163,7 @@ func TestComplianceCheckDriftFixAndFullOverview(t *testing.T) {
 	}
 
 	// Also record Proxmox drift so Overview shows both kinds of drift at once.
-	a.s.setLastDrift(&driftReport{
+	a.s.setLastDrift(0, &driftReport{
 		CheckedAt: time.Now().Unix(),
 		Items:     []tf.DriftDetail{{Machine: "web-1", Action: "update", Sentence: "web-1 was changed outside the dashboard (memory 1024 → 2048)"}},
 	})

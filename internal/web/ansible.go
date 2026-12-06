@@ -193,8 +193,37 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 	for i, f := range files {
 		out[i] = file{Path: f[0], Content: f[1]}
 	}
+	type tfTargetCode struct {
+		TargetID   int64  `json:"target_id"`
+		TargetName string `json:"target_name"`
+		Files      []file `json:"files"`
+	}
 	tfOut := []file{}
-	if _, err := s.generateTerraform(); err == nil {
+	tfTargets := []tfTargetCode{}
+	if targets, terr := store.ListProxmoxTargets(s.db); terr == nil && len(targets) > 0 {
+		for _, t := range targets {
+			if _, err := s.generateTerraformForTarget(t.ID); err != nil {
+				continue
+			}
+			runner := s.runnerForTarget(t.ID)
+			tfFiles, err := tf.Read(runner.Dir)
+			if err != nil {
+				continue
+			}
+			items := make([]file, len(tfFiles))
+			for i, f := range tfFiles {
+				items[i] = file{Path: f[0], Content: f[1]}
+			}
+			tfTargets = append(tfTargets, tfTargetCode{
+				TargetID:   t.ID,
+				TargetName: t.Name,
+				Files:      items,
+			})
+			if t.IsDefault || len(tfOut) == 0 {
+				tfOut = items
+			}
+		}
+	} else if _, err := s.generateTerraformForTarget(0); err == nil {
 		if tfFiles, err := tf.Read(s.tf.Dir); err == nil {
 			tfOut = make([]file, len(tfFiles))
 			for i, f := range tfFiles {
@@ -202,7 +231,11 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": out, "terraform": tfOut})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"files":             out,
+		"terraform":         tfOut,
+		"terraform_targets": tfTargets,
+	})
 }
 
 // runAnsible writes the files and runs one Ansible command, one at a time. ok is

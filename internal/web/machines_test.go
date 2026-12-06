@@ -416,9 +416,9 @@ func TestProxmoxSettingsAndSecretHygiene(t *testing.T) {
 		t.Fatalf("code: %s", codeRec.Body.String())
 	}
 
-	// The secret must exist ONLY in secrets/proxmox.tfvars.json (mode 0600) and
+	// The secret must exist ONLY in secrets/proxmox-1.tfvars.json (mode 0600) and
 	// nowhere else in the data directory (including SQLite DB) or History.
-	secretFile := filepath.Join(a.dir, "secrets", "proxmox.tfvars.json")
+	secretFile := filepath.Join(a.dir, "secrets", "proxmox-1.tfvars.json")
 	err := filepath.WalkDir(a.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -490,13 +490,13 @@ func TestPlanRulesWithoutTerraformAndMutex(t *testing.T) {
 	a.s.provision.planTTL = 10 * time.Millisecond
 	planFile := filepath.Join(t.TempDir(), "old.tfplan")
 	_ = os.WriteFile(planFile, []byte("plan"), 0o600)
-	a.s.setPendingPlan(&savedPlan{ID: "p1", File: planFile, Created: time.Now().Add(-time.Second), Snapshot: "snap"})
-	if _, msg := a.s.takePendingPlan("p1", "snap"); !strings.Contains(msg, "15 minutes") {
+	a.s.setPendingPlan(0, &savedPlan{ID: "p1", File: planFile, Created: time.Now().Add(-time.Second), Snapshot: "snap"})
+	if _, msg := a.s.takePendingPlan(0, "p1", "snap"); !strings.Contains(msg, "15 minutes") {
 		t.Errorf("expired plan: %q", msg)
 	}
 	a.s.provision.planTTL = 15 * time.Minute
-	a.s.setPendingPlan(&savedPlan{ID: "p2", File: planFile, Created: time.Now(), Snapshot: "snap-old"})
-	if _, msg := a.s.takePendingPlan("p2", "snap-new"); !strings.Contains(msg, "changed") {
+	a.s.setPendingPlan(0, &savedPlan{ID: "p2", File: planFile, Created: time.Now(), Snapshot: "snap-old"})
+	if _, msg := a.s.takePendingPlan(0, "p2", "snap-new"); !strings.Contains(msg, "changed") {
 		t.Errorf("changed snapshot: %q", msg)
 	}
 }
@@ -560,9 +560,10 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	}
 
 	// One Terraform job at a time (OD-04 mutex).
-	a.s.tfMu.Lock()
+	rt1 := a.s.targetState(1)
+	rt1.tfMu.Lock()
 	want(t, a.do("POST", "/api/terraform/plan", admin, nil), http.StatusConflict)
-	a.s.tfMu.Unlock()
+	rt1.tfMu.Unlock()
 
 	// 3. Review changes -> "2 containers will be created."
 	planRec := a.do("POST", "/api/terraform/plan", admin, nil)
@@ -719,7 +720,8 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	}
 
 	// 9. IM8 — Drift check + Accept.
-	_ = os.WriteFile(filepath.Join(a.s.tf.Dir, ".stub.drift"), []byte("web-1 2048 4096\n"), 0o600)
+	tfDir1 := tf.WorkspaceDirForTarget(a.dir, 1)
+	_ = os.WriteFile(filepath.Join(tfDir1, ".stub.drift"), []byte("web-1 2048 4096\n"), 0o600)
 	driftRec := a.do("POST", "/api/terraform/drift", operator, nil)
 	want(t, driftRec, http.StatusOK)
 	if !strings.Contains(driftRec.Body.String(), "web-1 was changed outside the dashboard (memory 2048 → 4096)") {
@@ -729,7 +731,7 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	if m, _ := store.GetMachine(a.db, web1ID); m.MemoryMB != 4096 {
 		t.Errorf("accept-drift did not update memory: %+v", m)
 	}
-	if got, _ := os.ReadFile(filepath.Join(a.s.tf.Dir, ".stub.last_target")); string(got) != `proxmox_virtual_environment_container.machine["web-1"]` {
+	if got, _ := os.ReadFile(filepath.Join(tfDir1, ".stub.last_target")); string(got) != `proxmox_virtual_environment_container.machine["web-1"]` {
 		t.Errorf("accept-drift target = %q, want machine web-1", string(got))
 	}
 
@@ -771,7 +773,7 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	sshByName["praktikum"] = remotetest.Start(t, pHome, remotetest.Options{})
 
 	// Adopt preview with mismatching memory refuses adopt and lists what does not match.
-	_ = os.WriteFile(filepath.Join(a.s.tf.Dir, ".stub.import_mem"), []byte("1024"), 0o600)
+	_ = os.WriteFile(filepath.Join(tfDir1, ".stub.import_mem"), []byte("1024"), 0o600)
 	adoptBad := a.do("POST", "/api/machines/adopt/preview", admin, map[string]any{
 		"node": "pve", "vmid": 105, "name": "praktikum", "cores": 1, "memory_mb": 2048, "disk_gb": 8,
 		"storage": "local-lvm", "bridge": "vmbr0", "ip_mode": "static", "ip_cidr": "192.168.5.90/24", "gateway": "192.168.5.1",
@@ -979,7 +981,7 @@ func main() {
 	a.s.tf.Bin = binPath
 
 	// Seed a valid pending plan matching the current snapshot.
-	snap, err := a.s.generateTerraform()
+	snap, err := a.s.generateTerraformForTarget(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,8 +989,8 @@ func main() {
 	if err := os.WriteFile(planFile, []byte("plan"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.s.setPendingPlan(&savedPlan{
-		ID: "scrub-test-plan", File: planFile, Created: time.Now(), Snapshot: snap,
+	a.s.setPendingPlan(1, &savedPlan{
+		ID: "scrub-test-plan", TargetID: 1, File: planFile, Created: time.Now(), Snapshot: snap,
 		Summary: "1 container", Actions: map[string]string{},
 	})
 
@@ -1073,7 +1075,7 @@ func main() {
 	}
 	a.s.tf.Bin = binPath
 
-	a.s.setLastDrift(&driftReport{
+	a.s.setLastDrift(0, &driftReport{
 		CheckedAt: time.Now().Unix(),
 		Items: []tf.DriftDetail{
 			{Machine: "web-1", Action: "update", MemoryMB: 2048, Sentence: "web-1 memory 1024 → 2048"},
@@ -1093,7 +1095,7 @@ func main() {
 		t.Errorf("accept-drift plan args missing -refresh-only or %s:\n%s", wantTarget, gotArgs)
 	}
 	// Only web-1 is removed from the cached drift report; web-2 remains drifted.
-	if rem := a.s.getLastDrift(); rem == nil || len(rem.Items) != 1 || rem.Items[0].Machine != "web-2" {
+	if rem := a.s.getLastDrift(0); rem == nil || len(rem.Items) != 1 || rem.Items[0].Machine != "web-2" {
 		t.Errorf("remaining drift: %+v", rem)
 	}
 }
@@ -1493,11 +1495,11 @@ func main() {
 	if !strings.Contains(adoptRec.Body.String(), `"ready":true`) {
 		t.Fatalf("VM adopt preview: %s", adoptRec.Body.String())
 	}
-	impRaw, _ := os.ReadFile(filepath.Join(a.s.tf.Dir, "imports.tf"))
+	impRaw, _ := os.ReadFile(filepath.Join(tf.WorkspaceDirForTarget(a.dir, 1), "imports.tf"))
 	if !strings.Contains(string(impRaw), `proxmox_virtual_environment_vm.vm["legacy-vm"]`) {
 		t.Errorf("VM adopt imports.tf:\n%s", impRaw)
 	}
-	a.s.clearPendingPlan()
+	a.s.clearPendingPlan(1)
 
 	// RBAC: viewer and operator are refused on export routes.
 	for _, c := range []*http.Cookie{viewer, operator} {

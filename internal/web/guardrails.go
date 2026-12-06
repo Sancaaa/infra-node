@@ -281,6 +281,8 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		Roles   []string    `json:"roles"`
 	}
 	type topoNode struct {
+		TargetID   int64         `json:"target_id,omitempty"`
+		TargetName string        `json:"target_name,omitempty"`
 		Node       string        `json:"node"`
 		HostID     int64         `json:"host_id,omitempty"`
 		HostName   string        `json:"host_name,omitempty"`
@@ -294,8 +296,17 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		serverError(w, "list hosts", err)
 		return
 	}
+	targets, _ := store.ListProxmoxTargets(s.db)
+	targetNames := map[int64]string{}
+	for _, t := range targets {
+		targetNames[t.ID] = t.Name
+	}
 
-	byNode := map[string][]topoMachine{}
+	type nodeKey struct {
+		targetID int64
+		node     string
+	}
+	byNode := map[nodeKey][]topoMachine{}
 	for _, m := range machines {
 		var tgs []topoGroup
 		for _, gid := range m.GroupIDs {
@@ -319,7 +330,8 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		if effectiveRoles == nil {
 			effectiveRoles = []string{}
 		}
-		byNode[m.Node] = append(byNode[m.Node], topoMachine{
+		nk := nodeKey{targetID: m.TargetID, node: m.Node}
+		byNode[nk] = append(byNode[nk], topoMachine{
 			Name:    m.Name,
 			Kind:    m.EffectiveKind(),
 			VMID:    m.VMID,
@@ -330,35 +342,48 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		})
 	}
 
-	pveByNode := map[string]store.Host{}
+	pveByNode := map[nodeKey]store.Host{}
 	for _, h := range hosts {
 		if ver := remote.PVEVersionFromFacts(h.FactsJSON); ver != "" {
 			var f remote.Facts
 			_ = json.Unmarshal([]byte(h.FactsJSON), &f)
 			shortFact := strings.SplitN(strings.TrimSpace(f.Hostname), ".", 2)[0]
-			nodeKey := h.Name
+			matched := false
 			for existing := range byNode {
-				if strings.EqualFold(existing, h.Name) || (shortFact != "" && strings.EqualFold(existing, shortFact)) {
-					nodeKey = existing
-					break
+				if strings.EqualFold(existing.node, h.Name) || (shortFact != "" && strings.EqualFold(existing.node, shortFact)) {
+					pveByNode[existing] = h
+					matched = true
 				}
 			}
-			pveByNode[nodeKey] = h
-			if _, ok := byNode[nodeKey]; !ok {
-				byNode[nodeKey] = []topoMachine{}
+			if !matched {
+				nk := nodeKey{targetID: 0, node: h.Name}
+				pveByNode[nk] = h
+				if _, ok := byNode[nk]; !ok {
+					byNode[nk] = []topoMachine{}
+				}
 			}
 		}
 	}
 
-	nodeNames := make([]string, 0, len(byNode))
-	for n := range byNode {
-		nodeNames = append(nodeNames, n)
+	nodeKeys := make([]nodeKey, 0, len(byNode))
+	for nk := range byNode {
+		nodeKeys = append(nodeKeys, nk)
 	}
-	sort.Strings(nodeNames)
-	out := make([]topoNode, len(nodeNames))
-	for i, n := range nodeNames {
-		tn := topoNode{Node: n, Machines: byNode[n]}
-		if h, ok := pveByNode[n]; ok {
+	sort.Slice(nodeKeys, func(i, j int) bool {
+		if nodeKeys[i].targetID != nodeKeys[j].targetID {
+			return nodeKeys[i].targetID < nodeKeys[j].targetID
+		}
+		return nodeKeys[i].node < nodeKeys[j].node
+	})
+	out := make([]topoNode, len(nodeKeys))
+	for i, nk := range nodeKeys {
+		tn := topoNode{
+			TargetID:   nk.targetID,
+			TargetName: targetNames[nk.targetID],
+			Node:       nk.node,
+			Machines:   byNode[nk],
+		}
+		if h, ok := pveByNode[nk]; ok {
 			tn.HostID = h.ID
 			tn.HostName = h.Name
 			tn.PVEVersion = remote.PVEVersionFromFacts(h.FactsJSON)

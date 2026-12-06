@@ -38,9 +38,10 @@ func (e MachineExtra) isZero() bool {
 		e.DiskInterface == "" && len(e.DNSServers) == 0
 }
 
-// Machine is a Proxmox LXC container or QEMU VM managed by Terraform (IM7, OD-43).
+// Machine is a Proxmox LXC container or QEMU VM managed by Terraform (IM7, OD-43, OD-46).
 type Machine struct {
 	ID            int64        `json:"id"`
+	TargetID      int64        `json:"target_id"`
 	Name          string       `json:"name"`
 	Kind          string       `json:"kind"`
 	Node          string       `json:"node"`
@@ -104,7 +105,7 @@ func (m Machine) HasPendingChange() bool {
 	return m.AppliedAt == 0 || m.PendingDelete || m.SizeSpec() != m.AppliedSpec
 }
 
-const machineColumns = `id, name, kind, node, vm_id, cores, memory_mb, disk_gb,
+const machineColumns = `id, target_id, name, kind, node, vm_id, cores, memory_mb, disk_gb,
 	storage, bridge, template, ip_mode, ip_cidr, gateway,
 	auto_configure, group_ids, host_id, ip_resolved, extra_json, applied_spec, applied_at, pending_delete, created_at`
 
@@ -114,7 +115,7 @@ func scanMachine(row hostScanner) (Machine, error) {
 	var groupJSON string
 	var hostID sql.NullInt64
 	err := row.Scan(
-		&m.ID, &m.Name, &m.Kind, &m.Node, &m.VMID, &m.Cores, &m.MemoryMB, &m.DiskGB,
+		&m.ID, &m.TargetID, &m.Name, &m.Kind, &m.Node, &m.VMID, &m.Cores, &m.MemoryMB, &m.DiskGB,
 		&m.Storage, &m.Bridge, &m.Template, &m.IPMode, &m.IPCIDR, &m.Gateway,
 		&autoCfg, &groupJSON, &hostID, &m.IPResolved, &m.ExtraJSON, &m.AppliedSpec, &m.AppliedAt, &pendingDel, &m.CreatedAt,
 	)
@@ -187,6 +188,12 @@ func MachineConflict(db *sql.DB, name, staticIP string) error {
 }
 
 func CreateMachine(db *sql.DB, m Machine, now time.Time) (Machine, error) {
+	if m.TargetID == 0 {
+		var defID int64
+		if err := db.QueryRow(`SELECT id FROM proxmox_targets ORDER BY is_default DESC, id ASC LIMIT 1`).Scan(&defID); err == nil {
+			m.TargetID = defID
+		}
+	}
 	if m.GroupIDs == nil {
 		m.GroupIDs = []int64{}
 	}
@@ -200,11 +207,11 @@ func CreateMachine(db *sql.DB, m Machine, now time.Time) (Machine, error) {
 	}
 	groupJSON, _ := json.Marshal(m.GroupIDs)
 	res, err := db.Exec(`INSERT INTO machines (
-		name, kind, node, vm_id, cores, memory_mb, disk_gb,
+		target_id, name, kind, node, vm_id, cores, memory_mb, disk_gb,
 		storage, bridge, template, ip_mode, ip_cidr, gateway,
 		auto_configure, group_ids, ip_resolved, extra_json, applied_spec, applied_at, pending_delete, created_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.Name, m.Kind, m.Node, m.VMID, m.Cores, m.MemoryMB, m.DiskGB,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.TargetID, m.Name, m.Kind, m.Node, m.VMID, m.Cores, m.MemoryMB, m.DiskGB,
 		m.Storage, m.Bridge, m.Template, m.IPMode, m.IPCIDR, m.Gateway,
 		b2i(m.AutoConfigure), string(groupJSON), m.IPResolved, m.ExtraJSON, m.AppliedSpec, m.AppliedAt, b2i(m.PendingDelete), now.Unix())
 	if isUniqueViolation(err) {
@@ -257,6 +264,23 @@ func ListMachines(db *sql.DB) ([]Machine, error) {
 	rows, err := db.Query(`SELECT ` + machineColumns + ` FROM machines ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list machines: %w", err)
+	}
+	defer rows.Close()
+	out := []Machine{}
+	for rows.Next() {
+		m, err := scanMachine(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read a machine: %w", err)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func ListMachinesByTarget(db *sql.DB, targetID int64) ([]Machine, error) {
+	rows, err := db.Query(`SELECT `+machineColumns+` FROM machines WHERE target_id = ? ORDER BY name`, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("list machines by target: %w", err)
 	}
 	defer rows.Close()
 	out := []Machine{}

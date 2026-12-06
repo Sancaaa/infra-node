@@ -62,12 +62,12 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 - [ ] **Sidebar `admin`:** Terbagi rapi seperti `headnode`:
   - Grup utama: `Overview`, `Hosts`, `Machines`
   - `Other dashboards` (jika diisi di Settings, tampil dengan logo masing-masing node + `↗`)
-  - Label `Admin`: `Users`, `Groups`, `Access`, `Secrets`, `Playbooks` (ikon berbeda dari `Audit log`), `Audit log`, `Settings`.
-  - Pastikan tab `#/code` sudah **tidak ada** di sidebar (akses manual `#/code` jatuh ke `Overview`).
-- [ ] **Sidebar `operator` & `viewer`:** Tidak melihat grup `Admin` sama sekali (`Groups`, `Access`, `Secrets`, `Playbooks`, `Audit log`, `Users`, `Settings` tersembunyi).
+  - Label `Admin`: `Users`, `Groups`, `Access`, `Vault`, `Playbooks` (ikon berbeda dari `Audit log`), `Code`, `Audit log`, `Settings`.
+  - Akses `#/secrets` lama tetap mengarah ke halaman `Vault`.
+- [ ] **Sidebar `operator` & `viewer`:** Tidak melihat grup `Admin` sama sekali (`Users`, `Groups`, `Access`, `Vault`, `Playbooks`, `Code`, `Audit log`, `Settings` tersembunyi).
 - [ ] **Server-side 403 enforcement (cek via DevTools console / `curl` dengan cookie):**
-  - `viewer`: `POST /api/hosts/1/restart`, `POST /api/machines/1/start`, `POST /api/machines/1/snapshots`, `GET /api/groups`, `GET /api/audit`, `GET /api/code` → semua `403 Forbidden`.
-  - `operator`: `GET /api/groups`, `GET /api/audit`, `GET /api/code`, `GET /api/playbooks`, `GET /api/playbooks/catalog`, `POST /api/machines`, `POST /api/machines/1/snapshots/test/rollback`, `GET /api/terraform/export`, `GET /api/ansible/export` → semua `403 Forbidden`.
+  - `viewer`: `POST /api/hosts/1/restart`, `POST /api/machines/1/start`, `POST /api/machines/1/snapshots`, `GET /api/groups`, `GET /api/vault`, `GET /api/audit`, `GET /api/code` → semuanya menjawab `403 Forbidden`.
+  - `operator`: `GET /api/groups`, `GET /api/vault`, `POST /api/vault`, `GET /api/audit`, `GET /api/code`, `GET /api/playbooks`, `GET /api/playbooks/catalog`, `POST /api/machines`, `POST /api/machines/1/snapshots/test/rollback`, `GET /api/terraform/export`, `GET /api/ansible/export` → semuanya menjawab `403 Forbidden`.
   - `operator` **boleh**: `POST /api/hosts/1/check`, restart service, lihat logs, reboot, `POST /api/configure`, `POST /api/patch`, `POST /api/machines/1/start|stop`, `POST /api/machines/1/snapshots` (create), `POST /api/terraform/drift`, `POST /api/compliance/check`.
 
 ---
@@ -78,40 +78,47 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 - [ ] **Settings → SSH Key:** Public key & perintah manual tersembunyi secara default di balik tombol **Show SSH key**; tombol Copy berfungsi di HTTPS maupun LAN HTTP.
 - [ ] **Add host (Password used once):** Tambah Debian/Ubuntu VM baru dengan password + centang *Let the dashboard use sudo without a password* → dalam beberapa detik muncul *Online* lengkap dengan OS, CPU, RAM, disk, IP.
 - [ ] **Idempotensi `authorized_keys`:** Hapus host (tanpa hapus key) lalu tambah ulang → `grep -c infra-node ~/.ssh/authorized_keys` di target tetap `1` (tidak duplikat).
-- [ ] **Add host (Manual key):** Tambah host kedua dengan opsi *I added the key myself* → berhasil *Online*.
+- [ ] **Add host (Manual key):** Tambah host kedua dengan opsi *I added the key myself* → untuk user non-`root`, pastikan muncul juga perintah opsional `visudo` (`/etc/sudoers.d/infra-node-<user>`); setelah dijalankan, host tampil *Online*.
 - [ ] **Host tanpa sudo:** Tambah host dengan user non-sudo (uncheck sudoers) → muncul badge `no sudo`; tombol konfigurasi/restart/reboot menjelaskan bahwa host tidak punya sudo.
 - [ ] **SSH Host Key Changed (TOFU):** Regenerasi host key SSH di salah satu VM uji (`ssh-keygen -A` + restart sshd) lalu klik **Check now** → dashboard menolak koneksi dengan status *Host key changed* dan menampilkan fingerprint baru; operator tidak bisa trust, hanya **admin** yang bisa klik **Trust the new key** (tercatat di Audit log).
 - [ ] **Remove host:** Hapus host uji dengan centang *Remove dashboard SSH key* → key & `/etc/sudoers.d/infra-node-*` bersih terhapus di target.
 
 ### 2.2 Health Probe & Quick Actions
 - [ ] **Offline detection:** Matikan satu host uji → dalam ≤ 2 menit status berubah *Offline* dengan keterangan *last seen … ago*. Nyalakan lagi → kembali *Online*.
-- [ ] **Host Details:** Buka **⋯ → Details** → tampil info sistem, pemakaian disk, IP, listening ports (`ss -tlnp`), failed services, pending updates, status reboot required.
-- [ ] **Restart service & Service logs (operator):** Pilih unit dari dropdown host (mis. `ssh` atau `nginx`) → restart sukses, logs (`journalctl`) tampil bersih.
-- [ ] **Reboot (operator):** Klik **Reboot** → status berubah *Rebooting*, health check tidak membuat false alarm offline, lalu otomatis kembali *Online* setelah host naik lagi.
-- [ ] **Run a command (admin-only):** Jalankan perintah mis. `uname -a` → output & exit code tampil; teks perintah tercatat persis kata per kata di **Audit log**.
+- [ ] **Host Details & Kebab Menu:**
+  - Klik nama host di tabel atau **⋯ → Details** → tampil info sistem, pemakaian disk, IP, listening ports (`ss -tlnp`), failed services, pending updates, dan status reboot required.
+  - Di menu baris `⋯`, pastikan grup lipat (`Host & Service`, `Ansible`, `Manage`) terbuka satu per satu secara rapi.
+  - Di toolbar **Details**, uji tombol **Ping with Ansible**, **Ansible facts…**, dan (jika `headnode_url` diset) **Open in headnode ↗**.
+- [ ] **Restart service & Service logs (operator):** Buka **⋯ → Host & Service**, pilih unit dari dropdown host (mis. `ssh` atau `nginx`) → restart sukses, logs (`journalctl`) tampil bersih.
+- [ ] **Reboot (operator):** Klik **⋯ → Host & Service → Reboot…** → status berubah *Rebooting*, health check tidak membuat false alarm offline, lalu otomatis kembali *Online* setelah host naik lagi.
+- [ ] **Run a command (admin-only):** Jalankan perintah mis. `uname -a` dari **⋯ → Host & Service → Run a command…** → output & exit code tampil (tanpa bug `[object HTML...]`); teks perintah tercatat persis kata per kata di **Audit log**.
 - [ ] **Hosts filter & deep-links (`headnode` integration):**
   - Cari host di search bar `#/hosts?q=web` → URL sinkron, auto-refresh 15 detik tidak mengganggu saat sedang mengetik.
   - Buka `#/hosts?q=tidak-ada` → tampil tombol *Show all hosts* dan (untuk admin) *Add "tidak-ada"…*.
   - Buka `#/hosts/add?name=WebTest&address=10.0.0.50&port=2222` sebagai admin → dialog Add host terbuka dengan `name` ternormalisasi lowercase `webtest`, tidak auto-submit, dan URL bersih kembali ke `#/hosts`.
-  - Jika `headnode_url` diset di Settings → tombol **Open in headnode ↗** muncul di row menu & Details.
 
 ---
 
-## 3. Groups, Variables, Built-in Profiles & Idempotency
+## 3. Groups, Variables (`Global → Group → Host`), Template Config & Idempotency
 
-- [ ] **Group CRUD & collision guard:**
-  - Buat group `web`, masukkan 2 host (`web-1`, `web-2`).
+- [ ] **Group CRUD, tampilan ringkas & collision guard:**
+  - Buat group `web`, masukkan 2 host (`web-1`, `web-2`) lewat ikon **Hosts in it…** → kolom `Hosts` menampilkan angka `2`, dan di menu `⋯` sub-menu **Hosts** mencantumkan `web-1` dan `web-2` (klik salah satu melompat ke `#/hosts?q=<host>`).
+  - Klik nama group `web` → membuka dialog **Template Config** langsung.
   - Coba buat group bernama `all`, `ungrouped`, `web-3` (ada tanda hubung), atau sama dengan nama host yang ada → semua ditolak dengan pesan jelas.
   - Rename group & hapus group → tidak menghapus host-nya, file `group_vars/<old>.yml` ikut bersih.
-- [ ] **Variables & reserved prefix guard:**
-  - Tambah group var `app_port = 8080` dan host var `tier = primary`.
+- [ ] **Variables, pewarisan & enkripsi satu arah (`Global → Group → Host`):**
+  - Tambah entri plain (`app_env = prod`) dan entri terenkripsi (`db_host`) di **Vault** (`#/vault`).
+  - Buka **Variables…** di group `web` → bagian **Inherited** menampilkan `app_env` dan `db_host` dari `Global` (nilai secret tidak ditampilkan). Klik **Override** pada keduanya, ubah `app_env = staging` dan isi nilai secret baru untuk `db_host`, lalu simpan.
+  - Buka **Variables…** di host `web-1` → bagian **Inherited** menampilkan nilai dari `group:web` (`app_env = staging`); klik **Override** pada `db_host`, simpan, lalu buka kembali dan ubah variabel lain sambil membiarkan kolom `db_host` kosong (`keep_secret`) → nilai terenkripsi lama tetap terjaga.
+  - **One-way encryption guard:** Coba ubah entri terenkripsi menjadi plain (di Vault, Group, atau Host, termasuk saat meng-override variabel parent yang terenkripsi) → tombol kunci terkunci di UI dan API menolak (`400`).
   - Coba tambah var berawalan `ansible_`, `im_`, atau `secret_` (termasuk uppercase `ANSIBLE_USER`) → ditolak server (`400`).
-  - Pastikan **nilai variabel tidak muncul** di Audit log (hanya nama key-nya saja).
+  - Pastikan **nilai variabel dan nilai terenkripsi tidak muncul** di Audit log (hanya nama key + penanda `(encrypted)`).
 - [ ] **Ansible Ping & Facts (operator):**
-  - Jalankan **Ping with Ansible** ke group `web` → semua host `pong` hijau.
-  - Jalankan **Facts** pada 1 host → pencarian fact (`ipv4`, `kernel`, dll.) bekerja responsif.
-- [ ] **Profile Preview → Apply → Check again:**
-  - Pasang role `base`, `nginx` (coba mode `static` dan `proxy`), dan `firewall` pada group `web`.
+  - Jalankan **Ping with Ansible** ke group `web` (dari menu `⋯ → Config & Check` group) atau ke 1 host (dari **Details**) → semua host `pong` hijau.
+  - Jalankan **Ansible facts…** dari **Details** pada 1 host → pencarian fact (`ipv4`, `kernel`, dll.) bekerja responsif.
+- [ ] **Template Config Preview → Apply → Check again:**
+  - Pasang role `base`, `nginx` (coba mode `static` dan `proxy`), dan `firewall` pada group `web` lewat **Template Config…**.
+  - Pada host non-PVE biasa, pastikan bagian **Proxmox VE** (`pve_*`) tersembunyi di dialog Template Config.
   - Klik **Preview…** (`--check --diff`) → tampil daftar perubahan dalam bahasa mudah dibaca + file diff; tidak mengubah host.
   - Klik **Apply…** → live streaming log SSE + recap tabel muncul; `curl http://<web-1>` menjawab; status host menjadi *applied*.
   - Klik **Check again** → hasil menyatakan **Idempotent ✓** (`changed=0`).
@@ -123,19 +130,20 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 
 ---
 
-## 4. Operations at Scale: Rolling Patch, SSH Access & Vault Secrets
+## 4. Operations at Scale: Rolling Patch, SSH Access & Vault
 
 - [ ] **Rolling Apply & failure halt:**
   - Jalankan **Apply** dengan opsi `Rolling = 1 host at a time` pada group berisi 2+ host; buat host pertama/kedua gagal (mis. `chmod 000 /var/lib/dpkg/lock-frontend` sementara) → host yang gagal berstatus *Failed*, host sisanya berstatus *Not reached* dan **tidak disentuh**.
-- [ ] **Patching & Reboot one by one:**
-  - Jalankan **Update packages…** pada group → setelah selesai, jika ada host perlu reboot, klik **Reboot one by one…** → reboot menunggu host 1 kembali *Online* sebelum menyentuh host 2.
+- [ ] **Patching Preview, Apply & Reboot one by one:**
+  - Klik **Update packages… → Preview first…** pada group/host → menjalankan `apt-get -s upgrade` via SSH (read-only) dan menampilkan daftar paket yang akan di-upgrade (`paket: versi lama → baru`, atau terlipat saat >15 paket).
+  - Lanjutkan **Update packages…** pada group → setelah selesai, jika ada host perlu reboot, klik **Reboot one by one…** → reboot menunggu host 1 kembali *Online* sebelum menyentuh host 2.
 - [ ] **Access (SSH public keys):**
   - Tambah SSH key rekan di **Access**, grant ke group `web`, jalankan **Preview…** → **Apply…** → cek di semua host `web`, key terpasang dan bisa login SSH.
   - Klik **Revoke everywhere…** → **Apply…** → key benar-benar terhapus dari `authorized_keys` di semua host, sementara key dashboard tetap utuh.
-- [ ] **Secrets (`ansible-vault`):**
-  - Buat secret `api_token` di **Secrets** → nilai hanya diketik sekali dan tidak pernah tampil lagi di UI/API.
-  - Pakai `api_token` di role `nginx` (proxy token) atau group variable (`secret:api_token`).
-  - Coba hapus `api_token` saat masih dipakai → ditolak (`409`) dengan pesan tepat menunjukkan di mana secret masih digunakan.
+- [ ] **Vault (`ansible-vault`):**
+  - Buat entri terenkripsi `api_token` di **Vault** (`#/vault`) dan uji filter `All` / `Encrypted` → nilai hanya diketik sekali dan tidak pernah tampil lagi di UI/API.
+  - Pakai `api_token` di role `nginx` (proxy token), di entri plain (`secret:api_token`), atau di playbook Builder/YAML (`{{ secret_api_token }}`).
+  - Coba hapus `api_token` saat masih dipakai → ditolak (`409`) dengan pesan menunjukkan di mana entri tersebut masih digunakan.
   - Lepas pemakaiannya lalu hapus → berhasil terhapus.
 
 ---
@@ -158,15 +166,17 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
   - Simpan playbook Builder → badge tampil `Builder` di tabel Playbooks, lulus `--syntax-check`.
   - Klik **⋯ → Edit in Builder…** → semua blok & parameter terisi persis seperti saat disimpan.
   - Klik **Switch to raw YAML…** lalu simpan → badge berubah menjadi `YAML` dan selanjutnya dibuka di raw YAML editor.
-- [ ] **Run Builder Playbook:** Klik **⋯ → Run on…** → pilih group/host → **Preview** (`--check --diff`) → konfirmasi warning (jika ada) → **Run** → sukses & tercatat di Audit log.
+- [ ] **Run & aksi cepat di tabel Playbooks:** Di halaman **Playbooks**, pastikan ikon mode (`Builder`/`YAML`), waktu simpan, serta tombol aksi cepat (`Run on…` & `Edit…`) bekerja; jalankan **Run on…** → pilih group/host → **Preview** (`--check --diff`) → konfirmasi warning (jika ada) → **Run** → sukses & tercatat di Audit log.
 
-### 5.2 Preview & Portable Export (`.zip`)
+### 5.2 Halaman `Code` (`#/code`) & Portable Export (`.zip`)
+- [ ] **Halaman `Code` (admin-only):** Buka **Code** di sidebar → bagian **Ansible** dan **Terraform** tampil dengan seksi lipat (*collapsible*) plus tombol **Expand all / Collapse all** dan tombol **Copy** per file.
+  - Pastikan `group_vars/all.yml`, `group_vars/<group>.yml`, dan `host_vars/<host>.yml` menampilkan variabel plain beserta blok `!vault |` yang terenkripsi (tanpa pernah membocorkan plaintext).
 - [ ] **Single playbook export:** Klik **⋯ → Export .zip** pada satu playbook → ekstrak zip-nya:
   - Berisi `README.md`, `ansible.cfg` (portable, tanpa path `/var/lib/infra-node`), `inventory.ini`, `playbooks/<name>.yml`, dan `group_vars/all.yml.example` (jika ada secret, hanya placeholder).
   - Uji jalankan `ansible-playbook playbooks/<name>.yml --syntax-check` dari folder hasil ekstrak di terminal lokal.
-- [ ] **Full Ansible bundle export:** Buka **Playbooks → Preview / Export…** (atau **Groups → Preview code…**) → klik **Export bundle (.zip)** → ekstrak zip-nya:
+- [ ] **Full Ansible bundle export:** Di halaman **Code** klik **Export Ansible (.zip)** → ekstrak zip-nya:
   - Berisi `site.yml`, `roles/*`, `inventory.ini`, `ansible.cfg`, `playbooks/*`, `group_vars/*`, `host_vars/*`.
-  - Pastikan **tidak ada** `$ANSIBLE_VAULT`, `!vault`, `vault_password`, `im_access`, atau path lokal server di seluruh isi zip.
+  - Pastikan variabel global plain ikut di `group_vars/all.yml`, sedangkan variabel terenkripsi di global/group/host teredaksi sebagai placeholder di `group_vars/all.yml.example`, `group_vars/<group>.yml.example`, dan `host_vars/<host>.yml.example` — **tidak ada** `$ANSIBLE_VAULT`, `!vault`, `vault_password`, `im_access`, atau path lokal server di seluruh isi zip.
 
 ---
 
@@ -180,13 +190,13 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 ### 6.2 Blueprint 1 — Proxmox LXC Container
 - [ ] **Create machine → Proxmox LXC Container:** Pilih preset (mis. Small/Medium atau *Web App Node*), IP static (atau DHCP), group `web`, centang *Configure it after creation*.
 - [ ] **Review changes…** → tampil ringkasan jelas (*1 container will be created*) + status Guardrails → klik **Apply** dalam < 15 menit.
-- [ ] *Expected:* Container dibuat di Proxmox, SSH key dashboard otomatis terpasang, muncul otomatis di **Hosts** sebagai *Online* (kolom address terkunci karena dimiliki machine), masuk group `web`, dan profile otomatis diterapkan.
+- [ ] *Expected:* Container dibuat di Proxmox, SSH key dashboard otomatis terpasang, muncul otomatis di **Hosts** sebagai *Online* (kolom address terkunci karena dimiliki machine), masuk group `web`, dan template config otomatis diterapkan.
 - [ ] **Start / Stop (operator):** Stop lalu Start container dari menu baris `Machines` → status real-time sinkron.
 
 ### 6.3 Blueprint 2 — Proxmox QEMU VM (Clone Template & Cloud Image)
 - [ ] **VM via Clone VM Template:** Buat machine baru → pilih **Proxmox QEMU VM (Cloud-Init)** → sumber **Clone VM Template**, pilih template cloud-init, storage `images`, isi `SSH user` (mis. `ubuntu` atau `debian`), opsional VLAN tag & DNS, centang *Configure it after creation*.
 - [ ] **Review & Apply:** Pastikan plan hanya membuat `proxmox_virtual_environment_vm.vm["..."]` **tanpa menyentuh atau mengubah** container LXC yang sudah ada (zero state migration!).
-- [ ] *Expected:* VM naik, IP terbaca (static atau via QEMU Guest Agent), otomatis terdaftar di **Hosts** menggunakan `ssh_user` yang dipilih (bukan `root`), status *Online*, dan Ansible profile sukses berjalan.
+- [ ] *Expected:* VM naik, IP terbaca (static atau via QEMU Guest Agent), otomatis terdaftar di **Hosts** menggunakan `ssh_user` yang dipilih (bukan `root`), status *Online*, dan template config Ansible sukses berjalan.
 - [ ] **VM via Cloud Image:** Buat 1 VM uji lagi menggunakan sumber **Cloud Image** (`.qcow2`/`.img`) → Review → Apply → *Online* di **Hosts**.
 - [ ] **Preset Stack:** Uji pilih preset stack (*Web App Node* / *Database / State Node*) → nilai default CPU/RAM/disk & group terisi rapi dan tetap bisa disesuaikan sebelum submit.
 
@@ -194,7 +204,7 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 - [ ] **Resize in-place:** Naikkan RAM/CPU salah satu LXC & VM → Review menyatakan *changed in place* → Apply sukses tanpa recreate.
 - [ ] **Plan expiry & mutation invalidation:** Buat plan Review, lalu ubah ukuran machine lain sebelum Apply → Apply plan lama harus ditolak (*machines changed since this plan was made*).
 - [ ] **Export Terraform `.zip`:**
-  - Klik **Machines → Preview code… → Export bundle (.zip)** (seluruh fleet) dan **⋯ → Export .zip** (1 mesin).
+  - Klik **Code → Export Terraform (.zip)** (seluruh fleet) dan **Machines → ⋯ → Export .zip** (1 mesin).
   - Ekstrak zip → berisi `README.md`, `versions.tf`, `provider.tf`, `variables.tf`, `main.tf`, `outputs.tf`, `terraform.tfvars.example`.
   - Pastikan **tidak ada** `proxmox_token_secret`, `terraform.tfstate`, private key, atau path lokal server.
   - Uji `terraform init -backend=false && terraform validate` di folder ekstrak → valid!
@@ -210,7 +220,7 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
   - **Skenario B (Accept):** Ubah lagi di Proxmox GUI → Check drift → klik **Accept** → nilai di SQLite & state diperbarui tanpa mengubah Proxmox, drift hilang.
 - [ ] **Rebuild (`-replace`):**
   - Klik **⋯ → Rebuild…** pada machine uji → Review menampilkan peringatan destruktif (`replace`) + checkbox konfirmasi guardrail → Apply.
-  - *Expected:* Machine dibuat ulang dengan nama & IP sama, SSH host key baru otomatis di-trust (tercatat di Audit log), dan profile diterapkan ulang.
+  - *Expected:* Machine dibuat ulang dengan nama & IP sama, SSH host key baru otomatis di-trust (tercatat di Audit log), dan template config diterapkan ulang.
 - [ ] **Adopt unmanaged machine:**
   - Buat 1 container/VM manual di Proxmox GUI.
   - Buka **Machines → ⋯ → Adopt…** → masukkan spesifikasi yang sedikit berbeda dulu → pastikan Adopt **menolak** dan menampilkan daftar ketidakcocokan (*must show no changes*).
@@ -267,12 +277,12 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 ### 9.2 Uji 6 Embedded Proxmox Roles (`Preview` → `Apply` → `Check again`)
 - [ ] **`pve_repo`:** Uji konfigurasi repo `no-subscription` → Preview menunjukkan diff `.sources` yang bersih → Apply → Check again *Idempotent ✓*.
 - [ ] **`pve_templates`:** Pilih 1 LXC template (mis. Debian 12) dan/atau 1 cloud image (dengan SHA-256) → Preview → Apply → Check again *Idempotent ✓* → klik **Refresh discovery** di Settings/notifikasi → template/cloud image baru **langsung muncul** di dropdown **Machines → Create machine**!
-- [ ] **`pve_storage`:** Tambah 1 storage uji (mis. `dir` atau `nfs`/`cifs` memakai `secret:<name>`) → pastikan task kredensial punya `no_log: true`, Apply → Check again *Idempotent ✓*. Hapus dari daftar di profile → pastikan storage eksisting di Proxmox **tidak otomatis dihapus** (non-destruktif).
+- [ ] **`pve_storage`:** Tambah 1 storage uji (mis. `dir` atau `nfs`/`cifs` memakai `secret:<name>`) → pastikan task kredensial punya `no_log: true`, Apply → Check again *Idempotent ✓*. Hapus dari daftar di template config → pastikan storage eksisting di Proxmox **tidak otomatis dihapus** (non-destruktif).
 - [ ] **`pve_network`:**
   - **Negative test anti-lockout:** Coba definisikan `vmbr0` (atau bridge manajemen SSH aktif) di `pve_network` → **ditolak keras** oleh guardrail server!
   - **Positive test:** Tambah bridge sekunder `vmbr1` (mis. `bridge-vlan-aware: yes`) → `ifquery --check` lulus, Apply → `vmbr1` muncul di Proxmox & Discovery → Check again *Idempotent ✓*.
 - [ ] **`pve_backup`:** Konfigurasi jadwal `vzdump` (`zstd`, `snapshot`, retensi `keep-last`/`keep-daily`) → Apply → cek di Proxmox GUI (*Datacenter → Backup*) job muncul rapi → Check again *Idempotent ✓*.
-- [ ] **`pve_access`:** Konfigurasi role least-privilege + API user + ACL via `pveum` → Apply → cek di Proxmox GUI (*Datacenter → Permissions*) → pastikan **tidak ada** token secret yang muncul di log, Audit log, atau Preview code.
+- [ ] **`pve_access`:** Konfigurasi role least-privilege + API user + ACL via `pveum` → Apply → cek di Proxmox GUI (*Datacenter → Permissions*) → pastikan **tidak ada** token secret yang muncul di log, Audit log, atau halaman **Code**.
 
 ---
 
@@ -298,11 +308,11 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
   - `operator` & `viewer` melihat ringkasan fleet, **tanpa** ringkasan Audit activity.
 - [ ] **Compliance check (Ansible drift):**
   - Edit manual `/etc/nginx/sites-enabled/<site>` di salah satu host `web`.
-  - Jalankan **Compliance check** (atau tunggu jadwal harian di **Settings → Schedule**) → host bertanda *drifted from its profile* lengkap dengan diff di Overview & Hosts.
+  - Jalankan **Compliance check** (atau tunggu jadwal harian di **Settings → Schedule**) → host bertanda *drifted from its template config* lengkap dengan diff di Overview & Hosts.
   - Klik **Fix** → host kembali compliant.
 - [ ] **Settings → Schedule:** Ubah jam nightly compliance check → simpan → *Next run* di Overview berubah sesuai jadwal baru.
 - [ ] **Audit log (`#/audit`):**
-  - Cek bahwa seluruh aksi (login berhasil/gagal, RBAC 403 refusal, host ops, group/profile/vars, secret set/delete, playbook save/run/export, machine create/resize/rebuild/adopt/remove/export, snapshot create/auto/rollback/delete, guardrail settings) muncul dengan label manusia yang jelas (bukan raw key) dan paging **Load more** bekerja.
+  - Cek bahwa seluruh aksi (login berhasil/gagal, RBAC 403 refusal, host ops, group/template config/vars, vault set/delete, playbook save/run/export, machine create/resize/rebuild/adopt/remove/export, snapshot create/auto/rollback/delete, guardrail settings) muncul dengan label manusia yang jelas (bukan raw key) dan paging **Load more** bekerja.
 
 ---
 
@@ -327,6 +337,6 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 - [ ] **Single Terraform lock:** Jalankan Plan/Apply/Drift di tab 1, lalu klik Drift/Plan di tab 2 → tab 2 mendapat `409 Conflict` (*Another Terraform job is running*).
 
 ### 12.3 UX & Browser Comfort Check
-- [ ] **Light & Dark mode:** Cek seluruh halaman & dialog baru (`Task Builder`, `Create machine`, `Snapshots`, `Topology`, `Preview / Export`, `Settings → Guardrails/Snapshots`) di tema terang dan gelap — kontras teks, border warning/ok, dan blok kode tetap nyaman dibaca.
+- [ ] **Light & Dark mode:** Cek seluruh halaman & dialog baru (`Task Builder`, `Create machine`, `Snapshots`, `Topology`, `Code`, `Vault`, `Variables`, `Settings → Guardrails/Snapshots`) di tema terang dan gelap — kontras teks, border warning/ok, dan blok kode tetap nyaman dibaca.
 - [ ] **Mobile / Narrow viewport (~900px ke bawah):** Sidebar, tabel (`.col-hide`), dan dialog lebar (`wide: true`) tetap bisa di-scroll rapi tanpa elemen terpotong.
 - [ ] **Browser Console bersih:** Tidak ada uncaught JS error, 404 asset, atau CSP violation di DevTools Console sepanjang pengujian.

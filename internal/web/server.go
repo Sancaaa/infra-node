@@ -52,17 +52,12 @@ type Server struct {
 	// rebootSeq lets one "Reboot one by one" go at a time.
 	rebootSeq sync.Mutex
 
-	// Proxmox and Terraform (IM7). tfMu lets one Terraform job go at a time
-	// (OD-04's rule). pendingPlan holds the one saved plan that may be applied,
-	// once, within 15 minutes.
-	tf          tf.Runner
-	tfGenMu     sync.Mutex
-	tfMu        sync.Mutex
-	tfVersion   versionCache
-	planMu      sync.Mutex
-	pendingPlan *savedPlan
-	driftMu        sync.Mutex
-	lastDrift      *driftReport
+	// Proxmox and Terraform (IM7, OD-46 Stage 6). Each Proxmox target has its own
+	// isolated workspace, lock, pending plan, and drift report.
+	tf             tf.Runner
+	tfVersion      versionCache
+	targetsMu      sync.Mutex
+	targetRuntimes map[int64]*targetRuntime
 	provision      provisionTiming
 	hostTarget     func(m store.Machine, ip string) remote.Target
 
@@ -93,7 +88,7 @@ type rebootTiming struct {
 }
 
 func NewServer(db *sql.DB, rem *remote.Remote) *Server {
-	return &Server{
+	s := &Server{
 		started:    time.Now(),
 		db:         db,
 		remote:     rem,
@@ -104,7 +99,8 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		rebooting:  map[int64]bool{},
 		reboot:     rebootTiming{settle: 10 * time.Second, poll: 5 * time.Second, timeout: 10 * time.Minute},
 		ansible:    ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
-		tf:         tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
+		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
+		targetRuntimes: map[int64]*targetRuntime{},
 		provision: provisionTiming{
 			sshWait:  60 * time.Second,
 			sshPoll:  3 * time.Second,
@@ -115,6 +111,8 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		schedJobs: defaultSchedJobs(),
 		schedWake: make(chan struct{}, 1),
 	}
+	s.migrateLegacyProxmoxFiles()
+	return s
 }
 
 func (s *Server) now() time.Time {
@@ -229,10 +227,17 @@ func (s *Server) routes() []route {
 		// blocks, and im_access SSH keys, so reading them is admin-only (OD-43).
 		{pattern: "GET /api/code", action: ActionSettings, handle: s.viewCode},
 
-		// Proxmox settings and Terraform machines (IM7).
+		// Proxmox settings, targets, and Terraform machines (IM7, OD-46 Stage 6).
 		{pattern: "GET /api/proxmox", action: ActionSettings, handle: s.getProxmox},
 		{pattern: "POST /api/proxmox", action: ActionSettings, handle: s.saveProxmox},
 		{pattern: "POST /api/proxmox/test", action: ActionSettings, handle: s.testProxmox},
+		{pattern: "GET /api/proxmox/targets", action: ActionSettings, handle: s.listProxmoxTargets},
+		{pattern: "POST /api/proxmox/targets", action: ActionSettings, handle: s.createProxmoxTarget},
+		{pattern: "POST /api/proxmox/targets/{id}", action: ActionSettings, handle: s.updateProxmoxTarget},
+		{pattern: "POST /api/proxmox/targets/{id}/test", action: ActionSettings, handle: s.testProxmoxTarget},
+		{pattern: "POST /api/proxmox/targets/{id}/defaults", action: ActionSettings, handle: s.saveProxmoxTargetDefaults},
+		{pattern: "POST /api/proxmox/targets/{id}/default", action: ActionSettings, handle: s.setDefaultProxmoxTarget},
+		{pattern: "POST /api/proxmox/targets/{id}/delete", action: ActionSettings, handle: s.deleteProxmoxTarget},
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},

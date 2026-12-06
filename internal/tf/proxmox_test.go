@@ -437,3 +437,112 @@ func TestProxmoxSnapshots(t *testing.T) {
 		t.Errorf("expected plain-English snapshot error, got: %v", err)
 	}
 }
+
+func TestExtendedDiscoveryPoolsCapabilitiesAndMigrate(t *testing.T) {
+	// Validation helpers for Stage 6 target names, prefixes, and tags.
+	if name, err := CheckTargetName(" Homelab-PVE_1 "); err != nil || name != "homelab-pve_1" {
+		t.Errorf("CheckTargetName valid: %q %v", name, err)
+	}
+	for _, bad := range []string{"", "-bad", "bad name", "bad/target"} {
+		if _, err := CheckTargetName(bad); err == nil {
+			t.Errorf("CheckTargetName(%q) accepted", bad)
+		}
+	}
+	if p, err := CheckNamingPrefix(" Lab- "); err != nil || p != "lab-" {
+		t.Errorf("CheckNamingPrefix valid: %q %v", p, err)
+	}
+	if _, err := CheckNamingPrefix("-bad"); err == nil {
+		t.Error("CheckNamingPrefix(-bad) accepted")
+	}
+	if tags, err := CheckTags("Lab, dev ; Managed lab"); err != nil || tags != "lab,dev,managed" {
+		t.Errorf("CheckTags valid: %q %v", tags, err)
+	}
+	if _, err := CheckTags("bad tag!"); err == nil {
+		t.Error("CheckTags bad tag accepted")
+	}
+
+	// Extended Discovery: pools, storage capabilities, bridge VLAN-aware hints, and next VMID.
+	const tokenID = "terraform@pve!infra"
+	const secret = "ext-disc-secret"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api2/json/version":
+			_, _ = w.Write([]byte(`{"data":{"version":"8.3.0"}}`))
+		case "/api2/json/pools":
+			_, _ = w.Write([]byte(`{"data":[{"poolid":"team-b","comment":"Team B"},{"poolid":"lab-pool","comment":"Course lab"}]}`))
+		case "/api2/json/cluster/nextid":
+			_, _ = w.Write([]byte(`{"data":"142"}`))
+		case "/api2/json/nodes":
+			_, _ = w.Write([]byte(`{"data":[{"node":"pve","status":"online"}]}`))
+		case "/api2/json/nodes/pve/storage":
+			_, _ = w.Write([]byte(`{"data":[
+				{"storage":"local","type":"dir","content":"vztmpl,iso,snippets","shared":0,"active":1,"enabled":1,"avail":10000,"total":20000},
+				{"storage":"thin-zfs","type":"zfspool","content":"rootdir,images","shared":0,"active":1,"enabled":1,"avail":500000,"total":1000000}
+			]}`))
+		case "/api2/json/nodes/pve/network":
+			_, _ = w.Write([]byte(`{"data":[{"iface":"vmbr1","type":"bridge","cidr":"10.20.0.1/24","gateway":"10.20.0.254","bridge_ports":"eno2","bridge_vlan_aware":1,"comments":"Lab VLAN"}]}`))
+		case "/api2/json/nodes/pve/lxc", "/api2/json/nodes/pve/qemu":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewProxmoxClient(ProxmoxConfig{Endpoint: srv.URL, TokenID: tokenID, TokenSecret: secret, Insecure: true})
+	d, err := c.Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Pools) != 2 || d.Pools[0].PoolID != "lab-pool" || d.Pools[0].Comment != "Course lab" {
+		t.Fatalf("pools: %+v", d.Pools)
+	}
+	if d.NextVMID != 142 {
+		t.Fatalf("next_vmid = %d, want 142", d.NextVMID)
+	}
+	if len(d.AllStorages) != 2 || len(d.Storages) != 1 || !d.Storages[0].Thin || !d.Storages[0].Snapshottable || d.Storages[0].AvailBytes != 500000 {
+		t.Fatalf("storages capabilities: all=%+v rootdir=%+v", d.AllStorages, d.Storages)
+	}
+	if len(d.Bridges) != 1 || !d.Bridges[0].VLANAware || d.Bridges[0].Ports != "eno2" || d.Bridges[0].Gateway != "10.20.0.254" {
+		t.Fatalf("bridges hints: %+v", d.Bridges)
+	}
+
+	// Legacy workspace + secret migration keeps state, 30-deep backups, and 0600 secret.
+	dataDir := t.TempDir()
+	oldSecret := SecretPath(dataDir)
+	if err := SaveTokenSecret(oldSecret, "legacy-secret-123"); err != nil {
+		t.Fatal(err)
+	}
+	legacyDir := filepath.Join(dataDir, "terraform")
+	if err := os.MkdirAll(filepath.Join(legacyDir, "backups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "terraform.tfstate"), []byte(`{"version":4}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "backups", "20261205-010203.tfstate"), []byte(`{"backup":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := MigrateLegacyTarget(dataDir, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(oldSecret); !os.IsNotExist(err) {
+		t.Errorf("old secret file should have been moved away")
+	}
+	if got, err := LoadTokenSecret(SecretPathForTarget(dataDir, 1)); err != nil || got != "legacy-secret-123" {
+		t.Errorf("migrated secret = %q %v", got, err)
+	}
+	ws1 := WorkspaceDirForTarget(dataDir, 1)
+	if stData, err := os.ReadFile(filepath.Join(ws1, "terraform.tfstate")); err != nil || string(stData) != `{"version":4}` {
+		t.Errorf("migrated state = %q %v", string(stData), err)
+	}
+	if bkData, err := os.ReadFile(filepath.Join(ws1, "backups", "20261205-010203.tfstate")); err != nil || string(bkData) != `{"backup":1}` {
+		t.Errorf("migrated backup = %q %v", string(bkData), err)
+	}
+	// Idempotent second call succeeds without error.
+	if err := MigrateLegacyTarget(dataDir, 1); err != nil {
+		t.Errorf("second MigrateLegacyTarget: %v", err)
+	}
+}

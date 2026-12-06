@@ -31,6 +31,9 @@ func (e CheckError) Error() string { return string(e) }
 
 var (
 	tokenIDRe       = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+$`)
+	targetNameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	namingPrefixRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
+	proxmoxTagRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 	machineNameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	pveIdentRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	templateRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:vztmpl/[A-Za-z0-9._+-]{1,200}$`)
@@ -39,6 +42,51 @@ var (
 	diskInterfaceRe = regexp.MustCompile(`^(scsi([0-9]|[12][0-9]|30)|virtio([0-9]|1[0-5])|sata[0-5])$`)
 	snapshotNameRe  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,39}$`)
 )
+
+func CheckTargetName(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if !targetNameRe.MatchString(s) {
+		return "", CheckError("Target name must be 1 to 63 lowercase letters, digits, hyphens, or underscores, starting with a letter or digit (for example homelab-pve).")
+	}
+	return s, nil
+}
+
+func CheckNamingPrefix(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", nil
+	}
+	if !namingPrefixRe.MatchString(s) {
+		return "", CheckError("Naming prefix must be 1 to 24 lowercase letters, digits, or hyphens, starting with a letter or digit (for example lab-).")
+	}
+	return s, nil
+}
+
+func CheckTags(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t'
+	})
+	if len(parts) > 8 {
+		return "", CheckError("Specify at most 8 default tags.")
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range parts {
+		if !proxmoxTagRe.MatchString(p) {
+			return "", CheckError("Each Proxmox tag must be 1 to 32 letters, digits, dots, hyphens, or underscores.")
+		}
+		low := strings.ToLower(p)
+		if !seen[low] {
+			seen[low] = true
+			out = append(out, low)
+		}
+	}
+	return strings.Join(out, ","), nil
+}
 
 func CheckEndpoint(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
@@ -197,10 +245,97 @@ func CheckIPConfig(mode, cidr, gateway string) (cleanCIDR, cleanIP, cleanGW stri
 
 // ---------------------------------------------------------------- secret file
 
-// SecretPath is where the Proxmox token secret lives (mode 0600), outside
-// terraform/ so View code never sees it.
+// SecretPath is the legacy single-target Proxmox secret path (kept for
+// migration and unassigned fallback).
 func SecretPath(dataDir string) string {
 	return filepath.Join(dataDir, "secrets", "proxmox.tfvars.json")
+}
+
+// SecretPathForTarget returns the 0600 API token secret path for targetID.
+func SecretPathForTarget(dataDir string, targetID int64) string {
+	if targetID <= 0 {
+		return SecretPath(dataDir)
+	}
+	return filepath.Join(dataDir, "secrets", fmt.Sprintf("proxmox-%d.tfvars.json", targetID))
+}
+
+// WorkspaceDirForTarget returns the isolated Terraform workspace directory for targetID.
+func WorkspaceDirForTarget(dataDir string, targetID int64) string {
+	if targetID <= 0 {
+		return filepath.Join(dataDir, "terraform")
+	}
+	return filepath.Join(dataDir, "terraform", "targets", strconv.FormatInt(targetID, 10))
+}
+
+// MigrateLegacyTarget safely moves a single-target installation's secret file
+// and Terraform workspace (state, 30-deep backups, .terraform cache, and
+// generated files) into targetID's isolated paths without losing state.
+func MigrateLegacyTarget(dataDir string, targetID int64) error {
+	if targetID <= 0 {
+		return nil
+	}
+	// 1. Migrate secrets/proxmox.tfvars.json -> secrets/proxmox-<id>.tfvars.json.
+	oldSecret := SecretPath(dataDir)
+	newSecret := SecretPathForTarget(dataDir, targetID)
+	if _, err := os.Stat(newSecret); errors.Is(err, fs.ErrNotExist) {
+		if data, rerr := os.ReadFile(oldSecret); rerr == nil && len(data) > 0 {
+			if werr := writePrivate(newSecret, data); werr != nil {
+				return fmt.Errorf("migrate proxmox secret: %w", werr)
+			}
+			_ = os.Remove(oldSecret)
+		}
+	}
+
+	// 2. Migrate <data>/terraform/* -> <data>/terraform/targets/<id>/*.
+	legacyDir := filepath.Join(dataDir, "terraform")
+	targetDir := WorkspaceDirForTarget(dataDir, targetID)
+	if _, err := os.Stat(targetDir); err == nil {
+		return nil // already initialized or migrated
+	}
+	legacyItems := []string{
+		"terraform.tfstate",
+		"terraform.tfstate.backup",
+		"backups",
+		".terraform",
+		".terraform.lock.hcl",
+		"versions.tf",
+		"provider.tf",
+		"main.tf",
+		"machines.auto.tfvars.json",
+		"imports.tf",
+		"plans",
+	}
+	if entries, rerr := os.ReadDir(legacyDir); rerr == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".stub.") {
+				legacyItems = append(legacyItems, e.Name())
+			}
+		}
+	}
+	hasLegacy := false
+	for _, item := range legacyItems {
+		if _, err := os.Stat(filepath.Join(legacyDir, item)); err == nil {
+			hasLegacy = true
+			break
+		}
+	}
+	if !hasLegacy {
+		return nil
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return fmt.Errorf("create target workspace %s: %w", targetDir, err)
+	}
+	for _, item := range legacyItems {
+		src := filepath.Join(legacyDir, item)
+		if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		dst := filepath.Join(targetDir, item)
+		if err := os.Rename(src, dst); err != nil {
+			return fmt.Errorf("migrate %s to target workspace: %w", item, err)
+		}
+	}
+	return nil
 }
 
 // writePrivate writes data atomically with mode 0600 inside a 0700 folder,
@@ -371,12 +506,15 @@ func explainProxmoxNetErr(raw string) string {
 type Discovery struct {
 	Version     string              `json:"version"`
 	Nodes       []ProxmoxNode       `json:"nodes"`
+	Pools       []ProxmoxPool       `json:"pools,omitempty"`
 	Storages    []ProxmoxStorage    `json:"storages"`
 	VMStorages  []ProxmoxStorage    `json:"vm_storages"`
+	AllStorages []ProxmoxStorage    `json:"all_storages,omitempty"`
 	Bridges     []ProxmoxBridge     `json:"bridges"`
 	Templates   []ProxmoxTemplate   `json:"templates"`
 	VMTemplates []ProxmoxVMTemplate `json:"vm_templates"`
 	CloudImages []ProxmoxTemplate   `json:"cloud_images"`
+	NextVMID    int                 `json:"next_vmid,omitempty"`
 	CheckedAt   int64               `json:"checked_at"`
 }
 
@@ -385,16 +523,31 @@ type ProxmoxNode struct {
 	Status string `json:"status"`
 }
 
+type ProxmoxPool struct {
+	PoolID  string `json:"poolid"`
+	Comment string `json:"comment,omitempty"`
+}
+
 type ProxmoxStorage struct {
-	Node string `json:"node"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Node          string   `json:"node"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"`
+	Content       []string `json:"content,omitempty"`
+	Shared        bool     `json:"shared,omitempty"`
+	Thin          bool     `json:"thin,omitempty"`
+	Snapshottable bool     `json:"snapshottable,omitempty"`
+	AvailBytes    int64    `json:"avail_bytes,omitempty"`
+	TotalBytes    int64    `json:"total_bytes,omitempty"`
 }
 
 type ProxmoxBridge struct {
-	Node string `json:"node"`
-	Name string `json:"name"`
-	CIDR string `json:"cidr,omitempty"`
+	Node      string `json:"node"`
+	Name      string `json:"name"`
+	CIDR      string `json:"cidr,omitempty"`
+	Gateway   string `json:"gateway,omitempty"`
+	Ports     string `json:"ports,omitempty"`
+	VLANAware bool   `json:"vlan_aware,omitempty"`
+	Comment   string `json:"comment,omitempty"`
 }
 
 type ProxmoxTemplate struct {
@@ -406,6 +559,29 @@ type ProxmoxVMTemplate struct {
 	Node string `json:"node"`
 	VMID int    `json:"vmid"`
 	Name string `json:"name"`
+}
+
+func splitContentCSV(csv string) []string {
+	var out []string
+	for _, p := range strings.Split(csv, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func storageCapabilities(stType string) (thin, snapshottable bool) {
+	switch strings.ToLower(strings.TrimSpace(stType)) {
+	case "lvmthin", "zfspool", "rbd", "btrfs":
+		return true, true
+	case "cephfs", "nfs", "cifs", "glusterfs":
+		// Network/shared filesystems support qcow2 snapshots for VMs, though not raw thin blocks.
+		return false, false
+	default:
+		return false, false
+	}
 }
 
 func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
@@ -424,12 +600,36 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 	}
 
 	d := Discovery{
-		Version: ver.Version, Nodes: []ProxmoxNode{},
-		Storages: []ProxmoxStorage{}, VMStorages: []ProxmoxStorage{},
+		Version: ver.Version, Nodes: []ProxmoxNode{}, Pools: []ProxmoxPool{},
+		Storages: []ProxmoxStorage{}, VMStorages: []ProxmoxStorage{}, AllStorages: []ProxmoxStorage{},
 		Bridges: []ProxmoxBridge{}, Templates: []ProxmoxTemplate{},
 		VMTemplates: []ProxmoxVMTemplate{}, CloudImages: []ProxmoxTemplate{},
 		CheckedAt: time.Now().Unix(),
 	}
+
+	// Best-effort resource pools discovery (/pools).
+	var rawPools []struct {
+		PoolID  string `json:"poolid"`
+		Comment string `json:"comment"`
+	}
+	if c.doJSON(ctx, http.MethodGet, "/pools", nil, &rawPools) == nil {
+		for _, rp := range rawPools {
+			if rp.PoolID != "" {
+				d.Pools = append(d.Pools, ProxmoxPool{PoolID: rp.PoolID, Comment: strings.TrimSpace(rp.Comment)})
+			}
+		}
+		sort.Slice(d.Pools, func(i, j int) bool { return d.Pools[i].PoolID < d.Pools[j].PoolID })
+	}
+
+	// Best-effort cluster next VMID lookup (/cluster/nextid).
+	var nextRaw any
+	if c.doJSON(ctx, http.MethodGet, "/cluster/nextid", nil, &nextRaw) == nil {
+		if n := parseIntAny(nextRaw); n >= 100 {
+			d.NextVMID = n
+		}
+	}
+
+	maxVMID := 99
 	seenCloud := map[string]bool{}
 	sort.Slice(rawNodes, func(i, j int) bool { return rawNodes[i].Node < rawNodes[j].Node })
 	for _, rn := range rawNodes {
@@ -446,8 +646,11 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 			Storage string `json:"storage"`
 			Type    string `json:"type"`
 			Content string `json:"content"`
+			Shared  any    `json:"shared"`
 			Active  *int   `json:"active"`
 			Enabled *int   `json:"enabled"`
+			Avail   any    `json:"avail"`
+			Total   any    `json:"total"`
 		}
 		if c.doJSON(ctx, http.MethodGet, "/nodes/"+nodeEsc+"/storage", nil, &rawStorages) == nil {
 			sort.Slice(rawStorages, func(i, j int) bool { return rawStorages[i].Storage < rawStorages[j].Storage })
@@ -455,11 +658,24 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 				if (st.Active != nil && *st.Active == 0) || (st.Enabled != nil && *st.Enabled == 0) {
 					continue
 				}
+				thin, snap := storageCapabilities(st.Type)
+				ps := ProxmoxStorage{
+					Node:          rn.Node,
+					Name:          st.Storage,
+					Type:          st.Type,
+					Content:       splitContentCSV(st.Content),
+					Shared:        parseBoolAny(st.Shared),
+					Thin:          thin,
+					Snapshottable: snap,
+					AvailBytes:    parseInt64Any(st.Avail),
+					TotalBytes:    parseInt64Any(st.Total),
+				}
+				d.AllStorages = append(d.AllStorages, ps)
 				if hasContent(st.Content, "rootdir") {
-					d.Storages = append(d.Storages, ProxmoxStorage{Node: rn.Node, Name: st.Storage, Type: st.Type})
+					d.Storages = append(d.Storages, ps)
 				}
 				if hasContent(st.Content, "images") {
-					d.VMStorages = append(d.VMStorages, ProxmoxStorage{Node: rn.Node, Name: st.Storage, Type: st.Type})
+					d.VMStorages = append(d.VMStorages, ps)
 				}
 				if hasContent(st.Content, "vztmpl") {
 					var items []struct {
@@ -495,8 +711,19 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 			}
 		}
 
+		if cts, err := c.ListContainers(ctx, rn.Node); err == nil {
+			for _, ct := range cts {
+				if ct.VMID > maxVMID {
+					maxVMID = ct.VMID
+				}
+			}
+		}
+
 		if vms, err := c.ListVMs(ctx, rn.Node); err == nil {
 			for _, vm := range vms {
+				if vm.VMID > maxVMID {
+					maxVMID = vm.VMID
+				}
 				if vm.Template && vm.VMID > 0 {
 					d.VMTemplates = append(d.VMTemplates, ProxmoxVMTemplate{
 						Node: rn.Node, VMID: vm.VMID, Name: vm.Name,
@@ -506,18 +733,33 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 		}
 
 		var rawNet []struct {
-			Iface string `json:"iface"`
-			Type  string `json:"type"`
-			CIDR  string `json:"cidr"`
+			Iface     string `json:"iface"`
+			Type      string `json:"type"`
+			CIDR      string `json:"cidr"`
+			Gateway   string `json:"gateway"`
+			Ports     string `json:"bridge_ports"`
+			VLANAware any    `json:"bridge_vlan_aware"`
+			Comments  string `json:"comments"`
 		}
 		if c.doJSON(ctx, http.MethodGet, "/nodes/"+nodeEsc+"/network?type=bridge", nil, &rawNet) == nil {
 			sort.Slice(rawNet, func(i, j int) bool { return rawNet[i].Iface < rawNet[j].Iface })
 			for _, iface := range rawNet {
 				if iface.Type == "bridge" && iface.Iface != "" {
-					d.Bridges = append(d.Bridges, ProxmoxBridge{Node: rn.Node, Name: iface.Iface, CIDR: iface.CIDR})
+					d.Bridges = append(d.Bridges, ProxmoxBridge{
+						Node:      rn.Node,
+						Name:      iface.Iface,
+						CIDR:      iface.CIDR,
+						Gateway:   iface.Gateway,
+						Ports:     strings.TrimSpace(iface.Ports),
+						VLANAware: parseBoolAny(iface.VLANAware),
+						Comment:   strings.TrimSpace(iface.Comments),
+					})
 				}
 			}
 		}
+	}
+	if d.NextVMID == 0 {
+		d.NextVMID = maxVMID + 1
 	}
 	sort.Slice(d.Templates, func(i, j int) bool { return d.Templates[i].Node+d.Templates[i].VolID < d.Templates[j].Node+d.Templates[j].VolID })
 	sort.Slice(d.CloudImages, func(i, j int) bool { return d.CloudImages[i].Node+d.CloudImages[i].VolID < d.CloudImages[j].Node+d.CloudImages[j].VolID })
@@ -553,13 +795,19 @@ type VMStatus struct {
 }
 
 func parseIntAny(v any) int {
+	return int(parseInt64Any(v))
+}
+
+func parseInt64Any(v any) int64 {
 	switch x := v.(type) {
 	case float64:
-		return int(x)
-	case int:
+		return int64(x)
+	case int64:
 		return x
+	case int:
+		return int64(x)
 	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		n, _ := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
 		return n
 	}
 	return 0

@@ -388,6 +388,8 @@ func ParseState(data []byte) (map[string]StateMachine, error) {
 // DriftDetail summarizes one drifted container in plain words and pulls out any
 // drifted size values (CPU, memory, disk) so Accept can update SQLite.
 type DriftDetail struct {
+	TargetID   int64        `json:"target_id,omitempty"`
+	TargetName string       `json:"target_name,omitempty"`
 	Machine    string       `json:"machine"`
 	Action     string       `json:"action"`
 	Sentence   string       `json:"sentence"`

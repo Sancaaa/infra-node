@@ -1,6 +1,6 @@
 'use strict';
 
-// Guided Terraform Multi-Blueprint & Stack Preset UI (OD-43 Stage 2).
+// Guided Terraform Multi-Blueprint & Stack Preset UI (OD-43 Stage 2, OD-46 Stage 6).
 // Loaded after app.js and builder.js via <script defer> with zero build step
 // and strict-CSP DOM construction via h().
 
@@ -70,17 +70,43 @@ function parseDNSInput(raw) {
     .filter(Boolean);
 }
 
+function formatStorageOptionLabel(s) {
+  const caps = [];
+  if (s.type) caps.push(s.type);
+  if (s.thin) caps.push('thin');
+  if (s.snapshottable) caps.push('snapshots');
+  return s.name + (caps.length ? ' (' + caps.join(' · ') + ')' : '');
+}
+
+function formatBridgeOptionLabel(b) {
+  const hints = [];
+  if (b.cidr) hints.push(b.cidr);
+  if (b.vlan_aware) hints.push('VLAN-aware');
+  return b.name + (hints.length ? ' — ' + hints.join(' · ') : '');
+}
+
+function selectPreferredOption(ctrl, preferred) {
+  if (!preferred || !ctrl) return;
+  if (ctrl.tagName === 'SELECT') {
+    for (const opt of ctrl.options) {
+      if (opt.value === preferred) {
+        ctrl.value = preferred;
+        return;
+      }
+    }
+    return;
+  }
+  ctrl.value = preferred;
+}
+
 // Shared Proxmox blueprint form controls used by Create machine and Adopt machine.
-function blueprintMachineControls(disc, opts) {
+function blueprintMachineControls(initialDisc, opts) {
   const isAdopt = Boolean(opts && opts.adopt);
   const initialKind = (opts && opts.kind) || 'lxc';
+  let disc = initialDisc || {};
+  let defaults = (opts && opts.defaults) || {};
 
-  const nodeOpts = (disc.nodes || []).map((n) => ({
-    value: n.name,
-    label: n.name + (n.status ? ' (' + n.status + ')' : ''),
-  }));
-  const nodeCtrl = selectOrInput(nodeOpts, 'pve');
-
+  const nodeWrap = h('div');
   const lxcStorageWrap = h('div');
   const vmStorageWrap = h('div');
   const bridgeWrap = h('div');
@@ -94,7 +120,7 @@ function blueprintMachineControls(disc, opts) {
 
   const sshUser = input({
     type: 'text',
-    value: 'ubuntu',
+    value: defaults.default_ssh_user || 'ubuntu',
     autocomplete: 'off',
     autocapitalize: 'none',
     spellcheck: 'false',
@@ -117,16 +143,21 @@ function blueprintMachineControls(disc, opts) {
     h('option', { value: 'sata0' }, 'sata0 (SATA)'));
   const dnsServers = input({
     type: 'text',
+    value: defaults.default_dns || '',
     autocomplete: 'off',
     spellcheck: 'false',
     placeholder: '1.1.1.1, 8.8.8.8',
   });
+  let dnsEdited = false;
+  dnsServers.addEventListener('input', () => {
+    dnsEdited = true;
+  });
 
   let currentKind = initialKind;
-  let lxcStorageCtrl, vmStorageCtrl, bridgeCtrl, lxcTemplateCtrl, vmTemplateCtrl, vmTemplateCustomCtrl, cloudImageCtrl;
+  let nodeCtrl, lxcStorageCtrl, vmStorageCtrl, bridgeCtrl, lxcTemplateCtrl, vmTemplateCtrl, vmTemplateCustomCtrl, cloudImageCtrl;
 
   function maybeAutoSSHUser(label) {
-    if (!sshUserEdited && label) {
+    if (!sshUserEdited && !defaults.default_ssh_user && label) {
       sshUser.value = inferDefaultSSHUser(label);
     }
   }
@@ -145,28 +176,34 @@ function blueprintMachineControls(disc, opts) {
   }
 
   function fillNodeLists() {
-    const n = nodeCtrl.value;
+    const n = nodeCtrl ? nodeCtrl.value : '';
     lxcStorageCtrl = selectOrInput(
       (disc.storages || []).filter((s) => !n || s.node === n).map((s) => ({
         value: s.name,
-        label: s.name + (s.type ? ' (' + s.type + ')' : ''),
+        label: formatStorageOptionLabel(s),
       })),
-      'local-lvm'
+      defaults.default_storage || 'local-lvm'
     );
+    selectPreferredOption(lxcStorageCtrl, defaults.default_storage);
+
     vmStorageCtrl = selectOrInput(
       (disc.vm_storages || []).filter((s) => !n || s.node === n).map((s) => ({
         value: s.name,
-        label: s.name + (s.type ? ' (' + s.type + ')' : ''),
+        label: formatStorageOptionLabel(s),
       })),
-      'local-lvm'
+      defaults.default_vm_storage || 'local-lvm'
     );
+    selectPreferredOption(vmStorageCtrl, defaults.default_vm_storage);
+
     bridgeCtrl = selectOrInput(
       (disc.bridges || []).filter((b) => !n || b.node === n).map((b) => ({
         value: b.name,
-        label: b.name + (b.cidr ? ' — ' + b.cidr : ''),
+        label: formatBridgeOptionLabel(b),
       })),
-      'vmbr0'
+      defaults.default_bridge || 'vmbr0'
     );
+    selectPreferredOption(bridgeCtrl, defaults.default_bridge);
+
     lxcTemplateCtrl = selectOrInput(
       (disc.templates || []).filter((t) => !n || t.node === n).map((t) => ({
         value: t.volid,
@@ -225,6 +262,19 @@ function blueprintMachineControls(disc, opts) {
     syncVMSourceVisibility();
   }
 
+  function rebuildNodes() {
+    const nodeOpts = (disc.nodes || []).map((n) => ({
+      value: n.name,
+      label: n.name + (n.status ? ' (' + n.status + ')' : ''),
+    }));
+    nodeCtrl = selectOrInput(nodeOpts, 'pve');
+    nodeWrap.replaceChildren(field('Node', nodeCtrl));
+    if (nodeCtrl.tagName === 'SELECT') {
+      nodeCtrl.addEventListener('change', fillNodeLists);
+    }
+    fillNodeLists();
+  }
+
   const vmSection = h('div', { class: 'bp-vm-section' },
     h('div', { class: 'row' },
       field('VM image source', vmSource),
@@ -245,21 +295,33 @@ function blueprintMachineControls(disc, opts) {
     }
   });
 
-  fillNodeLists();
-  if (nodeCtrl.tagName === 'SELECT') {
-    nodeCtrl.addEventListener('change', fillNodeLists);
-  }
+  rebuildNodes();
 
   return {
-    nodeCtrl,
+    nodeWrap,
     storageSlot: h('div', {}, lxcStorageWrap, vmStorageWrap),
     bridgeWrap,
     lxcTemplateWrap,
     vmSection,
+    setDiscovery(nextDisc, nextDefaults) {
+      disc = nextDisc || {};
+      defaults = nextDefaults || {};
+      if (!sshUserEdited) {
+        sshUser.value = defaults.default_ssh_user || 'ubuntu';
+      }
+      if (!dnsEdited) {
+        dnsServers.value = defaults.default_dns || '';
+      }
+      rebuildNodes();
+    },
     setKind(kind, presetSSHUser) {
       currentKind = kind === 'vm' ? 'vm' : 'lxc';
-      if (presetSSHUser && !sshUserEdited) {
-        sshUser.value = presetSSHUser;
+      if (!sshUserEdited) {
+        if (defaults.default_ssh_user) {
+          sshUser.value = defaults.default_ssh_user;
+        } else if (presetSSHUser) {
+          sshUser.value = presetSSHUser;
+        }
       }
       syncVMSourceVisibility();
     },
@@ -297,22 +359,86 @@ function blueprintMachineControls(disc, opts) {
   };
 }
 
+function buildTargetHintsNode(target) {
+  if (!target) return null;
+  const def = target.defaults || {};
+  const d = target.discovery || {};
+  const hints = [];
+  if (def.naming_prefix) hints.push('prefix: ' + def.naming_prefix);
+  if (def.default_pool_id) hints.push('pool: ' + def.default_pool_id);
+  if (def.default_tags) hints.push('tags: ' + def.default_tags);
+  if (d.next_vmid) hints.push('next free VMID: ' + d.next_vmid);
+  if (hints.length === 0) return null;
+  return h('p', { class: 'hint' }, 'Target "' + target.name + '" conventions: ' + hints.join(' · '));
+}
+
 async function createMachineDialog() {
-  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/groups')]);
+  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox/targets'), api('GET', '/api/groups')]);
   if (!px.ok) {
     infoDialog('Create machine', notice(px.data.error));
     return;
   }
-  const disc = px.data.discovery || {};
+  const targets = px.data.targets || [];
+  let selectedTarget = targets.find((t) => t.is_default) || targets[0] || null;
+  const disc = (selectedTarget && selectedTarget.discovery) || {};
+  const defaults = (selectedTarget && selectedTarget.defaults) || {};
   const groups = groupsRes.ok ? groupsRes.data.groups : [];
 
   let activeBP = MACHINE_BLUEPRINTS[0];
-  const name = input({ type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'web-1' });
+  let lastPrefix = defaults.naming_prefix || '';
+  const name = input({
+    type: 'text',
+    value: lastPrefix,
+    autocomplete: 'off',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+    required: '',
+    placeholder: (lastPrefix || '') + 'web-1',
+  });
+  let nameEdited = false;
+  name.addEventListener('input', () => {
+    nameEdited = name.value !== '' && name.value !== lastPrefix;
+  });
+
   const sizeWrap = h('div');
   let size = sizeControls({ cores: activeBP.cores, memory_mb: activeBP.memory_mb, disk_gb: activeBP.disk_gb });
   sizeWrap.replaceChildren(...size.nodes);
 
-  const bp = blueprintMachineControls(disc, { kind: activeBP.kind, adopt: false });
+  const bp = blueprintMachineControls(disc, { kind: activeBP.kind, adopt: false, defaults });
+  const discNoticeWrap = h('div');
+  const hintsWrap = h('div');
+
+  function syncTargetMeta() {
+    const d = (selectedTarget && selectedTarget.discovery) || {};
+    const def = (selectedTarget && selectedTarget.defaults) || {};
+    discNoticeWrap.replaceChildren(
+      !d.checked_at ? notice('Run "Test / Refresh discovery" in Settings → Proxmox Targets for "' + (selectedTarget ? selectedTarget.name : 'target') + '" to fill node, pool, storage, bridge, template and image lists.') : ''
+    );
+    const hintNode = buildTargetHintsNode(selectedTarget);
+    hintsWrap.replaceChildren(hintNode || '');
+    const nextPrefix = def.naming_prefix || '';
+    if (!nameEdited || name.value === lastPrefix) {
+      name.value = nextPrefix;
+    }
+    lastPrefix = nextPrefix;
+    name.placeholder = (nextPrefix || '') + 'web-1';
+  }
+  syncTargetMeta();
+
+  let targetSel = null;
+  let targetField = null;
+  if (targets.length > 0) {
+    targetSel = h('select', { class: 'input' },
+      targets.map((t) => h('option', { value: String(t.id), selected: selectedTarget && t.id === selectedTarget.id },
+        t.name + (t.is_default ? ' (default)' : '') + ' — ' + t.endpoint)));
+    targetSel.addEventListener('change', () => {
+      const tid = Number(targetSel.value);
+      selectedTarget = targets.find((t) => t.id === tid) || selectedTarget;
+      bp.setDiscovery(selectedTarget && selectedTarget.discovery, selectedTarget && selectedTarget.defaults);
+      syncTargetMeta();
+    });
+    targetField = field('Proxmox target', targetSel);
+  }
 
   const ipMode = h('select', { class: 'input' }, h('option', { value: 'static' }, 'Static IPv4'), h('option', { value: 'dhcp' }, 'DHCP'));
   const ipCIDR = input({ type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '192.168.1.50/24', required: '' });
@@ -337,9 +463,9 @@ async function createMachineDialog() {
     sizeWrap.replaceChildren(...size.nodes);
     autoCfg.checked = Boolean(def.auto_configure);
     if (def.matchGroups && def.matchGroups.length > 0) {
-      const targets = new Set(def.matchGroups);
+      const targetsSet = new Set(def.matchGroups);
       for (const b of groupBoxes) {
-        if (targets.has(b.g.name.toLowerCase())) {
+        if (targetsSet.has(b.g.name.toLowerCase())) {
           b.box.checked = true;
         }
       }
@@ -369,12 +495,14 @@ async function createMachineDialog() {
     busyLabel: 'Saving…',
     wide: true,
     body: [
-      !disc.checked_at ? notice('Run "Test connection" in Settings → Proxmox to fill the node, storage, bridge, template and image lists.') : null,
+      targetField,
+      discNoticeWrap,
+      hintsWrap,
       h('div', { class: 'cmd-label-plain' }, 'Blueprint or stack preset'),
       bpGrid,
       field('Name', name, 'Lowercase letters, digits and hyphens (for example web-1). Also used as the host name.'),
       sizeWrap,
-      h('div', { class: 'row' }, field('Node', bp.nodeCtrl), bp.storageSlot),
+      h('div', { class: 'row' }, bp.nodeWrap, bp.storageSlot),
       h('div', { class: 'row' }, bp.bridgeWrap, field('IP address', ipMode)),
       staticFields,
       bp.lxcTemplateWrap,
@@ -386,7 +514,9 @@ async function createMachineDialog() {
       h('p', { class: 'hint' }, 'Applies its groups\' template config once the machine is created and online.'),
     ],
     onSubmit: async () => {
+      const targetID = selectedTarget ? selectedTarget.id : 0;
       const r = await api('POST', '/api/machines', {
+        ...(targetID ? { target_id: targetID } : {}),
         name: name.value.trim(),
         ...size.read(),
         ...bp.read(activeBP.id),
@@ -398,19 +528,22 @@ async function createMachineDialog() {
       });
       if (!r.ok) return r.data.error;
       route();
-      reviewTerraformDialog();
+      reviewTerraformDialog(targetID ? { target_id: targetID } : undefined);
       return null;
     },
   });
 }
 
 async function adoptMachineDialog() {
-  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/groups')]);
+  const [px, groupsRes] = await Promise.all([api('GET', '/api/proxmox/targets'), api('GET', '/api/groups')]);
   if (!px.ok) {
     infoDialog('Adopt machine', notice(px.data.error));
     return;
   }
-  const disc = px.data.discovery || {};
+  const targets = px.data.targets || [];
+  let selectedTarget = targets.find((t) => t.is_default) || targets[0] || null;
+  const disc = (selectedTarget && selectedTarget.discovery) || {};
+  const defaults = (selectedTarget && selectedTarget.defaults) || {};
   const groups = groupsRes.ok ? groupsRes.data.groups : [];
 
   const kindSel = h('select', { class: 'input' },
@@ -419,7 +552,19 @@ async function adoptMachineDialog() {
   const vmid = input({ type: 'number', min: '100', required: '', placeholder: '105' });
   const name = input({ type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'praktikum' });
   const size = sizeControls(MACHINE_PRESETS[0]);
-  const bp = blueprintMachineControls(disc, { kind: 'lxc', adopt: true });
+  const bp = blueprintMachineControls(disc, { kind: 'lxc', adopt: true, defaults });
+
+  let targetField = null;
+  if (targets.length > 1) {
+    const targetSel = h('select', { class: 'input' },
+      targets.map((t) => h('option', { value: String(t.id), selected: selectedTarget && t.id === selectedTarget.id }, t.name)));
+    targetSel.addEventListener('change', () => {
+      const tid = Number(targetSel.value);
+      selectedTarget = targets.find((t) => t.id === tid) || selectedTarget;
+      bp.setDiscovery(selectedTarget && selectedTarget.discovery, selectedTarget && selectedTarget.defaults);
+    });
+    targetField = field('Proxmox target', targetSel);
+  }
 
   kindSel.addEventListener('change', () => {
     bp.setKind(kindSel.value, 'ubuntu');
@@ -444,7 +589,8 @@ async function adoptMachineDialog() {
     wide: true,
     body: [
       h('p', { class: 'sub' }, 'Imports a hand-made container or VM into Terraform state. Enter its Proxmox node, VM ID and current settings; the review must show no changes before Adopt is allowed.'),
-      h('div', { class: 'row' }, field('Machine kind', kindSel), field('Node', bp.nodeCtrl)),
+      targetField,
+      h('div', { class: 'row' }, field('Machine kind', kindSel), bp.nodeWrap),
       h('div', { class: 'row' }, field('VM ID', vmid), field('Name', name)),
       size.nodes,
       h('div', { class: 'row' }, bp.storageSlot, bp.bridgeWrap),
@@ -457,7 +603,9 @@ async function adoptMachineDialog() {
     ],
     onSubmit: async () => {
       preview.replaceChildren();
+      const targetID = selectedTarget ? selectedTarget.id : 0;
       const r = await api('POST', '/api/machines/adopt/preview', {
+        ...(targetID ? { target_id: targetID } : {}),
         vmid: Number(vmid.value),
         name: name.value.trim(),
         ...size.read(),
@@ -483,7 +631,10 @@ async function adoptMachineDialog() {
       }
       const adoptBtn = button('Adopt ' + name.value.trim(), 'btn btn-primary', () => {
         dlg.close();
-        logDialog('Adopting ' + name.value.trim(), { plan_id: r.data.plan_id }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
+        logDialog('Adopting ' + name.value.trim(), {
+          plan_id: r.data.plan_id,
+          ...(r.data.target_id ? { target_id: r.data.target_id } : {}),
+        }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
       });
       preview.replaceChildren(h('div', {},
         h('div', { class: 'notice ok-box' }, r.data.plain_summary),
@@ -518,7 +669,7 @@ function renderGuardrailsBox(gr, onAckChange) {
     ackRow);
 }
 
-// Read-only infrastructure topology (Proxmox Node -> Machines -> Groups -> Roles).
+// Read-only infrastructure topology (Proxmox Target / Node -> Machines -> Groups -> Roles).
 async function topologyDialog() {
   const r = await api('GET', '/api/topology');
   if (!r.ok) {
@@ -531,12 +682,15 @@ async function topologyDialog() {
     submitLabel: '',
     wide: true,
     body: [
-      h('p', { class: 'sub' }, 'Read-only map from Proxmox nodes to machines, groups, and applied Ansible roles.'),
+      h('p', { class: 'sub' }, 'Read-only map from Proxmox targets and nodes to machines, groups, and applied Ansible roles.'),
       nodes.length === 0
         ? emptyText('No machines defined yet.')
         : h('div', { class: 'topo-list' }, nodes.map((n) => h('div', { class: 'topo-node' },
           h('div', { class: 'topo-node-head' },
-            h('div', {}, h('strong', {}, n.node), n.pve_version ? h('span', { class: 'tag bp-kind' }, 'Proxmox VE ' + n.pve_version) : null),
+            h('div', {},
+              h('strong', {}, n.node),
+              n.target_name ? h('span', { class: 'tag' }, n.target_name) : null,
+              n.pve_version ? h('span', { class: 'tag bp-kind' }, 'Proxmox VE ' + n.pve_version) : null),
             h('span', { class: 'sub' }, n.machines.length + ' machine(s)')),
           n.host_name ? h('div', { class: 'sub topo-node-host' },
             'Host: ', n.host_name, n.host_roles && n.host_roles.length ? ' · Node roles: ' + n.host_roles.join(', ') : '') : null,

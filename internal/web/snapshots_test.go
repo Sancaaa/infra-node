@@ -417,7 +417,7 @@ func main() {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("terraform apply ran despite failed pre-change snapshot!")
 	}
-	if len(a.s.pendingUpdateMachines(tfPlan.Plan.ID)) != 1 {
+	if len(a.s.pendingUpdateMachines(m1.TargetID, tfPlan.Plan.ID)) != 1 {
 		t.Fatal("pendingPlan should not have been consumed after failed snapshot")
 	}
 

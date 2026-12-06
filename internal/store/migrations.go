@@ -269,6 +269,34 @@ var migrations = []string{
 	SELECT 'group', group_id, key, value, '', 0, 0 FROM group_vars;
 	INSERT INTO vault_vars (scope, scope_id, key, value, ciphertext, is_secret, updated_at)
 	SELECT 'host', host_id, key, value, '', 0, 0 FROM host_vars;`,
+
+	// 34 (OD-46 Stage 6): named Proxmox targets with per-target discovery and
+	// global defaults, plus machines.target_id binding each machine to its target.
+	// Migrates any existing single-target Proxmox settings into target id 1.
+	`CREATE TABLE proxmox_targets (
+		id             INTEGER PRIMARY KEY,
+		name           TEXT NOT NULL UNIQUE,
+		endpoint       TEXT NOT NULL,
+		token_id       TEXT NOT NULL,
+		insecure       INTEGER NOT NULL DEFAULT 0,
+		discovery_json TEXT NOT NULL DEFAULT '',
+		defaults_json  TEXT NOT NULL DEFAULT '',
+		is_default     INTEGER NOT NULL DEFAULT 0,
+		created_at     INTEGER NOT NULL
+	);
+	ALTER TABLE machines ADD COLUMN target_id INTEGER NOT NULL DEFAULT 0;
+	INSERT INTO proxmox_targets (id, name, endpoint, token_id, insecure, discovery_json, defaults_json, is_default, created_at)
+	SELECT 1, 'default',
+		COALESCE((SELECT value FROM settings WHERE key = 'proxmox.endpoint'), ''),
+		COALESCE((SELECT value FROM settings WHERE key = 'proxmox.token_id'), ''),
+		CASE WHEN (SELECT value FROM settings WHERE key = 'proxmox.insecure') = 'true' THEN 1 ELSE 0 END,
+		COALESCE((SELECT value FROM settings WHERE key = 'proxmox.discovery'), ''),
+		'',
+		1,
+		CAST(strftime('%s', 'now') AS INTEGER)
+	WHERE EXISTS (SELECT 1 FROM settings WHERE key = 'proxmox.endpoint' AND value != '');
+	UPDATE machines SET target_id = 1
+	WHERE target_id = 0 AND EXISTS (SELECT 1 FROM proxmox_targets WHERE id = 1);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

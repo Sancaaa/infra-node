@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"infra-node/internal/run"
@@ -14,42 +17,95 @@ import (
 	"infra-node/internal/tf"
 )
 
-// Drift check, Adopt and State backups / Restore (IM8). Every Terraform command
-// here uses s.tfMu so only one Terraform job runs at a time (OD-04).
+// Drift check, Adopt and State backups / Restore (IM8, OD-46 Stage 6).
+// Every Terraform command uses the target's own workspace and tfMu so
+// independent Proxmox targets do not block each other while preserving strict
+// single-job serialization per workspace.
 
 // ---------------------------------------------------------------------- drift
 
 type driftReport struct {
-	CheckedAt int64            `json:"checked_at"`
-	Items     []tf.DriftDetail `json:"items"`
+	TargetID   int64            `json:"target_id,omitempty"`
+	TargetName string           `json:"target_name,omitempty"`
+	CheckedAt  int64            `json:"checked_at"`
+	Items      []tf.DriftDetail `json:"items"`
 }
 
-func (s *Server) getLastDrift() *driftReport {
-	s.driftMu.Lock()
-	defer s.driftMu.Unlock()
-	if s.lastDrift == nil {
+func (s *Server) getLastDrift(targetID int64) *driftReport {
+	rt := s.targetState(targetID)
+	rt.driftMu.Lock()
+	defer rt.driftMu.Unlock()
+	if rt.lastDrift == nil {
 		return nil
 	}
-	cp := *s.lastDrift
-	cp.Items = append([]tf.DriftDetail{}, s.lastDrift.Items...)
+	cp := *rt.lastDrift
+	cp.Items = append([]tf.DriftDetail{}, rt.lastDrift.Items...)
 	return &cp
 }
 
-func (s *Server) setLastDrift(r *driftReport) {
-	s.driftMu.Lock()
-	defer s.driftMu.Unlock()
-	s.lastDrift = r
+func (s *Server) setLastDrift(targetID int64, r *driftReport) {
+	rt := s.targetState(targetID)
+	rt.driftMu.Lock()
+	defer rt.driftMu.Unlock()
+	rt.lastDrift = r
 }
 
-// runDriftCheck runs `terraform plan -refresh-only` and reads resource_drift.
-// Caller must hold s.tfMu.
-func (s *Server) runDriftCheck() (driftReport, []run.Shown, int, string, string) {
-	if _, err := s.generateTerraform(); err != nil {
+// allTargetDrifts combines the cached drift reports across all targets (and
+// fallback target 0) for Overview and combined Machines display.
+func (s *Server) allTargetDrifts() *driftReport {
+	s.targetsMu.Lock()
+	ids := make([]int64, 0, len(s.targetRuntimes))
+	for tid := range s.targetRuntimes {
+		ids = append(ids, tid)
+	}
+	s.targetsMu.Unlock()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	var latestAt int64
+	var items []tf.DriftDetail
+	hasAny := false
+	for _, tid := range ids {
+		d := s.getLastDrift(tid)
+		if d == nil {
+			continue
+		}
+		hasAny = true
+		if d.CheckedAt > latestAt {
+			latestAt = d.CheckedAt
+		}
+		items = append(items, d.Items...)
+	}
+	if !hasAny {
+		return nil
+	}
+	if items == nil {
+		items = []tf.DriftDetail{}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].TargetID != items[j].TargetID {
+			return items[i].TargetID < items[j].TargetID
+		}
+		return items[i].Machine < items[j].Machine
+	})
+	return &driftReport{CheckedAt: latestAt, Items: items}
+}
+
+// runDriftCheckForTarget runs `terraform plan -refresh-only` in targetID's
+// workspace and reads resource_drift. Caller must hold s.targetState(targetID).tfMu.
+func (s *Server) runDriftCheckForTarget(targetID int64) (driftReport, []run.Shown, int, string, string) {
+	if _, err := s.generateTerraformForTarget(targetID); err != nil {
 		s.recordJobOutcome("drift", "failed", "could not write Terraform files")
 		return driftReport{}, nil, http.StatusInternalServerError, "Could not write Terraform files.", ""
 	}
+	var targetName string
+	if targetID > 0 {
+		if t, err := store.GetProxmoxTarget(s.db, targetID); err == nil {
+			targetName = t.Name
+		}
+	}
+
 	s.markJobStart("drift")
-	plan, planPath, cmds, status, msg, detail := s.runPlan("drift-", "-refresh-only")
+	plan, planPath, cmds, status, msg, detail := s.runPlanForTarget(targetID, "drift-", "-refresh-only")
 	if status != 0 {
 		s.recordJobOutcome("drift", "failed", firstLine(msg))
 		return driftReport{}, cmds, status, msg, detail
@@ -58,10 +114,18 @@ func (s *Server) runDriftCheck() (driftReport, []run.Shown, int, string, string)
 
 	items := make([]tf.DriftDetail, 0, len(plan.Drift))
 	for _, c := range plan.Drift {
-		items = append(items, tf.ExplainDrift(c))
+		dd := tf.ExplainDrift(c)
+		dd.TargetID = targetID
+		dd.TargetName = targetName
+		items = append(items, dd)
 	}
-	rep := driftReport{CheckedAt: time.Now().Unix(), Items: items}
-	s.setLastDrift(&rep)
+	rep := driftReport{
+		TargetID:   targetID,
+		TargetName: targetName,
+		CheckedAt:  time.Now().Unix(),
+		Items:      items,
+	}
+	s.setLastDrift(targetID, &rep)
 	driftDetail := "no drift"
 	if len(items) > 0 {
 		driftDetail = plural(len(items), "container") + " drifted"
@@ -70,34 +134,43 @@ func (s *Server) runDriftCheck() (driftReport, []run.Shown, int, string, string)
 	return rep, cmds, 0, "", ""
 }
 
-// driftRound is the scheduled check called from RunMonitor. It skips quietly
-// when Proxmox or Terraform is not set up, no machines exist, or Terraform is busy.
+// driftRound is the scheduled check called from RunMonitor. It checks every
+// configured Proxmox target that has applied machines, using each target's own lock.
 func (s *Server) driftRound() {
 	if s.terraformVersion() == "" {
 		return
 	}
-	st, err := s.loadProxmoxSettings()
-	if err != nil || !st.Configured {
+	targets, err := store.ListProxmoxTargets(s.db)
+	if err != nil || len(targets) == 0 {
 		return
 	}
 	machines, err := store.ListMachines(s.db)
 	if err != nil {
 		return
 	}
-	hasApplied := false
+	hasAppliedByTarget := map[int64]bool{}
 	for _, m := range machines {
 		if m.AppliedAt > 0 {
-			hasApplied = true
-			break
+			hasAppliedByTarget[m.TargetID] = true
 		}
 	}
-	if !hasApplied || !s.tfMu.TryLock() {
-		return
-	}
-	defer s.tfMu.Unlock()
-
-	if _, _, status, msg, _ := s.runDriftCheck(); status != 0 {
-		slog.Warn("scheduled drift check failed", "msg", msg)
+	for _, t := range targets {
+		if !hasAppliedByTarget[t.ID] {
+			continue
+		}
+		_, _, configured, err := s.proxmoxClientForTarget(t.ID)
+		if err != nil || !configured {
+			continue
+		}
+		rt := s.targetState(t.ID)
+		if !rt.tfMu.TryLock() {
+			continue
+		}
+		_, _, status, msg, _ := s.runDriftCheckForTarget(t.ID)
+		rt.tfMu.Unlock()
+		if status != 0 {
+			slog.Warn("scheduled drift check failed", "target", t.Name, "msg", msg)
+		}
 	}
 }
 
@@ -106,27 +179,93 @@ func (s *Server) checkDrift(w http.ResponseWriter, r *http.Request, me store.Use
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
-	st, err := s.loadProxmoxSettings()
-	if err != nil {
-		serverError(w, "read Proxmox settings", err)
+	var req struct {
+		TargetID int64 `json:"target_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+
+	if req.TargetID > 0 {
+		_, _, configured, err := s.proxmoxClientForTarget(req.TargetID)
+		if err != nil {
+			serverError(w, "read Proxmox settings", err)
+			return
+		}
+		if !configured {
+			writeError(w, http.StatusBadRequest, "Configure this Proxmox target in Settings first.")
+			return
+		}
+		rt := s.targetState(req.TargetID)
+		if !rt.tfMu.TryLock() {
+			writeError(w, http.StatusConflict, "Another Terraform job is running on this Proxmox target. Wait for it to finish.")
+			return
+		}
+		defer rt.tfMu.Unlock()
+
+		rep, cmds, status, msg, detail := s.runDriftCheckForTarget(req.TargetID)
+		if status != 0 {
+			writePlanError(w, status, msg, detail, cmds)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"drift": rep, "commands": cmds})
 		return
 	}
-	if !st.Configured {
+
+	// Check all configured targets with applied machines (or the default target if none applied yet).
+	views, err := s.listTargetViews()
+	if err != nil {
+		serverError(w, "read Proxmox targets", err)
+		return
+	}
+	var configuredTargets []proxmoxTargetView
+	for _, tv := range views {
+		if tv.Configured {
+			configuredTargets = append(configuredTargets, tv)
+		}
+	}
+	if len(configuredTargets) == 0 {
 		writeError(w, http.StatusBadRequest, "Configure Proxmox in Settings first.")
 		return
 	}
-	if !s.tfMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Terraform job is running. Wait for it to finish.")
-		return
-	}
-	defer s.tfMu.Unlock()
 
-	rep, cmds, status, msg, detail := s.runDriftCheck()
-	if status != 0 {
-		writePlanError(w, status, msg, detail, cmds)
-		return
+	machines, _ := store.ListMachines(s.db)
+	hasApplied := map[int64]bool{}
+	for _, m := range machines {
+		if m.AppliedAt > 0 {
+			hasApplied[m.TargetID] = true
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"drift": rep, "commands": cmds})
+	var toCheck []proxmoxTargetView
+	for _, tv := range configuredTargets {
+		if hasApplied[tv.ID] {
+			toCheck = append(toCheck, tv)
+		}
+	}
+	if len(toCheck) == 0 {
+		toCheck = configuredTargets[:1]
+	}
+
+	combined := driftReport{CheckedAt: time.Now().Unix(), Items: []tf.DriftDetail{}}
+	var allCmds []run.Shown
+	for _, tv := range toCheck {
+		rt := s.targetState(tv.ID)
+		if !rt.tfMu.TryLock() {
+			writeError(w, http.StatusConflict, fmt.Sprintf("Another Terraform job is running on target %s. Wait for it to finish.", tv.Name))
+			return
+		}
+		rep, cmds, status, msg, detail := s.runDriftCheckForTarget(tv.ID)
+		rt.tfMu.Unlock()
+		allCmds = append(allCmds, cmds...)
+		if status != 0 {
+			writePlanError(w, status, msg, detail, allCmds)
+			return
+		}
+		combined.Items = append(combined.Items, rep.Items...)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"drift": combined, "commands": allCmds})
 }
 
 // acceptDrift writes the drifted size values from Proxmox into SQLite and
@@ -137,7 +276,7 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 	target := "machine " + m.Name
-	last := s.getLastDrift()
+	last := s.getLastDrift(m.TargetID)
 	var found *tf.DriftDetail
 	if last != nil {
 		for i := range last.Items {
@@ -159,11 +298,12 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
-	if !s.tfMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Terraform job is running. Wait for it to finish.")
+	rt := s.targetState(m.TargetID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this Proxmox target. Wait for it to finish.")
 		return
 	}
-	defer s.tfMu.Unlock()
+	defer rt.tfMu.Unlock()
 
 	cores, mem, disk := m.Cores, m.MemoryMB, m.DiskGB
 	if found.Cores > 0 {
@@ -180,23 +320,24 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 
+	runner := s.runnerForTarget(m.TargetID)
 	// Backup and refresh Terraform state for ONLY this machine (refresh-only apply never touches Proxmox).
-	if _, berr := tf.BackupState(s.tf.Dir, time.Now()); berr != nil {
+	if _, berr := tf.BackupState(runner.Dir, time.Now()); berr != nil {
 		slog.Error("backup state before accept drift", "err", berr)
 	}
 	targetFlag := "-target=" + tf.ResourceAddress(m.EffectiveKind(), m.Name)
-	_, planPath, _, status, msg, _ := s.runPlan("accept-", "-refresh-only", targetFlag)
+	_, planPath, _, status, msg, _ := s.runPlanForTarget(m.TargetID, "accept-", "-refresh-only", targetFlag)
 	if status != 0 {
 		s.failHost(w, r, me, "machine.accept_drift", target, status, msg)
 		return
 	}
 	defer os.Remove(planPath)
 
-	secret, _ := tf.LoadTokenSecret(s.tf.SecretFile)
-	if res, err := run.Output(s.tf.ApplyCmd(planPath), 5*time.Minute); err != nil || res.Exit != 0 {
+	secrets := s.streamSecrets()
+	if res, err := run.Output(runner.ApplyCmd(planPath), 5*time.Minute); err != nil || res.Exit != 0 {
 		errMsg := "Could not update Terraform state."
 		if err != nil {
-			errMsg = scrubSecret(err.Error(), secret)
+			errMsg = scrubSecrets(err.Error(), secrets)
 		}
 		s.failHost(w, r, me, "machine.accept_drift", target, http.StatusBadGateway, errMsg)
 		return
@@ -211,8 +352,8 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		serverError(w, "mark machine applied", err)
 		return
 	}
-	_, _ = s.generateTerraform()
-	s.clearPendingPlan()
+	_, _ = s.generateTerraformForTarget(m.TargetID)
+	s.clearPendingPlan(m.TargetID)
 
 	// Remove this machine from the cached drift report.
 	if last != nil {
@@ -225,7 +366,10 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		if rest == nil {
 			rest = []tf.DriftDetail{}
 		}
-		s.setLastDrift(&driftReport{CheckedAt: last.CheckedAt, Items: rest})
+		s.setLastDrift(m.TargetID, &driftReport{
+			TargetID: last.TargetID, TargetName: last.TargetName,
+			CheckedAt: last.CheckedAt, Items: rest,
+		})
 	}
 	s.record(r, me, "machine.accept_drift", target, store.ResultOK, found.Sentence)
 	w.WriteHeader(http.StatusNoContent)
@@ -233,9 +377,9 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 
 // ---------------------------------------------------------------------- adopt
 
-// adoptPreview writes a temporary import block + candidate machine into
-// terraform/ and runs `terraform plan`. Adopt is allowed ONLY when the plan
-// shows zero changes; otherwise the mismatches are returned and nothing is kept.
+// adoptPreview writes a temporary import block + candidate machine into the
+// target's workspace and runs `terraform plan`. Adopt is allowed ONLY when the
+// plan shows zero changes; otherwise the mismatches are returned and nothing is kept.
 func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req machineInputReq
 	if !readJSON(w, r, &req) {
@@ -245,11 +389,25 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 		writeError(w, http.StatusBadRequest, "VM ID must be 100 or higher.")
 		return
 	}
+	targetID, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
+	if err != nil {
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
+	if hasTarget {
+		applyTargetDefaultsToReq(&req, pTarget.Defaults)
+	}
 	candidate, staticIP, err := parseAndCheckMachineInput(req, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	candidate.TargetID = targetID
 	if err := store.MachineConflict(s.db, candidate.Name, staticIP); err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -258,20 +416,21 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
-	st, err := s.loadProxmoxSettings()
+	_, _, configured, err := s.proxmoxClientForTarget(targetID)
 	if err != nil {
 		serverError(w, "read Proxmox settings", err)
 		return
 	}
-	if !st.Configured {
+	if !configured {
 		writeError(w, http.StatusBadRequest, "Configure Proxmox in Settings first.")
 		return
 	}
-	if !s.tfMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Terraform job is running. Wait for it to finish.")
+	rt := s.targetState(targetID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this Proxmox target. Wait for it to finish.")
 		return
 	}
-	defer s.tfMu.Unlock()
+	defer rt.tfMu.Unlock()
 
 	groups, err := store.ListGroups(s.db)
 	if err != nil {
@@ -296,23 +455,24 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 	}
 	candidate.GroupIDs = cleanGroups
 
+	runner := s.runnerForTarget(targetID)
 	cleanup := func() {
-		tf.ClearImport(s.tf.Dir)
-		_, _ = s.generateTerraform()
+		tf.ClearImport(runner.Dir)
+		_, _ = s.generateTerraformForTarget(targetID)
 	}
 
-	snap, err := s.generateTerraformWith(&candidate)
+	snap, err := s.generateTerraformWithForTarget(targetID, &candidate)
 	if err != nil {
 		serverError(w, "write Terraform files", err)
 		return
 	}
-	if err := tf.WriteImportForKind(s.tf.Dir, candidate.EffectiveKind(), candidate.Name, candidate.Node, req.VMID); err != nil {
+	if err := tf.WriteImportForKind(runner.Dir, candidate.EffectiveKind(), candidate.Name, candidate.Node, req.VMID); err != nil {
 		cleanup()
 		serverError(w, "write import block", err)
 		return
 	}
 
-	plan, planPath, cmds, status, msg, detail := s.runPlan("adopt-")
+	plan, planPath, cmds, status, msg, detail := s.runPlanForTarget(targetID, "adopt-")
 	if status != 0 {
 		cleanup()
 		writePlanError(w, status, msg, detail, cmds)
@@ -332,14 +492,15 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 		return
 	}
 
-	s.setPendingPlan(&savedPlan{
-		ID: plan.ID, File: planPath, Created: plan.Created, Snapshot: snap,
+	s.setPendingPlan(targetID, &savedPlan{
+		ID: plan.ID, TargetID: targetID, File: planPath, Created: plan.Created, Snapshot: snap,
 		Summary: fmt.Sprintf("Adopt %s (VM %d on %s)", candidate.Name, req.VMID, candidate.Node),
 		Actions: map[string]string{candidate.Name: "adopt"},
 		Adopt:   &candidate,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":         true,
+		"target_id":     targetID,
 		"plan_id":       plan.ID,
 		"plain_summary": fmt.Sprintf("No changes: %s (VM %d) matches Proxmox and is ready to adopt.", candidate.Name, req.VMID),
 		"changes":       []planChangeView{},
@@ -364,7 +525,7 @@ func (s *Server) finishAdopt(r *http.Request, me store.User, candidate store.Mac
 	if sm.VMID > 0 {
 		vmid = sm.VMID
 	}
-	client, _, _ := s.proxmoxClient()
+	client, _, _, _ := s.proxmoxClientForTarget(m.TargetID)
 	ip := s.resolveMachineIP(m, sm, client, out)
 	_ = store.MarkMachineApplied(s.db, m.ID, vmid, ip, m.SizeSpec(), now)
 	m.VMID, m.IPResolved = vmid, ip
@@ -387,20 +548,78 @@ func (s *Server) finishAdopt(r *http.Request, me store.User, candidate store.Mac
 
 // --------------------------------------------------- state backups & restore
 
+func (s *Server) resolveTargetIDParam(r *http.Request, bodyTargetID int64) (int64, error) {
+	if bodyTargetID > 0 {
+		if _, err := store.GetProxmoxTarget(s.db, bodyTargetID); err != nil {
+			return 0, err
+		}
+		return bodyTargetID, nil
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("target_id")); raw != "" {
+		tid, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || tid <= 0 {
+			return 0, tf.CheckError("Invalid Proxmox target ID.")
+		}
+		if _, err := store.GetProxmoxTarget(s.db, tid); err != nil {
+			return 0, err
+		}
+		return tid, nil
+	}
+	return s.defaultTargetID()
+}
+
 func (s *Server) listBackups(w http.ResponseWriter, r *http.Request, me store.User) {
-	list, err := tf.ListBackups(s.tf.Dir)
+	targetID, err := s.resolveTargetIDParam(r, 0)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "There is no such Proxmox target.")
+			return
+		}
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
+	runner := s.runnerForTarget(targetID)
+	list, err := tf.ListBackups(runner.Dir)
 	if err != nil {
 		serverError(w, "list state backups", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"backups": list})
+	writeJSON(w, http.StatusOK, map[string]any{"target_id": targetID, "backups": list})
 }
 
 // previewRestore runs `terraform plan -state=<backup>` to show what restoring
 // this backup would lead to without touching the live terraform.tfstate.
 func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store.User) {
+	var req struct {
+		TargetID int64 `json:"target_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+	targetID, err := s.resolveTargetIDParam(r, req.TargetID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "There is no such Proxmox target.")
+			return
+		}
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
+	runner := s.runnerForTarget(targetID)
 	id := r.PathValue("id")
-	backupPath, err := tf.BackupPath(s.tf.Dir, id)
+	backupPath, err := tf.BackupPath(runner.Dir, id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -413,17 +632,18 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
-	if !s.tfMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Terraform job is running. Wait for it to finish.")
+	rt := s.targetState(targetID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this Proxmox target. Wait for it to finish.")
 		return
 	}
-	defer s.tfMu.Unlock()
+	defer rt.tfMu.Unlock()
 
-	if _, err := s.generateTerraform(); err != nil {
+	if _, err := s.generateTerraformForTarget(targetID); err != nil {
 		serverError(w, "write Terraform files", err)
 		return
 	}
-	plan, planPath, cmds, status, msg, detail := s.runPlan("restore-", "-state="+backupPath)
+	plan, planPath, cmds, status, msg, detail := s.runPlanForTarget(targetID, "restore-", "-state="+backupPath)
 	if status != 0 {
 		writePlanError(w, status, msg, detail, cmds)
 		return
@@ -431,6 +651,7 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 	_ = os.Remove(planPath)
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"target_id":     targetID,
 		"backup_id":     id,
 		"plain_summary": tf.PlainSummary(plan),
 		"summary":       plan.Summary,
@@ -440,18 +661,42 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request, me store.User) {
+	var req struct {
+		TargetID int64 `json:"target_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+	targetID, err := s.resolveTargetIDParam(r, req.TargetID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "There is no such Proxmox target.")
+			return
+		}
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
 	id := r.PathValue("id")
 	if err := tf.CheckBackupID(id); err != nil {
 		s.failHost(w, r, me, "terraform.restore", "state "+id, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !s.tfMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Terraform job is running. Wait for it to finish.")
+	rt := s.targetState(targetID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this Proxmox target. Wait for it to finish.")
 		return
 	}
-	defer s.tfMu.Unlock()
+	defer rt.tfMu.Unlock()
 
-	err := tf.RestoreBackup(s.tf.Dir, id, time.Now())
+	runner := s.runnerForTarget(targetID)
+	err = tf.RestoreBackup(runner.Dir, id, time.Now())
 	if errors.Is(err, fs.ErrNotExist) {
 		s.failHost(w, r, me, "terraform.restore", "state "+id, http.StatusNotFound, "There is no such state backup.")
 		return
@@ -460,8 +705,8 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request, me store.
 		serverError(w, "restore state backup", err)
 		return
 	}
-	s.clearPendingPlan()
-	s.setLastDrift(nil)
+	s.clearPendingPlan(targetID)
+	s.setLastDrift(targetID, nil)
 	s.record(r, me, "terraform.restore", "state "+id, store.ResultOK, "current state backed up before restore")
 	w.WriteHeader(http.StatusNoContent)
 }

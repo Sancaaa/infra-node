@@ -94,12 +94,12 @@ func (s *Server) loadAppliedMachineForSnap(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "This machine has not been created on Proxmox yet.")
 		return store.Machine{}, nil, false
 	}
-	client, _, err := s.proxmoxClient()
+	client, _, configured, err := s.proxmoxClientForTarget(m.TargetID)
 	if err != nil {
 		serverError(w, "read Proxmox settings", err)
 		return store.Machine{}, nil, false
 	}
-	if client == nil {
+	if !configured || client == nil {
 		writeError(w, http.StatusBadRequest, "Configure Proxmox in Settings first.")
 		return store.Machine{}, nil, false
 	}
@@ -246,17 +246,25 @@ func (s *Server) takePreChangeSnapshots(ctx context.Context, r *http.Request, me
 	if len(machines) == 0 {
 		return "", nil
 	}
-	client, _, err := s.proxmoxClient()
-	if err != nil {
-		return "", err
-	}
-	if client == nil {
-		msg := "Cannot take pre-change snapshot: configure Proxmox in Settings first."
-		s.record(r, me, "snapshot.auto", "machine "+machines[0].Name, store.ResultFailed, msg)
-		return "", errors.New(msg)
+	clients := map[int64]*tf.ProxmoxClient{}
+	for _, m := range machines {
+		if _, seen := clients[m.TargetID]; seen {
+			continue
+		}
+		client, _, configured, err := s.proxmoxClientForTarget(m.TargetID)
+		if err != nil {
+			return "", err
+		}
+		if !configured || client == nil {
+			msg := "Cannot take pre-change snapshot: configure Proxmox in Settings first."
+			s.record(r, me, "snapshot.auto", "machine "+m.Name, store.ResultFailed, msg)
+			return "", errors.New(msg)
+		}
+		clients[m.TargetID] = client
 	}
 	snapName := fmt.Sprintf("im-pre-%s-%s", actionTag, s.now().UTC().Format("20060102-150405"))
 	for _, m := range machines {
+		client := clients[m.TargetID]
 		if err := client.CreateSnapshot(ctx, m.Node, m.EffectiveKind(), m.VMID, snapName, "infra-node pre-"+actionTag, false); err != nil {
 			s.record(r, me, "snapshot.auto", "machine "+m.Name, store.ResultFailed, err.Error())
 			return "", fmt.Errorf("%s: pre-change snapshot failed: %w", m.Name, err)
