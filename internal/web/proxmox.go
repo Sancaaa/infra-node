@@ -64,15 +64,20 @@ func (s *Server) migrateLegacyProxmoxFiles() {
 
 func (s *Server) runnerForTarget(targetID int64) tf.Runner {
 	if targetID <= 0 || s.remote == nil {
-		return s.tf
+		r := s.tf
+		if s.remote != nil && r.PasswordFile == "" {
+			r.PasswordFile = tf.PasswordSecretPathForTarget(s.remote.DataDir(), 0)
+		}
+		return r
 	}
 	if targetID == 1 {
 		_ = tf.MigrateLegacyTarget(s.remote.DataDir(), 1)
 	}
 	return tf.Runner{
-		Bin:        s.tf.Bin,
-		Dir:        tf.WorkspaceDirForTarget(s.remote.DataDir(), targetID),
-		SecretFile: tf.SecretPathForTarget(s.remote.DataDir(), targetID),
+		Bin:          s.tf.Bin,
+		Dir:          tf.WorkspaceDirForTarget(s.remote.DataDir(), targetID),
+		SecretFile:   tf.SecretPathForTarget(s.remote.DataDir(), targetID),
+		PasswordFile: tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID),
 	}
 }
 
@@ -868,6 +873,7 @@ func (s *Server) deleteProxmoxTarget(w http.ResponseWriter, r *http.Request, me 
 	s.clearPendingPlan(t.ID)
 	_ = os.Remove(s.secretPathForTarget(t.ID))
 	if s.remote != nil {
+		_ = os.Remove(tf.PasswordSecretPathForTarget(s.remote.DataDir(), t.ID))
 		_ = os.RemoveAll(tf.WorkspaceDirForTarget(s.remote.DataDir(), t.ID))
 	}
 	s.deleteTargetState(t.ID)
@@ -906,10 +912,24 @@ func (s *Server) streamSecrets() []string {
 	if secret, err := tf.LoadTokenSecret(s.tf.SecretFile); err == nil {
 		add(secret)
 	}
+	if s.remote != nil {
+		if pws, err := tf.LoadLXCPasswords(tf.PasswordSecretPathForTarget(s.remote.DataDir(), 0)); err == nil {
+			for _, pw := range pws {
+				add(pw)
+			}
+		}
+	}
 	if targets, err := store.ListProxmoxTargets(s.db); err == nil {
 		for _, t := range targets {
 			if secret, err := tf.LoadTokenSecret(s.secretPathForTarget(t.ID)); err == nil {
 				add(secret)
+			}
+			if s.remote != nil {
+				if pws, err := tf.LoadLXCPasswords(tf.PasswordSecretPathForTarget(s.remote.DataDir(), t.ID)); err == nil {
+					for _, pw := range pws {
+						add(pw)
+					}
+				}
 			}
 		}
 	}

@@ -208,7 +208,8 @@ func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
 		`output "machines"`,
 		`output "vms"`,
 		`agent {`,
-		`enabled = true`,
+		`enabled = each.value.agent_enabled`,
+		`trim    = each.value.agent_trim`,
 		`username = each.value.ssh_user`,
 		`vlan_id = each.value.vlan_id > 0 ? each.value.vlan_id : null`,
 		`file_id      = each.value.vm_source == "cloud_image" ? each.value.cloud_image : null`,
@@ -333,5 +334,114 @@ func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
 		!strings.Contains(gotFiles["terraform.tfvars.example"], `"app-clone"`) ||
 		!strings.Contains(gotFiles["terraform.tfvars.example"], `"web-ct"`) {
 		t.Errorf("terraform.tfvars.example:\n%s", gotFiles["terraform.tfvars.example"])
+	}
+}
+
+func TestStage7ExpandedCapabilitiesPreviewAndSnippets(t *testing.T) {
+	dir := t.TempDir()
+	pwPath := PasswordSecretPathForTarget(dir, 2)
+	if err := SaveLXCPassword(pwPath, "app-ct", "s3cr3t-init"); err != nil {
+		t.Fatal(err)
+	}
+	if !HasLXCPasswordsFile(pwPath) {
+		t.Fatalf("expected HasLXCPasswordsFile true after save")
+	}
+	pws, err := LoadLXCPasswords(pwPath)
+	if err != nil || pws["app-ct"] != "s3cr3t-init" {
+		t.Fatalf("LoadLXCPasswords: %v %v", pws, err)
+	}
+	if err := SaveLXCPassword(pwPath, "app-ct", ""); err != nil {
+		t.Fatal(err)
+	}
+	if HasLXCPasswordsFile(pwPath) {
+		t.Fatalf("expected password file removed once last password is cleared")
+	}
+
+	lxcSpec := MachineSpec{
+		Node: "pve", PoolID: "prod", Cores: 2, Memory: 2048, Swap: 1024, DiskGB: 16,
+		Storage: "local-lvm", Bridge: "vmbr0", VLANID: 30,
+		Template: "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst",
+		IPMode:   "static", IPCIDR: "10.0.30.10/24", Gateway: "10.0.30.1",
+		DNSServers: []string{"1.1.1.1"}, OnBoot: true, Tags: []string{"web", "prod"},
+		Features: FeaturesSpec{Nesting: true, Keyctl: true, Fuse: false},
+		MountPoints: []MountPointSpec{
+			{Volume: "local-lvm", Size: "20G", Path: "/mnt/data"},
+			{Volume: "/srv/shared", Path: "/mnt/shared", ReadOnly: true},
+		},
+		ExtraNICs: []NICSpec{{Bridge: "vmbr1", VLANID: 40, IPMode: "dhcp"}},
+	}
+	vmSpec := VMSpec{
+		Node: "pve", PoolID: "prod", Cores: 4, Memory: 4096, DiskGB: 32,
+		Storage: "nvme", Bridge: "vmbr0", VLANID: 20, DiskInterface: "scsi0",
+		VMSource: "cloud_image", CloudImage: "local:import/ubuntu.qcow2",
+		SSHUser: "ubuntu", IPMode: "static", IPCIDR: "10.0.20.15/24", Gateway: "10.0.20.1",
+		DNSServers: []string{"8.8.8.8"}, OnBoot: false, Tags: []string{"db"},
+		AgentEnabled: true, AgentTrim: true, SerialConsole: true,
+		UserDataFileID: "local:snippets/db-init.yaml",
+		ExtraDisks:     []DiskSpec{{Storage: "hdd", Interface: "scsi1", SizeGB: 100}},
+		ExtraNICs:      []NICSpec{{Bridge: "vmbr2", IPMode: "static", IPCIDR: "192.168.99.5/24"}},
+	}
+
+	if err := ValidateLXCSpec("app-ct", lxcSpec); err != nil {
+		t.Fatalf("ValidateLXCSpec: %v", err)
+	}
+	if err := ValidateVMSpec("db-vm", vmSpec); err != nil {
+		t.Fatalf("ValidateVMSpec: %v", err)
+	}
+
+	files, err := Render(Input{
+		Endpoint: "https://10.0.0.2:8006", TokenID: "tf@pve!t", SSHPublicKey: "ssh-ed25519 AAAA test",
+		Machines: map[string]MachineSpec{"app-ct": lxcSpec},
+		VMs:      map[string]VMSpec{"db-vm": vmSpec},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantSub := range []string{
+		`var.lxc_passwords`,
+		`dynamic "mount_point"`,
+		`dynamic "network_interface"`,
+		`dynamic "ip_config"`,
+		`dynamic "serial_device"`,
+		`user_data_file_id = each.value.user_data_file_id != "" ? each.value.user_data_file_id : null`,
+	} {
+		if !strings.Contains(files["main.tf"], wantSub) {
+			t.Errorf("main.tf missing %q", wantSub)
+		}
+	}
+
+	hcl, tfvars, cc := RenderMachinePreview("lxc", "app-ct", &lxcSpec, nil, true, nil, "")
+	if !strings.Contains(hcl, `var.lxc_passwords["app-ct"]`) || !strings.Contains(tfvars, `"(sensitive)"`) || cc != "" {
+		t.Fatalf("unexpected LXC preview:\nHCL:\n%s\ntfvars:\n%s\ncc:%q", hcl, tfvars, cc)
+	}
+
+	vmHCL, _, vmCC := RenderMachinePreview("vm", "db-vm", nil, &vmSpec, false, []string{"curl", "htop"}, "runcmd:\n  - echo ok")
+	if !strings.Contains(vmHCL, `serial_device`) || !strings.Contains(vmCC, "#cloud-config") || !strings.Contains(vmCC, "  - curl") || !strings.Contains(vmCC, "  - echo ok") {
+		t.Fatalf("unexpected VM preview:\nHCL:\n%s\ncc:\n%s", vmHCL, vmCC)
+	}
+
+	zipBytes, err := ExportBundle(ExportInput{
+		BundleName:   "stage7-test",
+		Endpoint:     "https://10.0.0.2:8006",
+		TokenID:      "tf@pve!t",
+		Machines:     map[string]MachineSpec{"app-ct": lxcSpec},
+		VMs:          map[string]VMSpec{"db-vm": vmSpec},
+		CloudConfigs: map[string]string{"db-vm": vmCC},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSnippet := false
+	for _, f := range zr.File {
+		if f.Name == "snippets/db-vm-user-data.yaml" {
+			foundSnippet = true
+		}
+	}
+	if !foundSnippet {
+		t.Errorf("expected snippets/db-vm-user-data.yaml in ExportBundle archive")
 	}
 }

@@ -382,7 +382,7 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 // plan shows zero changes; otherwise the mismatches are returned and nothing is kept.
 func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req machineInputReq
-	if !readJSON(w, r, &req) {
+	if !readJSONLimit(w, r, &req, 32*1024) {
 		return
 	}
 	if req.VMID < 100 {

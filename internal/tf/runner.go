@@ -17,9 +17,10 @@ import (
 // Runner builds the terraform commands that run inside Dir, with arguments
 // passed separately (never through a shell).
 type Runner struct {
-	Bin        string // "terraform" by default
-	Dir        string // <data>/terraform
-	SecretFile string // <data>/secrets/proxmox.tfvars.json (0600)
+	Bin          string // "terraform" by default
+	Dir          string // <data>/terraform/targets/<id>
+	SecretFile   string // <data>/secrets/proxmox-<id>.tfvars.json (0600)
+	PasswordFile string // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
 }
 
 func NewRunner(dir, secretFile string) Runner {
@@ -44,14 +45,18 @@ func (r Runner) InitCmd() run.Command {
 	return run.New(r.Dir, r.Bin, "init", run.Extra("-input=false"), run.Extra("-no-color"))
 }
 
-// PlanCmd builds "terraform plan [extra...] -var-file=<secret> -out=<outPath>".
+// PlanCmd builds "terraform plan [extra...] -var-file=<secret> [-var-file=<passwords>] -out=<outPath>".
 // Extra flags are used for -replace=..., -refresh-only, or -state=<backup>.
 func (r Runner) PlanCmd(outPath string, flags ...string) run.Command {
 	args := []any{"plan"}
 	if len(flags) > 0 {
 		args = append(args, flags)
 	}
-	args = append(args, "-var-file="+r.SecretFile, "-out="+outPath, run.Extra("-input=false"), run.Extra("-no-color"))
+	args = append(args, "-var-file="+r.SecretFile)
+	if r.PasswordFile != "" && HasLXCPasswordsFile(r.PasswordFile) {
+		args = append(args, "-var-file="+r.PasswordFile)
+	}
+	args = append(args, "-out="+outPath, run.Extra("-input=false"), run.Extra("-no-color"))
 	return run.New(r.Dir, r.Bin, args...)
 }
 

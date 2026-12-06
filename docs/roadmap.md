@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), and Stage 6 (OD-46 Multi-Target Proxmox, Extended Discovery & Global Defaults) are implemented (awaiting owner verification of Stage 6). Next planned milestone: OD-46 Stage 7 — Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform.**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Stage 6 (OD-46 Multi-Target Proxmox, Extended Discovery & Global Defaults), and Stage 7 (OD-46 Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform) are implemented (awaiting owner verification of Stages 6–7). Next planned milestone: OD-46 Stage 8 — Custom Blueprints (Mini Foundry), Guardrail Rules & Policy Campaigns.**
 
 ---
 
@@ -402,13 +402,13 @@ Adapts the highest-value self-service patterns from Resourcely (Guided Blueprint
 - An existing single-target installation migrates cleanly with zero lost state or credentials.
 
 ### Stage 7 — Redesigned Blueprints UX, Live HCL Preview & Expanded Terraform Capabilities
-- [ ] **Guided Create / Edit Machine UX (`web/static/blueprints.js`):**
+- [x] **Guided Create / Edit Machine UX (`web/static/blueprints.js`):**
   - Replace the single long modal with a structured, less-cluttered flow:
     1. **Target & Blueprint** selection (Proxmox Target + `LXC Container`, `QEMU VM (Cloud-Init)`, or saved Custom Blueprint).
     2. **Essential** inputs (Name, Node, Pool, Template/Image, Size, Bridge + DHCP/Static IP, SSH Access, Ansible Groups + Auto-configure).
     3. Collapsible **Advanced** section (swap, LXC features, extra mounts/disks, extra NICs, VLAN, DNS, tags, cloud-init packages/user-data, `on_boot`).
   - Add a **Live Terraform Preview & Guardrails** pane (mirroring the Ansible Task Builder's live YAML preview) showing the exact rendered HCL/`tfvars` and real-time Pass/Warn/Block guardrail feedback as the user types, plus a one-click copy/learn view.
-- [ ] **Expanded `bpg/proxmox` Terraform Capabilities:**
+- [x] **Expanded `bpg/proxmox` Terraform Capabilities:**
   - **LXC enhancements:** optional `pool_id`, configurable `swap` MB, LXC `features` (`nesting`, `keyctl`, `fuse`), additional `mount_point` entries (volume/bind), `tags`, and optional initial `password` alongside the dashboard's `ssh_public_key` (matching real-world lab/praktikum `.tf` configs).
   - **QEMU VM enhancements:** optional `pool_id`, multiple disks, multiple network interfaces (with per-NIC bridge/VLAN), `tags`, cloud-init `packages` / custom `user_data` snippet support, serial console, and QEMU Guest Agent options.
   - **Lifecycle & Export parity:** extend `Resize`, `Drift check`, `Adopt`, `Topology`, and standalone `.zip` `.tf` export to handle every new field cleanly without breaking existing machines.

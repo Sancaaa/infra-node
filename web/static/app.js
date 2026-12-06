@@ -2437,6 +2437,7 @@ function renderDiscovery(d) {
   const templates = (d.templates || []).map((t) => t.node + ': ' + t.volid);
   const vmTemplates = (d.vm_templates || []).map((t) => t.node + ': ' + t.vmid + (t.name ? ' (' + t.name + ')' : ''));
   const cloudImages = (d.cloud_images || []).map((c) => c.node + ': ' + c.volid);
+  const snippets = (d.snippets || []).map((s) => s.node + ': ' + s.volid);
   return h('div', { class: 'me-gap' },
     factRows([
       ['Proxmox VE', d.version || '—'],
@@ -2450,6 +2451,7 @@ function renderDiscovery(d) {
       ['LXC templates', templates.length ? templates.map((t) => h('div', { class: 'mono' }, t)) : 'None found (download a container template in Proxmox)'],
       ['VM templates (QEMU)', vmTemplates.length ? vmTemplates.map((t) => h('div', { class: 'mono' }, t)) : 'None found (convert a VM to template in Proxmox)'],
       ['Cloud images', cloudImages.length ? cloudImages.map((c) => h('div', { class: 'mono' }, c)) : 'None found in import/iso storage'],
+      ['Cloud-init snippets', snippets.length ? snippets.map((s) => h('div', { class: 'mono' }, s)) : 'None found in snippets storage'],
     ]));
 }
 
@@ -2903,6 +2905,7 @@ const ACTION_TEXT = {
   'proxmox.target.delete': 'Remove Proxmox target',
   'machines.manage': 'Manage machines',
   'machine.create': 'Create machine',
+  'machine.edit': 'Edit machine',
   'machine.resize': 'Resize machine',
   'machine.remove': 'Remove machine',
   'machine.cancel': 'Revert machine changes',
@@ -3888,8 +3891,10 @@ function machineRow(m, showTarget) {
   const kindTag = h('span', { class: 'tag bp-kind' }, isVM ? 'VM' : 'LXC');
   const metaParts = [];
   if (m.vm_id) metaParts.push((isVM ? 'VM ' : 'CT ') + m.vm_id);
+  if (m.extra && m.extra.pool_id) metaParts.push('pool ' + m.extra.pool_id);
   if (isVM && m.extra && m.extra.ssh_user) metaParts.push(m.extra.ssh_user);
-  if (isVM && m.extra && m.extra.vlan_id) metaParts.push('VLAN ' + m.extra.vlan_id);
+  if (m.extra && m.extra.vlan_id) metaParts.push('VLAN ' + m.extra.vlan_id);
+  if (m.extra && Array.isArray(m.extra.tags) && m.extra.tags.length) metaParts.push('#' + m.extra.tags.join(', #'));
 
   return h('tr', {},
     h('td', { class: 'name' }, m.name, kindTag, metaParts.length ? h('div', { class: 'sub num' }, metaParts.join(' · ')) : null),
@@ -3905,6 +3910,7 @@ function machineRow(m, showTarget) {
       canOperate() && m.applied_at > 0 && m.vm_id > 0 && m.real_status === 'stopped' && { label: 'Start', run: () => powerMachine(m, 'start') },
       canOperate() && m.applied_at > 0 && m.vm_id > 0 && m.real_status === 'running' && { label: 'Stop', danger: true, run: () => powerMachine(m, 'stop') },
       m.applied_at > 0 && m.vm_id > 0 && { label: 'Snapshots…', run: () => machineSnapshotsDialog(m) },
+      isAdmin() && !m.pending_delete && { label: 'Edit…', run: () => editMachineDialog(m) },
       isAdmin() && !m.pending_delete && { label: 'Resize…', run: () => resizeMachineDialog(m) },
       isAdmin() && m.applied_at > 0 && !m.pending_delete && { label: 'Rebuild…', danger: true, run: () => rebuildMachineDialog(m) },
       isAdmin() && { label: 'Export .zip', run: () => downloadExport('/api/machines/' + m.id + '/export', 'terraform-' + m.name + '.zip') },

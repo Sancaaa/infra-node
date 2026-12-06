@@ -401,17 +401,29 @@ type DriftDetail struct {
 
 func driftAttrLabel(path string) string {
 	switch path {
+	case "pool_id":
+		return "resource pool"
+	case "tags":
+		return "tags"
+	case "start_on_boot", "on_boot":
+		return "start on boot"
 	case "memory[0].dedicated":
 		return "memory"
+	case "memory[0].swap":
+		return "swap"
 	case "cpu[0].cores":
 		return "CPU"
 	case "disk[0].size":
 		return "disk"
 	case "disk[0].datastore_id":
 		return "storage"
+	case "agent[0].enabled":
+		return "QEMU guest agent"
+	case "agent[0].trim":
+		return "QEMU guest agent trim"
 	case "network_interface[0].bridge", "network_device[0].bridge":
 		return "bridge"
-	case "network_device[0].vlan_id":
+	case "network_interface[0].vlan_id", "network_device[0].vlan_id":
 		return "VLAN"
 	}
 	return path

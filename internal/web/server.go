@@ -241,6 +241,8 @@ func (s *Server) routes() []route {
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},
+		{pattern: "POST /api/machines/preview", action: ActionManageMachines, handle: s.previewMachine},
+		{pattern: "POST /api/machines/{id}/edit", action: ActionManageMachines, handle: s.editMachine},
 		{pattern: "GET /api/machines/{id}/export", action: ActionManageMachines, handle: s.exportMachine},
 		{pattern: "POST /api/machines/{id}/resize", action: ActionManageMachines, handle: s.resizeMachine},
 		{pattern: "POST /api/machines/{id}/remove", action: ActionManageMachines, handle: s.removeMachine},

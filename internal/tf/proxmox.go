@@ -38,6 +38,9 @@ var (
 	pveIdentRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	templateRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:vztmpl/[A-Za-z0-9._+-]{1,200}$`)
 	cloudImageRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:(import|iso)/[A-Za-z0-9._+-]{1,200}\.(?i:qcow2|img|raw)$`)
+	snippetRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:snippets/[A-Za-z0-9._+-]{1,200}$`)
+	mountSizeRe     = regexp.MustCompile(`^[1-9][0-9]{0,5}[MG]$`)
+	cloudPkgRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]{0,63}$`)
 	sshUserRe       = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
 	diskInterfaceRe = regexp.MustCompile(`^(scsi([0-9]|[12][0-9]|30)|virtio([0-9]|1[0-5])|sata[0-5])$`)
 	snapshotNameRe  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,39}$`)
@@ -243,6 +246,100 @@ func CheckIPConfig(mode, cidr, gateway string) (cleanCIDR, cleanIP, cleanGW stri
 	return cleanCIDR, cleanIP, cleanGW, nil
 }
 
+func CheckSnippetID(volid string) error {
+	s := strings.TrimSpace(volid)
+	if s == "" {
+		return nil
+	}
+	if !snippetRe.MatchString(s) || strings.Contains(s, "..") {
+		return CheckError("User-data snippet ID must look like local:snippets/cloud-init.yaml.")
+	}
+	return nil
+}
+
+func CheckSwapMB(swap int) error {
+	if swap < 0 || swap > 262144 {
+		return CheckError("Swap must be between 0 MB and 262144 MB.")
+	}
+	return nil
+}
+
+func CheckInitialPassword(pw string) error {
+	if pw == "" {
+		return nil
+	}
+	if len(pw) > 128 || strings.ContainsAny(pw, "\r\n\x00") {
+		return CheckError("Initial password must be at most 128 characters on a single line.")
+	}
+	return nil
+}
+
+func CheckTagsList(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	joined, err := CheckTags(strings.Join(in, ","))
+	if err != nil {
+		return nil, err
+	}
+	if joined == "" {
+		return nil, nil
+	}
+	return strings.Split(joined, ","), nil
+}
+
+func CheckCloudInitPackages(in []string) ([]string, error) {
+	if len(in) > 32 {
+		return nil, CheckError("Specify at most 32 cloud-init packages.")
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range in {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" {
+			continue
+		}
+		if !cloudPkgRe.MatchString(pkg) {
+			return nil, CheckError("Invalid cloud-init package name: " + pkg)
+		}
+		if !seen[pkg] {
+			seen[pkg] = true
+			out = append(out, pkg)
+		}
+	}
+	return out, nil
+}
+
+func CheckMountPath(path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" || p == "/" || !strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.ContainsAny(p, " \t\r\n\x00") {
+		return CheckError("Mount path must be an absolute path inside the container (such as /mnt/data).")
+	}
+	return nil
+}
+
+func CheckMountPoint(volume, size, path string) (cleanVol, cleanSize, cleanPath string, isBind bool, err error) {
+	cleanVol = strings.TrimSpace(volume)
+	cleanSize = strings.ToUpper(strings.TrimSpace(size))
+	cleanPath = strings.TrimSpace(path)
+	if err := CheckMountPath(cleanPath); err != nil {
+		return "", "", "", false, err
+	}
+	if strings.HasPrefix(cleanVol, "/") {
+		if cleanVol == "/" || strings.Contains(cleanVol, "..") || strings.ContainsAny(cleanVol, " \t\r\n\x00") {
+			return "", "", "", true, CheckError("Bind mount host path must be an absolute path without '..'.")
+		}
+		return cleanVol, "", cleanPath, true, nil
+	}
+	if err := CheckIdent(cleanVol, "mount point storage"); err != nil {
+		return "", "", "", false, err
+	}
+	if !mountSizeRe.MatchString(cleanSize) {
+		return "", "", "", false, CheckError("Storage mount point size must look like 10G or 512M.")
+	}
+	return cleanVol, cleanSize, cleanPath, false, nil
+}
+
 // ---------------------------------------------------------------- secret file
 
 // SecretPath is the legacy single-target Proxmox secret path (kept for
@@ -257,6 +354,67 @@ func SecretPathForTarget(dataDir string, targetID int64) string {
 		return SecretPath(dataDir)
 	}
 	return filepath.Join(dataDir, "secrets", fmt.Sprintf("proxmox-%d.tfvars.json", targetID))
+}
+
+// PasswordSecretPathForTarget returns the 0600 ephemeral LXC initial-password
+// tfvars file for targetID (only exists while unapplied containers have an
+// initial password pending creation).
+func PasswordSecretPathForTarget(dataDir string, targetID int64) string {
+	if targetID <= 0 {
+		return filepath.Join(dataDir, "secrets", "proxmox-passwords.tfvars.json")
+	}
+	return filepath.Join(dataDir, "secrets", fmt.Sprintf("proxmox-%d-passwords.tfvars.json", targetID))
+}
+
+func LoadLXCPasswords(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read lxc passwords secret: %w", err)
+	}
+	var doc struct {
+		Passwords map[string]string `json:"lxc_passwords"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse lxc passwords secret: %w", err)
+	}
+	if doc.Passwords == nil {
+		return map[string]string{}, nil
+	}
+	return doc.Passwords, nil
+}
+
+func SaveLXCPassword(path, machineName, password string) error {
+	if err := CheckInitialPassword(password); err != nil {
+		return err
+	}
+	cur, err := LoadLXCPasswords(path)
+	if err != nil {
+		return err
+	}
+	if password == "" {
+		delete(cur, machineName)
+	} else {
+		cur[machineName] = password
+	}
+	if len(cur) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.MarshalIndent(map[string]any{"lxc_passwords": cur}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, append(raw, '\n'))
+}
+
+func HasLXCPasswordsFile(path string) bool {
+	m, err := LoadLXCPasswords(path)
+	return err == nil && len(m) > 0
 }
 
 // WorkspaceDirForTarget returns the isolated Terraform workspace directory for targetID.
@@ -514,6 +672,7 @@ type Discovery struct {
 	Templates   []ProxmoxTemplate   `json:"templates"`
 	VMTemplates []ProxmoxVMTemplate `json:"vm_templates"`
 	CloudImages []ProxmoxTemplate   `json:"cloud_images"`
+	Snippets    []ProxmoxTemplate   `json:"snippets,omitempty"`
 	NextVMID    int                 `json:"next_vmid,omitempty"`
 	CheckedAt   int64               `json:"checked_at"`
 }
@@ -604,6 +763,7 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 		Storages: []ProxmoxStorage{}, VMStorages: []ProxmoxStorage{}, AllStorages: []ProxmoxStorage{},
 		Bridges: []ProxmoxBridge{}, Templates: []ProxmoxTemplate{},
 		VMTemplates: []ProxmoxVMTemplate{}, CloudImages: []ProxmoxTemplate{},
+		Snippets:  []ProxmoxTemplate{},
 		CheckedAt: time.Now().Unix(),
 	}
 
@@ -708,6 +868,18 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 						}
 					}
 				}
+				if hasContent(st.Content, "snippets") {
+					var items []struct {
+						VolID string `json:"volid"`
+					}
+					if c.doJSON(ctx, http.MethodGet, "/nodes/"+nodeEsc+"/storage/"+url.PathEscape(st.Storage)+"/content?content=snippets", nil, &items) == nil {
+						for _, item := range items {
+							if CheckSnippetID(item.VolID) == nil {
+								d.Snippets = append(d.Snippets, ProxmoxTemplate{Node: rn.Node, VolID: item.VolID})
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -763,6 +935,7 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 	}
 	sort.Slice(d.Templates, func(i, j int) bool { return d.Templates[i].Node+d.Templates[i].VolID < d.Templates[j].Node+d.Templates[j].VolID })
 	sort.Slice(d.CloudImages, func(i, j int) bool { return d.CloudImages[i].Node+d.CloudImages[i].VolID < d.CloudImages[j].Node+d.CloudImages[j].VolID })
+	sort.Slice(d.Snippets, func(i, j int) bool { return d.Snippets[i].Node+d.Snippets[i].VolID < d.Snippets[j].Node+d.Snippets[j].VolID })
 	sort.Slice(d.VMTemplates, func(i, j int) bool {
 		if d.VMTemplates[i].Node != d.VMTemplates[j].Node {
 			return d.VMTemplates[i].Node < d.VMTemplates[j].Node

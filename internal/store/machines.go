@@ -20,22 +20,70 @@ const (
 	MachineKindVM  = "vm"
 )
 
-// MachineExtra holds blueprint and QEMU VM parameters stored in machines.extra_json.
+type LXCFeatures struct {
+	Nesting *bool `json:"nesting,omitempty"`
+	Keyctl  bool  `json:"keyctl,omitempty"`
+	Fuse    bool  `json:"fuse,omitempty"`
+}
+
+type LXCMountPoint struct {
+	Volume   string `json:"volume"`
+	Size     string `json:"size,omitempty"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+}
+
+type ExtraNIC struct {
+	Bridge  string `json:"bridge"`
+	VLANID  int    `json:"vlan_id,omitempty"`
+	IPMode  string `json:"ip_mode,omitempty"` // "dhcp" | "static"
+	IPCIDR  string `json:"ip_cidr,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
+}
+
+type ExtraDisk struct {
+	Storage   string `json:"storage"`
+	Interface string `json:"interface"`
+	SizeGB    int    `json:"size_gb"`
+}
+
+// MachineExtra holds blueprint, LXC, and QEMU VM parameters stored in machines.extra_json.
 type MachineExtra struct {
-	Blueprint     string   `json:"blueprint,omitempty"`
-	VMSource      string   `json:"vm_source,omitempty"`       // "clone" | "cloud_image"
-	TemplateVMID  int      `json:"template_vm_id,omitempty"`  // source VM template ID when vm_source == "clone"
-	CloudImage    string   `json:"cloud_image,omitempty"`     // volid when vm_source == "cloud_image"
-	SSHUser       string   `json:"ssh_user,omitempty"`        // cloud-init SSH user (e.g. ubuntu, debian)
-	VLANID        int      `json:"vlan_id,omitempty"`         // optional VLAN tag (1-4094)
-	DiskInterface string   `json:"disk_interface,omitempty"`  // e.g. scsi0, virtio0
-	DNSServers    []string `json:"dns_servers,omitempty"`     // optional cloud-init DNS servers
+	Blueprint          string          `json:"blueprint,omitempty"`
+	PoolID             string          `json:"pool_id,omitempty"`
+	Tags               []string        `json:"tags,omitempty"`
+	OnBoot             *bool           `json:"on_boot,omitempty"`
+	SwapMB             *int            `json:"swap_mb,omitempty"`
+	Features           *LXCFeatures    `json:"features,omitempty"`
+	MountPoints        []LXCMountPoint `json:"mount_points,omitempty"`
+	HasInitialPassword bool            `json:"has_initial_password,omitempty"`
+	ConfigPending      bool            `json:"config_pending,omitempty"`
+	VMSource           string          `json:"vm_source,omitempty"`       // "clone" | "cloud_image"
+	TemplateVMID       int             `json:"template_vm_id,omitempty"`  // source VM template ID when vm_source == "clone"
+	CloudImage         string          `json:"cloud_image,omitempty"`     // volid when vm_source == "cloud_image"
+	SSHUser            string          `json:"ssh_user,omitempty"`        // cloud-init SSH user (e.g. ubuntu, debian)
+	VLANID             int             `json:"vlan_id,omitempty"`         // optional VLAN tag (1-4094)
+	DiskInterface      string          `json:"disk_interface,omitempty"`  // e.g. scsi0, virtio0
+	DNSServers         []string        `json:"dns_servers,omitempty"`     // optional DNS servers
+	ExtraDisks         []ExtraDisk     `json:"extra_disks,omitempty"`
+	ExtraNICs          []ExtraNIC      `json:"extra_nics,omitempty"`
+	AgentEnabled       *bool           `json:"agent_enabled,omitempty"`
+	AgentTrim          bool            `json:"agent_trim,omitempty"`
+	SerialConsole      bool            `json:"serial_console,omitempty"`
+	UserDataFileID     string          `json:"user_data_file_id,omitempty"`
+	CloudInitPackages  []string        `json:"cloud_init_packages,omitempty"`
+	UserData           string          `json:"user_data,omitempty"`
 }
 
 func (e MachineExtra) isZero() bool {
-	return e.Blueprint == "" && e.VMSource == "" && e.TemplateVMID == 0 &&
-		e.CloudImage == "" && e.SSHUser == "" && e.VLANID == 0 &&
-		e.DiskInterface == "" && len(e.DNSServers) == 0
+	return e.Blueprint == "" && e.PoolID == "" && len(e.Tags) == 0 &&
+		e.OnBoot == nil && e.SwapMB == nil && e.Features == nil &&
+		len(e.MountPoints) == 0 && !e.HasInitialPassword && !e.ConfigPending &&
+		e.VMSource == "" && e.TemplateVMID == 0 && e.CloudImage == "" &&
+		e.SSHUser == "" && e.VLANID == 0 && e.DiskInterface == "" &&
+		len(e.DNSServers) == 0 && len(e.ExtraDisks) == 0 && len(e.ExtraNICs) == 0 &&
+		e.AgentEnabled == nil && !e.AgentTrim && !e.SerialConsole &&
+		e.UserDataFileID == "" && len(e.CloudInitPackages) == 0 && e.UserData == ""
 }
 
 // Machine is a Proxmox LXC container or QEMU VM managed by Terraform (IM7, OD-43, OD-46).
@@ -101,8 +149,41 @@ func (m Machine) StaticIP() string {
 	return ip
 }
 
+func (m Machine) EffectiveOnBoot() bool {
+	if m.Extra.OnBoot != nil {
+		return *m.Extra.OnBoot
+	}
+	return true
+}
+
+func (m Machine) EffectiveSwapMB() int {
+	if m.Extra.SwapMB != nil {
+		return *m.Extra.SwapMB
+	}
+	return 512
+}
+
+func (m Machine) EffectiveFeatures() (nesting, keyctl, fuse bool) {
+	nesting = true
+	if m.Extra.Features != nil {
+		if m.Extra.Features.Nesting != nil {
+			nesting = *m.Extra.Features.Nesting
+		}
+		keyctl = m.Extra.Features.Keyctl
+		fuse = m.Extra.Features.Fuse
+	}
+	return nesting, keyctl, fuse
+}
+
+func (m Machine) EffectiveAgentEnabled() bool {
+	if m.Extra.AgentEnabled != nil {
+		return *m.Extra.AgentEnabled
+	}
+	return true
+}
+
 func (m Machine) HasPendingChange() bool {
-	return m.AppliedAt == 0 || m.PendingDelete || m.SizeSpec() != m.AppliedSpec
+	return m.AppliedAt == 0 || m.PendingDelete || m.SizeSpec() != m.AppliedSpec || m.Extra.ConfigPending
 }
 
 const machineColumns = `id, target_id, name, kind, node, vm_id, cores, memory_mb, disk_gb,
@@ -313,6 +394,37 @@ func HostMachineMap(db *sql.DB) (map[int64]MachineRef, error) {
 	return out, rows.Err()
 }
 
+func UpdateMachine(db *sql.DB, m Machine) error {
+	if m.GroupIDs == nil {
+		m.GroupIDs = []int64{}
+	}
+	m.Kind = m.EffectiveKind()
+	extraJSON := ""
+	if !m.Extra.isZero() {
+		raw, err := json.Marshal(m.Extra)
+		if err != nil {
+			return fmt.Errorf("encode machine extra: %w", err)
+		}
+		extraJSON = string(raw)
+	}
+	groupJSON, _ := json.Marshal(m.GroupIDs)
+	res, err := db.Exec(`UPDATE machines SET
+		target_id = ?, name = ?, kind = ?, node = ?, cores = ?, memory_mb = ?, disk_gb = ?,
+		storage = ?, bridge = ?, template = ?, ip_mode = ?, ip_cidr = ?, gateway = ?,
+		auto_configure = ?, group_ids = ?, extra_json = ?
+		WHERE id = ?`,
+		m.TargetID, m.Name, m.Kind, m.Node, m.Cores, m.MemoryMB, m.DiskGB,
+		m.Storage, m.Bridge, m.Template, m.IPMode, m.IPCIDR, m.Gateway,
+		b2i(m.AutoConfigure), string(groupJSON), extraJSON, m.ID)
+	if isUniqueViolation(err) {
+		return ErrMachineNameTaken
+	}
+	if err != nil {
+		return fmt.Errorf("update the machine: %w", err)
+	}
+	return expectRow(res)
+}
+
 func UpdateMachineSize(db *sql.DB, id int64, cores, memoryMB, diskGB int) error {
 	res, err := db.Exec(`UPDATE machines SET cores = ?, memory_mb = ?, disk_gb = ? WHERE id = ?`, cores, memoryMB, diskGB, id)
 	if err != nil {
@@ -331,7 +443,16 @@ func RevertMachine(db *sql.DB, id int64) error {
 	if _, err := fmt.Sscanf(m.AppliedSpec, "%d:%d:%d", &cores, &mem, &disk); err != nil {
 		return errors.New("This machine has never been applied yet.")
 	}
-	res, err := db.Exec(`UPDATE machines SET cores = ?, memory_mb = ?, disk_gb = ?, pending_delete = 0 WHERE id = ?`, cores, mem, disk, id)
+	extraJSON := m.ExtraJSON
+	if m.Extra.ConfigPending {
+		m.Extra.ConfigPending = false
+		if m.Extra.isZero() {
+			extraJSON = ""
+		} else if raw, jerr := json.Marshal(m.Extra); jerr == nil {
+			extraJSON = string(raw)
+		}
+	}
+	res, err := db.Exec(`UPDATE machines SET cores = ?, memory_mb = ?, disk_gb = ?, extra_json = ?, pending_delete = 0 WHERE id = ?`, cores, mem, disk, extraJSON, id)
 	if err != nil {
 		return fmt.Errorf("revert the machine: %w", err)
 	}
@@ -347,6 +468,23 @@ func SetMachinePendingDelete(db *sql.DB, id int64, pending bool) error {
 }
 
 func MarkMachineApplied(db *sql.DB, id int64, vmID int, ipResolved, appliedSpec string, at time.Time) error {
+	m, err := GetMachine(db, id)
+	if err == nil && (m.Extra.ConfigPending || m.Extra.HasInitialPassword) {
+		m.Extra.ConfigPending = false
+		m.Extra.HasInitialPassword = false
+		extraJSON := ""
+		if !m.Extra.isZero() {
+			if raw, jerr := json.Marshal(m.Extra); jerr == nil {
+				extraJSON = string(raw)
+			}
+		}
+		res, err := db.Exec(`UPDATE machines SET vm_id = ?, ip_resolved = ?, applied_spec = ?, applied_at = ?, pending_delete = 0, extra_json = ? WHERE id = ?`,
+			vmID, ipResolved, appliedSpec, at.Unix(), extraJSON, id)
+		if err != nil {
+			return fmt.Errorf("record the applied machine: %w", err)
+		}
+		return expectRow(res)
+	}
 	res, err := db.Exec(`UPDATE machines SET vm_id = ?, ip_resolved = ?, applied_spec = ?, applied_at = ?, pending_delete = 0 WHERE id = ?`,
 		vmID, ipResolved, appliedSpec, at.Unix(), id)
 	if err != nil {

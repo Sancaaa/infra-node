@@ -216,30 +216,110 @@ func (s *Server) generateTerraformWithForTarget(targetID int64, extra *store.Mac
 	return hex.EncodeToString(h[:]), nil
 }
 
+func copyStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func toExtraNICSpecs(in []store.ExtraNIC) []tf.NICSpec {
+	if len(in) == 0 {
+		return []tf.NICSpec{}
+	}
+	out := make([]tf.NICSpec, 0, len(in))
+	for _, n := range in {
+		mode := strings.ToLower(strings.TrimSpace(n.IPMode))
+		if mode == "" {
+			mode = "dhcp"
+		}
+		out = append(out, tf.NICSpec{
+			Bridge:  strings.TrimSpace(n.Bridge),
+			VLANID:  n.VLANID,
+			IPMode:  mode,
+			IPCIDR:  strings.TrimSpace(n.IPCIDR),
+			Gateway: strings.TrimSpace(n.Gateway),
+		})
+	}
+	return out
+}
+
 func toLXCSpec(m store.Machine) tf.MachineSpec {
+	nesting, keyctl, fuse := m.EffectiveFeatures()
+	mps := make([]tf.MountPointSpec, 0, len(m.Extra.MountPoints))
+	for _, mp := range m.Extra.MountPoints {
+		mps = append(mps, tf.MountPointSpec{
+			Volume:   strings.TrimSpace(mp.Volume),
+			Size:     strings.ToUpper(strings.TrimSpace(mp.Size)),
+			Path:     strings.TrimSpace(mp.Path),
+			ReadOnly: mp.ReadOnly,
+		})
+	}
 	return tf.MachineSpec{
-		Node: m.Node, Cores: m.Cores, Memory: m.MemoryMB, DiskGB: m.DiskGB,
-		Storage: m.Storage, Bridge: m.Bridge, Template: m.Template,
-		OSType: tf.InferOSType(m.Template), IPMode: m.IPMode, IPCIDR: m.IPCIDR, Gateway: m.Gateway,
+		Node:        m.Node,
+		PoolID:      strings.TrimSpace(m.Extra.PoolID),
+		Cores:       m.Cores,
+		Memory:      m.MemoryMB,
+		Swap:        m.EffectiveSwapMB(),
+		DiskGB:      m.DiskGB,
+		Storage:     m.Storage,
+		Bridge:      m.Bridge,
+		VLANID:      m.Extra.VLANID,
+		Template:    m.Template,
+		OSType:      tf.InferOSType(m.Template),
+		IPMode:      m.IPMode,
+		IPCIDR:      m.IPCIDR,
+		Gateway:     m.Gateway,
+		DNSServers:  copyStringSlice(m.Extra.DNSServers),
+		OnBoot:      m.EffectiveOnBoot(),
+		Tags:        copyStringSlice(m.Extra.Tags),
+		Features:    tf.FeaturesSpec{Nesting: nesting, Keyctl: keyctl, Fuse: fuse},
+		MountPoints: mps,
+		ExtraNICs:   toExtraNICSpecs(m.Extra.ExtraNICs),
 	}
 }
 
 func toVMSpec(m store.Machine) tf.VMSpec {
-	dns := m.Extra.DNSServers
-	if dns == nil {
-		dns = []string{}
-	}
 	iface := m.Extra.DiskInterface
 	if iface == "" {
 		iface = "scsi0"
 	}
+	disks := make([]tf.DiskSpec, 0, len(m.Extra.ExtraDisks))
+	for _, d := range m.Extra.ExtraDisks {
+		disks = append(disks, tf.DiskSpec{
+			Storage:   strings.TrimSpace(d.Storage),
+			Interface: strings.TrimSpace(d.Interface),
+			SizeGB:    d.SizeGB,
+		})
+	}
 	return tf.VMSpec{
-		Node: m.Node, Cores: m.Cores, Memory: m.MemoryMB, DiskGB: m.DiskGB,
-		Storage: m.Storage, Bridge: m.Bridge, VLANID: m.Extra.VLANID,
-		DiskInterface: iface, VMSource: m.Extra.VMSource,
-		TemplateVMID: m.Extra.TemplateVMID, CloudImage: m.Extra.CloudImage,
-		SSHUser: m.EffectiveSSHUser(), IPMode: m.IPMode, IPCIDR: m.IPCIDR,
-		Gateway: m.Gateway, DNSServers: dns,
+		Node:           m.Node,
+		PoolID:         strings.TrimSpace(m.Extra.PoolID),
+		Cores:          m.Cores,
+		Memory:         m.MemoryMB,
+		DiskGB:         m.DiskGB,
+		Storage:        m.Storage,
+		Bridge:         m.Bridge,
+		VLANID:         m.Extra.VLANID,
+		DiskInterface:  iface,
+		VMSource:       m.Extra.VMSource,
+		TemplateVMID:   m.Extra.TemplateVMID,
+		CloudImage:     m.Extra.CloudImage,
+		SSHUser:        m.EffectiveSSHUser(),
+		IPMode:         m.IPMode,
+		IPCIDR:         m.IPCIDR,
+		Gateway:        m.Gateway,
+		DNSServers:     copyStringSlice(m.Extra.DNSServers),
+		OnBoot:         m.EffectiveOnBoot(),
+		Tags:           copyStringSlice(m.Extra.Tags),
+		AgentEnabled:   m.EffectiveAgentEnabled(),
+		AgentTrim:      m.Extra.AgentTrim,
+		SerialConsole:  m.Extra.SerialConsole,
+		UserDataFileID: strings.TrimSpace(m.Extra.UserDataFileID),
+		ExtraDisks:     disks,
+		ExtraNICs:      toExtraNICSpecs(m.Extra.ExtraNICs),
 	}
 }
 
@@ -482,31 +562,107 @@ func (s *Server) loadMachine(w http.ResponseWriter, r *http.Request) (store.Mach
 }
 
 type machineInputReq struct {
-	TargetID      int64               `json:"target_id"`
-	Kind          string              `json:"kind"`
-	Name          string              `json:"name"`
-	Node          string              `json:"node"`
-	VMID          int                 `json:"vmid"`
-	Cores         int                 `json:"cores"`
-	MemoryMB      int                 `json:"memory_mb"`
-	DiskGB        int                 `json:"disk_gb"`
-	Storage       string              `json:"storage"`
-	Bridge        string              `json:"bridge"`
-	Template      string              `json:"template"`
-	IPMode        string              `json:"ip_mode"`
-	IPCIDR        string              `json:"ip_cidr"`
-	Gateway       string              `json:"gateway"`
-	AutoConfigure bool                `json:"auto_configure"`
-	GroupIDs      []int64             `json:"group_ids"`
-	Extra         *store.MachineExtra `json:"extra"`
-	Blueprint     string              `json:"blueprint"`
-	VMSource      string              `json:"vm_source"`
-	TemplateVMID  int                 `json:"template_vm_id"`
-	CloudImage    string              `json:"cloud_image"`
-	SSHUser       string              `json:"ssh_user"`
-	VLANID        int                 `json:"vlan_id"`
-	DiskInterface string              `json:"disk_interface"`
-	DNSServers    []string            `json:"dns_servers"`
+	TargetID          int64                 `json:"target_id"`
+	Kind              string                `json:"kind"`
+	Name              string                `json:"name"`
+	Node              string                `json:"node"`
+	VMID              int                   `json:"vmid"`
+	Cores             int                   `json:"cores"`
+	MemoryMB          int                   `json:"memory_mb"`
+	DiskGB            int                   `json:"disk_gb"`
+	Storage           string                `json:"storage"`
+	Bridge            string                `json:"bridge"`
+	Template          string                `json:"template"`
+	IPMode            string                `json:"ip_mode"`
+	IPCIDR            string                `json:"ip_cidr"`
+	Gateway           string              `json:"gateway"`
+	AutoConfigure     bool                  `json:"auto_configure"`
+	GroupIDs          []int64               `json:"group_ids"`
+	Extra             *store.MachineExtra   `json:"extra"`
+	Blueprint         string                `json:"blueprint"`
+	PoolID            string                `json:"pool_id"`
+	Tags              []string              `json:"tags"`
+	OnBoot            *bool                 `json:"on_boot"`
+	SwapMB            *int                  `json:"swap_mb"`
+	Features          *store.LXCFeatures    `json:"features"`
+	MountPoints       []store.LXCMountPoint `json:"mount_points"`
+	InitialPassword   string                `json:"initial_password"`
+	VMSource          string                `json:"vm_source"`
+	TemplateVMID      int                   `json:"template_vm_id"`
+	CloudImage        string                `json:"cloud_image"`
+	SSHUser           string                `json:"ssh_user"`
+	VLANID            int                   `json:"vlan_id"`
+	DiskInterface     string                `json:"disk_interface"`
+	DNSServers        []string              `json:"dns_servers"`
+	ExtraDisks        []store.ExtraDisk     `json:"extra_disks"`
+	ExtraNICs         []store.ExtraNIC      `json:"extra_nics"`
+	AgentEnabled      *bool                 `json:"agent_enabled"`
+	AgentTrim         bool                  `json:"agent_trim"`
+	SerialConsole     bool                  `json:"serial_console"`
+	UserDataFileID    string                `json:"user_data_file_id"`
+	CloudInitPackages []string              `json:"cloud_init_packages"`
+	UserData          string                `json:"user_data"`
+}
+
+func cleanExtraNICsInput(nics []store.ExtraNIC) ([]store.ExtraNIC, error) {
+	if len(nics) == 0 {
+		return nil, nil
+	}
+	out := make([]store.ExtraNIC, 0, len(nics))
+	for _, n := range nics {
+		bridge := strings.TrimSpace(n.Bridge)
+		mode := strings.ToLower(strings.TrimSpace(n.IPMode))
+		if mode == "" {
+			mode = "dhcp"
+		}
+		cleanCIDR, _, cleanGW, err := tf.CheckIPConfig(mode, n.IPCIDR, n.Gateway)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, store.ExtraNIC{
+			Bridge:  bridge,
+			VLANID:  n.VLANID,
+			IPMode:  mode,
+			IPCIDR:  cleanCIDR,
+			Gateway: cleanGW,
+		})
+	}
+	return out, nil
+}
+
+func cleanMountPointsInput(mps []store.LXCMountPoint) ([]store.LXCMountPoint, error) {
+	if len(mps) == 0 {
+		return nil, nil
+	}
+	out := make([]store.LXCMountPoint, 0, len(mps))
+	for _, mp := range mps {
+		vol, sz, p, _, err := tf.CheckMountPoint(mp.Volume, mp.Size, mp.Path)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, store.LXCMountPoint{
+			Volume:   vol,
+			Size:     sz,
+			Path:     p,
+			ReadOnly: mp.ReadOnly,
+		})
+	}
+	return out, nil
+}
+
+func cleanExtraDisksInput(disks []store.ExtraDisk) []store.ExtraDisk {
+	if len(disks) == 0 {
+		return nil
+	}
+	out := make([]store.ExtraDisk, 0, len(disks))
+	for _, d := range disks {
+		out = append(out, store.ExtraDisk{
+			Storage:   strings.TrimSpace(d.Storage),
+			Interface: strings.TrimSpace(d.Interface),
+			SizeGB:    d.SizeGB,
+		})
+	}
+	return out
 }
 
 func parseAndCheckMachineInput(req machineInputReq, defaultAdoptTemplate bool) (store.Machine, string, error) {
@@ -553,15 +709,81 @@ func parseAndCheckMachineInput(req machineInputReq, defaultAdoptTemplate bool) (
 			return store.Machine{}, "", err
 		}
 	}
+	if extra.PoolID == "" {
+		extra.PoolID = req.PoolID
+	}
+	extra.PoolID = strings.TrimSpace(extra.PoolID)
+	if len(extra.Tags) == 0 {
+		extra.Tags = req.Tags
+	}
+	cleanTags, err := tf.CheckTagsList(extra.Tags)
+	if err != nil {
+		return store.Machine{}, "", err
+	}
+	extra.Tags = cleanTags
+	if extra.OnBoot == nil {
+		extra.OnBoot = req.OnBoot
+	}
+	if extra.VLANID == 0 {
+		extra.VLANID = req.VLANID
+	}
+	if len(extra.DNSServers) == 0 {
+		extra.DNSServers = req.DNSServers
+	}
+	cleanDNS, err := tf.CheckDNSServers(extra.DNSServers)
+	if err != nil {
+		return store.Machine{}, "", err
+	}
+	extra.DNSServers = cleanDNS
+	if len(extra.ExtraNICs) == 0 {
+		extra.ExtraNICs = req.ExtraNICs
+	}
+	cleanNICs, err := cleanExtraNICsInput(extra.ExtraNICs)
+	if err != nil {
+		return store.Machine{}, "", err
+	}
+	extra.ExtraNICs = cleanNICs
 
 	if kind == store.MachineKindLXC {
 		if defaultAdoptTemplate && tmpl == "" {
 			tmpl = "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst"
 		}
-		if err := tf.CheckTemplateID(tmpl); err != nil {
+		if extra.SwapMB == nil {
+			extra.SwapMB = req.SwapMB
+		}
+		if extra.Features == nil {
+			extra.Features = req.Features
+		}
+		if len(extra.MountPoints) == 0 {
+			extra.MountPoints = req.MountPoints
+		}
+		cleanMPs, err := cleanMountPointsInput(extra.MountPoints)
+		if err != nil {
 			return store.Machine{}, "", err
 		}
-		extra = store.MachineExtra{Blueprint: extra.Blueprint}
+		if err := tf.CheckInitialPassword(req.InitialPassword); err != nil {
+			return store.Machine{}, "", err
+		}
+		extra = store.MachineExtra{
+			Blueprint:          extra.Blueprint,
+			PoolID:             extra.PoolID,
+			Tags:               extra.Tags,
+			OnBoot:             extra.OnBoot,
+			SwapMB:             extra.SwapMB,
+			Features:           extra.Features,
+			MountPoints:        cleanMPs,
+			HasInitialPassword: req.InitialPassword != "",
+			VLANID:             extra.VLANID,
+			DNSServers:         extra.DNSServers,
+			ExtraNICs:          extra.ExtraNICs,
+		}
+		tmp := store.Machine{
+			Name: name, Kind: kind, Node: node, Cores: req.Cores, MemoryMB: req.MemoryMB, DiskGB: req.DiskGB,
+			Storage: storage, Bridge: bridge, Template: tmpl, IPMode: ipMode, IPCIDR: cleanCIDR, Gateway: cleanGW, Extra: extra,
+		}
+		if err := tf.ValidateLXCSpec(name, toLXCSpec(tmp)); err != nil {
+			return store.Machine{}, "", err
+		}
 	} else {
 		if extra.VMSource == "" {
 			extra.VMSource = req.VMSource
@@ -575,14 +797,29 @@ func parseAndCheckMachineInput(req machineInputReq, defaultAdoptTemplate bool) (
 		if extra.SSHUser == "" {
 			extra.SSHUser = req.SSHUser
 		}
-		if extra.VLANID == 0 {
-			extra.VLANID = req.VLANID
-		}
 		if extra.DiskInterface == "" {
 			extra.DiskInterface = req.DiskInterface
 		}
-		if len(extra.DNSServers) == 0 {
-			extra.DNSServers = req.DNSServers
+		if len(extra.ExtraDisks) == 0 {
+			extra.ExtraDisks = req.ExtraDisks
+		}
+		if extra.AgentEnabled == nil {
+			extra.AgentEnabled = req.AgentEnabled
+		}
+		if !extra.AgentTrim {
+			extra.AgentTrim = req.AgentTrim
+		}
+		if !extra.SerialConsole {
+			extra.SerialConsole = req.SerialConsole
+		}
+		if extra.UserDataFileID == "" {
+			extra.UserDataFileID = req.UserDataFileID
+		}
+		if len(extra.CloudInitPackages) == 0 {
+			extra.CloudInitPackages = req.CloudInitPackages
+		}
+		if extra.UserData == "" {
+			extra.UserData = req.UserData
 		}
 		extra.VMSource = strings.ToLower(strings.TrimSpace(extra.VMSource))
 		extra.CloudImage = strings.TrimSpace(extra.CloudImage)
@@ -591,21 +828,26 @@ func parseAndCheckMachineInput(req machineInputReq, defaultAdoptTemplate bool) (
 		if extra.DiskInterface == "" {
 			extra.DiskInterface = "scsi0"
 		}
-		cleanDNS, err := tf.CheckDNSServers(extra.DNSServers)
+		extra.UserDataFileID = strings.TrimSpace(extra.UserDataFileID)
+		cleanPkgs, err := tf.CheckCloudInitPackages(extra.CloudInitPackages)
 		if err != nil {
 			return store.Machine{}, "", err
 		}
-		extra.DNSServers = cleanDNS
-
-		vmSpec := tf.VMSpec{
-			Node: node, Cores: req.Cores, Memory: req.MemoryMB, DiskGB: req.DiskGB,
-			Storage: storage, Bridge: bridge, VLANID: extra.VLANID,
-			DiskInterface: extra.DiskInterface, VMSource: extra.VMSource,
-			TemplateVMID: extra.TemplateVMID, CloudImage: extra.CloudImage,
-			SSHUser: extra.SSHUser, IPMode: ipMode, IPCIDR: cleanCIDR,
-			Gateway: cleanGW, DNSServers: cleanDNS,
+		extra.CloudInitPackages = cleanPkgs
+		if len(extra.UserData) > 16384 || strings.ContainsRune(extra.UserData, '\x00') {
+			return store.Machine{}, "", tf.CheckError("Cloud-init user-data must be plain text under 16 KB.")
 		}
-		if err := tf.ValidateVMSpec(name, vmSpec); err != nil {
+		extra.ExtraDisks = cleanExtraDisksInput(extra.ExtraDisks)
+		extra.SwapMB = nil
+		extra.Features = nil
+		extra.MountPoints = nil
+		extra.HasInitialPassword = false
+
+		tmp := store.Machine{
+			Name: name, Kind: kind, Node: node, Cores: req.Cores, MemoryMB: req.MemoryMB, DiskGB: req.DiskGB,
+			Storage: storage, Bridge: bridge, Template: tmpl, IPMode: ipMode, IPCIDR: cleanCIDR, Gateway: cleanGW, Extra: extra,
+		}
+		if err := tf.ValidateVMSpec(name, toVMSpec(tmp)); err != nil {
 			return store.Machine{}, "", err
 		}
 		if extra.VMSource == "clone" {
@@ -666,21 +908,197 @@ func applyTargetDefaultsToReq(req *machineInputReq, d store.ProxmoxDefaults) {
 	if strings.TrimSpace(req.Bridge) == "" && d.DefaultBridge != "" {
 		req.Bridge = d.DefaultBridge
 	}
+	if strings.TrimSpace(req.PoolID) == "" && (req.Extra == nil || strings.TrimSpace(req.Extra.PoolID) == "") && d.DefaultPoolID != "" {
+		req.PoolID = d.DefaultPoolID
+	}
+	if len(req.Tags) == 0 && (req.Extra == nil || len(req.Extra.Tags) == 0) && d.DefaultTags != "" {
+		req.Tags = strings.FieldsFunc(d.DefaultTags, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		})
+	}
+	if len(req.DNSServers) == 0 && (req.Extra == nil || len(req.Extra.DNSServers) == 0) && d.DefaultDNS != "" {
+		req.DNSServers = strings.FieldsFunc(d.DefaultDNS, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		})
+	}
 	if kind == store.MachineKindVM {
 		if strings.TrimSpace(req.SSHUser) == "" && (req.Extra == nil || strings.TrimSpace(req.Extra.SSHUser) == "") && d.DefaultSSHUser != "" {
 			req.SSHUser = d.DefaultSSHUser
 		}
-		if len(req.DNSServers) == 0 && (req.Extra == nil || len(req.Extra.DNSServers) == 0) && d.DefaultDNS != "" {
-			req.DNSServers = strings.FieldsFunc(d.DefaultDNS, func(r rune) bool {
-				return r == ',' || r == ' ' || r == '\t'
-			})
+	}
+}
+
+func buildPreviewMachineFallback(req machineInputReq) store.Machine {
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind != store.MachineKindVM {
+		kind = store.MachineKindLXC
+	}
+	name := strings.ToLower(strings.TrimSpace(req.Name))
+	if name == "" {
+		name = "machine-1"
+	}
+	node := firstNonEmpty(strings.TrimSpace(req.Node), "pve")
+	storage := firstNonEmpty(strings.TrimSpace(req.Storage), "local-lvm")
+	bridge := firstNonEmpty(strings.TrimSpace(req.Bridge), "vmbr0")
+	cores := req.Cores
+	if cores < 1 {
+		cores = 2
+	}
+	mem := req.MemoryMB
+	if mem < 128 {
+		mem = 1024
+	}
+	disk := req.DiskGB
+	if disk < 1 {
+		disk = 8
+	}
+	ipMode := strings.ToLower(strings.TrimSpace(req.IPMode))
+	if ipMode != "static" {
+		ipMode = "dhcp"
+	}
+	var extra store.MachineExtra
+	if req.Extra != nil {
+		extra = *req.Extra
+	}
+	if extra.PoolID == "" {
+		extra.PoolID = strings.TrimSpace(req.PoolID)
+	}
+	if len(extra.Tags) == 0 {
+		extra.Tags = req.Tags
+	}
+	if extra.OnBoot == nil {
+		extra.OnBoot = req.OnBoot
+	}
+	if extra.SwapMB == nil {
+		extra.SwapMB = req.SwapMB
+	}
+	if extra.Features == nil {
+		extra.Features = req.Features
+	}
+	if len(extra.MountPoints) == 0 {
+		extra.MountPoints = req.MountPoints
+	}
+	if extra.VLANID == 0 {
+		extra.VLANID = req.VLANID
+	}
+	if len(extra.DNSServers) == 0 {
+		extra.DNSServers = req.DNSServers
+	}
+	if len(extra.ExtraNICs) == 0 {
+		extra.ExtraNICs = req.ExtraNICs
+	}
+	if len(extra.ExtraDisks) == 0 {
+		extra.ExtraDisks = req.ExtraDisks
+	}
+	if extra.AgentEnabled == nil {
+		extra.AgentEnabled = req.AgentEnabled
+	}
+	if !extra.AgentTrim {
+		extra.AgentTrim = req.AgentTrim
+	}
+	if !extra.SerialConsole {
+		extra.SerialConsole = req.SerialConsole
+	}
+	if extra.VMSource == "" {
+		extra.VMSource = req.VMSource
+	}
+	if extra.TemplateVMID == 0 {
+		extra.TemplateVMID = req.TemplateVMID
+	}
+	if extra.CloudImage == "" {
+		extra.CloudImage = req.CloudImage
+	}
+	if extra.SSHUser == "" {
+		extra.SSHUser = req.SSHUser
+	}
+	if extra.DiskInterface == "" {
+		extra.DiskInterface = req.DiskInterface
+	}
+	if extra.UserDataFileID == "" {
+		extra.UserDataFileID = req.UserDataFileID
+	}
+	if len(extra.CloudInitPackages) == 0 {
+		extra.CloudInitPackages = req.CloudInitPackages
+	}
+	if extra.UserData == "" {
+		extra.UserData = req.UserData
+	}
+	tmpl := strings.TrimSpace(req.Template)
+	if kind == store.MachineKindLXC && tmpl == "" {
+		tmpl = "local:vztmpl/debian-12-standard.tar.zst"
+	}
+	return store.Machine{
+		Name: name, Kind: kind, Node: node, Cores: cores, MemoryMB: mem, DiskGB: disk,
+		Storage: storage, Bridge: bridge, Template: tmpl,
+		IPMode: ipMode, IPCIDR: strings.TrimSpace(req.IPCIDR), Gateway: strings.TrimSpace(req.Gateway),
+		Extra: extra,
+	}
+}
+
+func (s *Server) previewMachine(w http.ResponseWriter, r *http.Request, _ store.User) {
+	var req machineInputReq
+	if !readJSONLimit(w, r, &req, 32*1024) {
+		return
+	}
+	_, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
+	if err != nil {
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
+	if hasTarget {
+		applyTargetDefaultsToReq(&req, pTarget.Defaults)
+	}
+	policy, err := s.loadGuardrailPolicy()
+	if err != nil {
+		serverError(w, "read guardrail settings", err)
+		return
+	}
+
+	mIn, _, valErr := parseAndCheckMachineInput(req, false)
+	valid := valErr == nil
+	valMsg := ""
+	previewM := mIn
+	if valErr != nil {
+		valMsg = valErr.Error()
+		previewM = buildPreviewMachineFallback(req)
+		if strings.TrimSpace(req.Name) == "" {
+			previewM.Name = ""
 		}
 	}
+	var targetPtr *store.ProxmoxTarget
+	if hasTarget {
+		targetPtr = &pTarget
+	}
+	hasPW := req.InitialPassword != ""
+	guard := evaluateMachineFormGuardrails(policy, targetPtr, previewM, hasPW)
+	previewName := firstNonEmpty(previewM.Name, "machine-1")
+
+	var hcl, tfvars, cloudCfg string
+	if previewM.EffectiveKind() == store.MachineKindVM {
+		spec := toVMSpec(previewM)
+		hcl, tfvars, cloudCfg = tf.RenderMachinePreview(store.MachineKindVM, previewName, nil, &spec, false, previewM.Extra.CloudInitPackages, previewM.Extra.UserData)
+	} else {
+		spec := toLXCSpec(previewM)
+		hcl, tfvars, cloudCfg = tf.RenderMachinePreview(store.MachineKindLXC, previewName, &spec, nil, hasPW || previewM.Extra.HasInitialPassword, nil, "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"valid":            valid,
+		"validation_error": valMsg,
+		"hcl":              hcl,
+		"tfvars":           tfvars,
+		"cloud_config":     cloudCfg,
+		"guardrails":       guard,
+	})
 }
 
 func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req machineInputReq
-	if !readJSON(w, r, &req) {
+	if !readJSONLimit(w, r, &req, 32*1024) {
 		return
 	}
 	req.VMID = 0
@@ -753,10 +1171,200 @@ func (s *Server) createMachine(w http.ResponseWriter, r *http.Request, me store.
 		serverError(w, "create machine", err)
 		return
 	}
+	if m.EffectiveKind() == store.MachineKindLXC && req.InitialPassword != "" {
+		if err := tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, req.InitialPassword); err != nil {
+			serverError(w, "save initial LXC password", err)
+			return
+		}
+	}
 	s.clearPendingPlan(m.TargetID)
 	s.record(r, me, "machine.create", target, store.ResultOK,
 		fmt.Sprintf("%s %s: %d CPU, %d MB, %d GB (%s)", m.EffectiveKind(), m.Node, m.Cores, m.MemoryMB, m.DiskGB, firstNonEmpty(m.IPCIDR, "DHCP")))
 	writeJSON(w, http.StatusCreated, map[string]any{"machine": m})
+}
+
+func machineTFSpecSignature(m store.Machine) string {
+	clone := m
+	clone.Cores, clone.MemoryMB, clone.DiskGB = 1, 512, 1
+	if clone.EffectiveKind() == store.MachineKindVM {
+		raw, _ := json.Marshal(toVMSpec(clone))
+		return string(raw)
+	}
+	raw, _ := json.Marshal(toLXCSpec(clone))
+	return string(raw)
+}
+
+func (s *Server) editMachine(w http.ResponseWriter, r *http.Request, me store.User) {
+	m, ok := s.loadMachine(w, r)
+	if !ok {
+		return
+	}
+	target := "machine " + m.Name
+	if m.PendingDelete {
+		s.failHost(w, r, me, "machine.edit", target, http.StatusConflict, "This machine is marked for removal. Cancel the removal first.")
+		return
+	}
+	var req machineInputReq
+	if !readJSONLimit(w, r, &req, 32*1024) {
+		return
+	}
+	if m.AppliedAt > 0 {
+		if req.Name != "" && !strings.EqualFold(strings.TrimSpace(req.Name), m.Name) {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "Machine name cannot be changed after it has been created on Proxmox.")
+			return
+		}
+		if req.Kind != "" && strings.ToLower(strings.TrimSpace(req.Kind)) != m.EffectiveKind() {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "Machine type cannot be changed after it has been created on Proxmox.")
+			return
+		}
+		if req.Node != "" && strings.TrimSpace(req.Node) != m.Node {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "Proxmox node cannot be changed in-place after creation.")
+			return
+		}
+		if req.TargetID > 0 && req.TargetID != m.TargetID {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "Proxmox target cannot be changed after creation.")
+			return
+		}
+		if req.InitialPassword != "" {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "Initial root password can only be set before a machine is created on Proxmox.")
+			return
+		}
+		req.Name = m.Name
+		req.Kind = m.EffectiveKind()
+		req.Node = m.Node
+		req.TargetID = m.TargetID
+	} else {
+		if req.Name == "" {
+			req.Name = m.Name
+		}
+		if req.Kind == "" {
+			req.Kind = m.EffectiveKind()
+		}
+		if req.Node == "" {
+			req.Node = m.Node
+		}
+		if req.TargetID == 0 {
+			req.TargetID = m.TargetID
+		}
+	}
+
+	targetID, pTarget, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
+	if err != nil {
+		var cerr tf.CheckError
+		if errors.As(err, &cerr) {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverError(w, "resolve Proxmox target", err)
+		return
+	}
+	if hasTarget {
+		applyTargetDefaultsToReq(&req, pTarget.Defaults)
+	}
+	updated, staticIP, err := parseAndCheckMachineInput(req, false)
+	if err != nil {
+		s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated.ID = m.ID
+	updated.TargetID = targetID
+	updated.VMID = m.VMID
+	updated.HostID = m.HostID
+	updated.IPResolved = m.IPResolved
+	updated.AppliedSpec = m.AppliedSpec
+	updated.AppliedAt = m.AppliedAt
+
+	policy, err := s.loadGuardrailPolicy()
+	if err != nil {
+		serverError(w, "read guardrail settings", err)
+		return
+	}
+	if msg := checkMachineQuota(policy, updated.Cores, updated.MemoryMB, updated.DiskGB); msg != "" {
+		s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, msg)
+		return
+	}
+
+	groups, err := store.ListGroups(s.db)
+	if err != nil {
+		serverError(w, "list groups", err)
+		return
+	}
+	known := map[int64]bool{}
+	for _, g := range groups {
+		known[g.ID] = true
+	}
+	cleanGroups := []int64{}
+	seen := map[int64]bool{}
+	for _, gid := range updated.GroupIDs {
+		if !known[gid] {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusBadRequest, "One of the selected groups does not exist.")
+			return
+		}
+		if !seen[gid] {
+			seen[gid] = true
+			cleanGroups = append(cleanGroups, gid)
+		}
+	}
+	updated.GroupIDs = cleanGroups
+
+	if updated.Name != m.Name {
+		if err := store.MachineConflict(s.db, updated.Name, ""); err != nil {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusConflict, err.Error())
+			return
+		}
+	}
+	if staticIP != "" && staticIP != m.StaticIP() {
+		if err := store.MachineConflict(s.db, "", staticIP); err != nil && !errors.Is(err, store.ErrMachineNameTaken) {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusConflict, err.Error())
+			return
+		}
+	}
+
+	if m.AppliedAt > 0 {
+		if machineTFSpecSignature(m) != machineTFSpecSignature(updated) {
+			updated.Extra.ConfigPending = true
+		} else {
+			updated.Extra.ConfigPending = m.Extra.ConfigPending
+		}
+	} else {
+		pwPath := tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID)
+		if updated.EffectiveKind() == store.MachineKindLXC {
+			if req.InitialPassword != "" {
+				if m.Name != updated.Name {
+					_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, "")
+				}
+				if err := tf.SaveLXCPassword(pwPath, updated.Name, req.InitialPassword); err != nil {
+					serverError(w, "save initial LXC password", err)
+					return
+				}
+			} else if m.Extra.HasInitialPassword && m.TargetID == targetID && m.Name == updated.Name {
+				// Preserve existing pending initial password unless user replaced or switched kind/target.
+				updated.Extra.HasInitialPassword = true
+			} else {
+				_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, "")
+				updated.Extra.HasInitialPassword = false
+			}
+		} else {
+			_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, "")
+		}
+	}
+
+	if err := store.UpdateMachine(s.db, updated); err != nil {
+		if errors.Is(err, store.ErrMachineNameTaken) {
+			s.failHost(w, r, me, "machine.edit", target, http.StatusConflict, err.Error())
+			return
+		}
+		serverError(w, "update machine", err)
+		return
+	}
+	if m.TargetID != updated.TargetID {
+		s.clearPendingPlan(m.TargetID)
+	}
+	s.clearPendingPlan(updated.TargetID)
+	s.record(r, me, "machine.edit", "machine "+updated.Name, store.ResultOK,
+		fmt.Sprintf("%s %s: %d CPU, %d MB, %d GB (%s)", updated.EffectiveKind(), updated.Node, updated.Cores, updated.MemoryMB, updated.DiskGB, firstNonEmpty(updated.IPCIDR, "DHCP")))
+	saved, _ := store.GetMachine(s.db, updated.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"machine": saved})
 }
 
 func (s *Server) resizeMachine(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -811,6 +1419,7 @@ func (s *Server) removeMachine(w http.ResponseWriter, r *http.Request, me store.
 			serverError(w, "delete machine", err)
 			return
 		}
+		_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), m.TargetID), m.Name, "")
 		s.clearPendingPlan(m.TargetID)
 		s.record(r, me, "machine.remove", target, store.ResultOK, "discarded before creation")
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
@@ -1283,6 +1892,7 @@ func (s *Server) reconcileAfterApply(r *http.Request, me store.User, targetID in
 				}
 			}
 			_ = store.DeleteMachine(s.db, m.ID)
+			_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID), m.Name, "")
 			res.Destroyed = append(res.Destroyed, m.Name)
 			continue
 		}
@@ -1304,6 +1914,7 @@ func (s *Server) reconcileAfterApply(r *http.Request, me store.User, targetID in
 			slog.Error("mark machine applied", "machine", m.Name, "err", err)
 			continue
 		}
+		_ = tf.SaveLXCPassword(tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID), m.Name, "")
 		m.VMID, m.IPResolved = sm.VMID, ip
 
 		if m.HostID == 0 {
@@ -1395,6 +2006,19 @@ func (s *Server) targetForMachine(m store.Machine, ip string) remote.Target {
 	return remote.Target{Address: ip, Port: 22, User: m.EffectiveSSHUser()}
 }
 
+func collectCloudConfigs(machines []store.Machine) map[string]string {
+	out := map[string]string{}
+	for _, m := range machines {
+		if m.PendingDelete || m.EffectiveKind() != store.MachineKindVM {
+			continue
+		}
+		if cfg := tf.RenderCloudConfig(m.Extra.CloudInitPackages, m.Extra.UserData); cfg != "" {
+			out[m.Name] = cfg
+		}
+	}
+	return out
+}
+
 func (s *Server) exportTerraformBundle(w http.ResponseWriter, r *http.Request, me store.User) {
 	var targetID int64
 	if raw := strings.TrimSpace(r.URL.Query().Get("target_id")); raw != "" {
@@ -1440,12 +2064,13 @@ func (s *Server) exportTerraformBundle(w http.ResponseWriter, r *http.Request, m
 	}
 	lxcSpecs, vmSpecs, _ := partitionMachines(machines)
 	archive, err := tf.ExportBundle(tf.ExportInput{
-		BundleName: bundleName,
-		Endpoint:   t.Endpoint,
-		TokenID:    t.TokenID,
-		Insecure:   t.Insecure,
-		Machines:   lxcSpecs,
-		VMs:        vmSpecs,
+		BundleName:   bundleName,
+		Endpoint:     t.Endpoint,
+		TokenID:      t.TokenID,
+		Insecure:     t.Insecure,
+		Machines:     lxcSpecs,
+		VMs:          vmSpecs,
+		CloudConfigs: collectCloudConfigs(machines),
 	})
 	if err != nil {
 		serverError(w, "pack Terraform export", err)
@@ -1475,18 +2100,23 @@ func (s *Server) exportMachine(w http.ResponseWriter, r *http.Request, me store.
 	}
 	lxcSpecs := map[string]tf.MachineSpec{}
 	vmSpecs := map[string]tf.VMSpec{}
+	cloudConfigs := map[string]string{}
 	if m.EffectiveKind() == store.MachineKindVM {
 		vmSpecs[m.Name] = toVMSpec(m)
+		if cfg := tf.RenderCloudConfig(m.Extra.CloudInitPackages, m.Extra.UserData); cfg != "" {
+			cloudConfigs[m.Name] = cfg
+		}
 	} else {
 		lxcSpecs[m.Name] = toLXCSpec(m)
 	}
 	archive, err := tf.ExportBundle(tf.ExportInput{
-		BundleName: "terraform-" + m.Name,
-		Endpoint:   t.Endpoint,
-		TokenID:    t.TokenID,
-		Insecure:   t.Insecure,
-		Machines:   lxcSpecs,
-		VMs:        vmSpecs,
+		BundleName:   "terraform-" + m.Name,
+		Endpoint:     t.Endpoint,
+		TokenID:      t.TokenID,
+		Insecure:     t.Insecure,
+		Machines:     lxcSpecs,
+		VMs:          vmSpecs,
+		CloudConfigs: cloudConfigs,
 	})
 	if err != nil {
 		serverError(w, "pack Terraform export", err)
