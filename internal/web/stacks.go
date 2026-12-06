@@ -129,7 +129,7 @@ func (s *Server) listStacks(w http.ResponseWriter, _ *http.Request, _ store.User
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stacks":    views,
-		"terraform": s.terraformState(),
+		"terraform": s.terraformStatusMap(),
 	})
 }
 
@@ -434,7 +434,7 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 		for _, c := range plan.Changes {
 			actions[c.Address] = c.Action
 		}
-		rt.mu.Lock()
+		rt.planMu.Lock()
 		if rt.pendingPlan != nil && rt.pendingPlan.File != "" {
 			_ = os.Remove(rt.pendingPlan.File)
 		}
@@ -442,7 +442,7 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 			ID: plan.ID, TargetID: st.TargetID, File: planPath, Created: plan.Created,
 			Snapshot: snap, Summary: summary, Actions: actions, Guardrails: gr,
 		}
-		rt.mu.Unlock()
+		rt.planMu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode":          mode,
@@ -487,15 +487,15 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	defer rt.tfMu.Unlock()
 
 	ackWarnings := cleanAckWarnings(req.AcknowledgedWarnings)
-	rt.mu.Lock()
+	rt.planMu.Lock()
 	if rt.pendingPlan != nil && rt.pendingPlan.ID == strings.TrimSpace(req.PlanID) {
 		if rt.pendingPlan.Guardrails.Status == guardrailStatusWarning && len(ackWarnings) == 0 {
-			rt.mu.Unlock()
+			rt.planMu.Unlock()
 			s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusBadRequest, "Confirm the guardrail warnings before applying this stack plan.")
 			return
 		}
 	}
-	rt.mu.Unlock()
+	rt.planMu.Unlock()
 
 	snap, err := s.writeStackFiles(st)
 	if err != nil {
@@ -503,7 +503,7 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 		return
 	}
 
-	rt.mu.Lock()
+	rt.planMu.Lock()
 	plan := rt.pendingPlan
 	var refusal string
 	switch {
@@ -522,7 +522,7 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	default:
 		rt.pendingPlan = nil
 	}
-	rt.mu.Unlock()
+	rt.planMu.Unlock()
 	if refusal != "" {
 		s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusConflict, refusal)
 		return

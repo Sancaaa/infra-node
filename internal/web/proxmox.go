@@ -31,6 +31,17 @@ type targetRuntime struct {
 	lastDrift   *driftReport
 }
 
+func (rt *targetRuntime) clearPlan() {
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
+	if rt.pendingPlan != nil {
+		if rt.pendingPlan.File != "" {
+			_ = os.Remove(rt.pendingPlan.File)
+		}
+		rt.pendingPlan = nil
+	}
+}
+
 func (s *Server) targetState(targetID int64) *targetRuntime {
 	s.targetsMu.Lock()
 	defer s.targetsMu.Unlock()
