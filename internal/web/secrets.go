@@ -386,6 +386,11 @@ func (s *Server) setVaultEntry(w http.ResponseWriter, r *http.Request, me store.
 		return
 	}
 
+	if existingEntry != nil && existingEntry.IsSecret && !req.IsSecret {
+		s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, "Encrypted vault entries are one-way. Replace the secret value or delete the entry.")
+		return
+	}
+
 	entry := store.VaultVar{Key: key, IsSecret: req.IsSecret}
 	if req.IsSecret {
 		if req.KeepSecret && req.Value == "" {

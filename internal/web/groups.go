@@ -241,7 +241,7 @@ func vaultKeyList(vars []store.VaultVar) string {
 	return fmt.Sprintf("%d variables: %s", len(vars), strings.Join(keys, ", "))
 }
 
-func (s *Server) resolveScopedVars(w http.ResponseWriter, r *http.Request, me store.User, action, target string, reqVars []varEntryReq, existing []store.VaultVar) ([]store.VaultVar, bool) {
+func (s *Server) resolveScopedVars(w http.ResponseWriter, r *http.Request, me store.User, action, target string, reqVars []varEntryReq, existing []store.VaultVar, inherited []store.InheritedVar) ([]store.VaultVar, bool) {
 	if len(reqVars) > 100 {
 		s.failHost(w, r, me, action, target, http.StatusBadRequest, "A group or host has at most 100 variables.")
 		return nil, false
@@ -249,6 +249,12 @@ func (s *Server) resolveScopedVars(w http.ResponseWriter, r *http.Request, me st
 	prev := map[string]store.VaultVar{}
 	for _, ev := range existing {
 		prev[ev.Key] = ev
+	}
+	parentSecret := map[string]bool{}
+	for _, iv := range inherited {
+		if iv.IsSecret {
+			parentSecret[iv.Key] = true
+		}
 	}
 	seen := map[string]bool{}
 	var plainRefs []string
@@ -263,6 +269,17 @@ func (s *Server) resolveScopedVars(w http.ResponseWriter, r *http.Request, me st
 			return nil, false
 		}
 		seen[item.Key] = true
+
+		if !item.IsSecret {
+			if parentSecret[item.Key] {
+				s.groupFailed(w, r, me, action, target, ansible.CheckError(fmt.Sprintf("%s is encrypted in a parent scope and overrides must also be encrypted.", item.Key)))
+				return nil, false
+			}
+			if ex, ok := prev[item.Key]; ok && ex.IsSecret {
+				s.groupFailed(w, r, me, action, target, ansible.CheckError(fmt.Sprintf("Encrypted variable %s is one-way; replace its value or remove the variable.", item.Key)))
+				return nil, false
+			}
+		}
 
 		if item.IsSecret {
 			if item.KeepSecret && item.Value == "" {
@@ -344,7 +361,12 @@ func (s *Server) setGroupVars(w http.ResponseWriter, r *http.Request, me store.U
 		serverError(w, "read existing variables", err)
 		return
 	}
-	stored, ok := s.resolveScopedVars(w, r, me, "group.vars", target, req.Vars, existing)
+	inherited, err := store.GroupInheritedVars(s.db, g.ID)
+	if err != nil {
+		serverError(w, "read inherited variables", err)
+		return
+	}
+	stored, ok := s.resolveScopedVars(w, r, me, "group.vars", target, req.Vars, existing, inherited)
 	if !ok {
 		return
 	}
@@ -389,7 +411,12 @@ func (s *Server) setHostVars(w http.ResponseWriter, r *http.Request, me store.Us
 		serverError(w, "read existing variables", err)
 		return
 	}
-	stored, ok := s.resolveScopedVars(w, r, me, "host.vars", target, req.Vars, existing)
+	inherited, err := store.HostInheritedVars(s.db, h.ID)
+	if err != nil {
+		serverError(w, "read inherited variables", err)
+		return
+	}
+	stored, ok := s.resolveScopedVars(w, r, me, "host.vars", target, req.Vars, existing, inherited)
 	if !ok {
 		return
 	}

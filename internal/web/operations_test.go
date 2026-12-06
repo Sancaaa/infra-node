@@ -1027,6 +1027,12 @@ func TestScopedVaultInheritanceOverrideAndNoLeaks(t *testing.T) {
 		}
 	}
 
+	// Encrypted entries are one-way: cannot be downgraded to plain at global, group, or host scope.
+	want(t, a.do("POST", "/api/vault", admin, map[string]any{"key": "db_host", "value": "plain", "is_secret": false}), http.StatusBadRequest)
+	want(t, a.do("POST", "/api/hosts/"+hostIDs[0]+"/vars", admin, map[string]any{
+		"vars": []map[string]any{{"key": "db_host", "value": "plain", "is_secret": false}},
+	}), http.StatusBadRequest)
+
 	// Keep-secret on global vault works too, and delete works when unused.
 	want(t, a.do("POST", "/api/vault", admin, map[string]any{"key": "db_host", "value": "", "is_secret": true, "keep_secret": true}), http.StatusNoContent)
 	want(t, a.do("POST", "/api/vault/db_host/delete", admin, nil), http.StatusNoContent)

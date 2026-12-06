@@ -1402,7 +1402,7 @@ async function varsDialog({ title, url }) {
   }
   const ownVars = r.data.vars || [];
   const inheritedVars = r.data.inherited || [];
-  const inheritedSet = new Set(inheritedVars.map((x) => x.key));
+  const inheritedMap = new Map(inheritedVars.map((x) => [x.key, x]));
 
   const currentOwnKeys = () => new Set(
     [...rows.querySelectorAll('.var-row')]
@@ -1433,7 +1433,7 @@ async function varsDialog({ title, url }) {
               isOverridden
                 ? h('span', { class: 'sub' }, 'Active')
                 : button('Override', 'btn btn-small', () => {
-                    const row = addRow(item.key, item.is_secret ? '' : item.value, !!item.is_secret, false);
+                    const row = addRow(item.key, item.is_secret ? '' : item.value, !!item.is_secret, false, !!item.is_secret);
                     const valEl = row.querySelector('input[data-role="value"]');
                     if (valEl) valEl.focus();
                   })) : null);
@@ -1444,75 +1444,90 @@ async function varsDialog({ title, url }) {
     for (const row of rows.querySelectorAll('.var-row')) {
       const kEl = row.querySelector('input[data-role="key"]');
       const ov = row.querySelector('.var-override-tag');
-      if (ov) ov.hidden = !inheritedSet.has(kEl.value.trim());
+      if (ov) ov.hidden = !inheritedMap.has(kEl.value.trim());
     }
     if (emptyOwn.parentNode) emptyOwn.hidden = rows.querySelectorAll('.var-row').length > 0;
   };
 
-  const addRow = (key, value, isSecret = false, keepSecret = false) => {
+  const addRow = (key, value, isSecret = false, keepSecret = false, lockedSecret = false) => {
+    const parentItem = inheritedMap.get(key.trim());
+    const forceSecret = lockedSecret || !!keepSecret || (parentItem && parentItem.is_secret);
+    const effectiveSecret = isSecret || forceSecret;
+
     const keyInput = input({
       type: 'text', value: key, placeholder: 'name', autocapitalize: 'none', spellcheck: 'false',
       disabled: editable ? null : '', 'data-role': 'key',
     });
     const valInput = input({
-      type: isSecret ? 'password' : 'text',
-      value: isSecret ? '' : value,
-      placeholder: isSecret ? (keepSecret ? 'Encrypted (leave blank to keep)' : 'Enter secret value') : 'value',
-      autocomplete: isSecret ? 'new-password' : 'off',
+      type: effectiveSecret ? 'password' : 'text',
+      value: effectiveSecret ? '' : value,
+      placeholder: effectiveSecret ? (keepSecret ? 'Encrypted (leave blank to keep)' : 'Enter new secret value') : 'value',
+      autocomplete: effectiveSecret ? 'new-password' : 'off',
       spellcheck: 'false',
       disabled: editable ? null : '',
       'data-role': 'value',
     });
-    const overrideTag = h('span', { class: 'tag var-override-tag', hidden: !inheritedSet.has(key.trim()) }, 'Override');
+    const overrideTag = h('span', { class: 'tag var-override-tag', hidden: !parentItem }, 'Override');
     const row = h('div', {
-      class: 'var-row' + (isSecret ? ' is-secret' : ''),
-      'data-secret': isSecret ? '1' : '0',
+      class: 'var-row' + (effectiveSecret ? ' is-secret' : ''),
+      'data-secret': effectiveSecret ? '1' : '0',
       'data-keep': keepSecret ? '1' : '0',
+      'data-locked': forceSecret ? '1' : '0',
     });
 
     const lockBtn = h('button', {
       type: 'button',
-      class: 'btn-icon var-lock-btn' + (isSecret ? ' active' : ''),
-      title: isSecret ? 'Encrypted with ansible-vault (click to make plain)' : 'Plain text (click to encrypt with ansible-vault)',
-      'aria-pressed': isSecret ? 'true' : 'false',
-      disabled: editable ? null : '',
+      class: 'btn-icon var-lock-btn' + (effectiveSecret ? ' active' : ''),
+      title: forceSecret
+        ? 'Encrypted (one-way: replace value or remove row)'
+        : (effectiveSecret ? 'Encrypted with ansible-vault (click to make plain)' : 'Plain text (click to encrypt with ansible-vault)'),
+      'aria-pressed': effectiveSecret ? 'true' : 'false',
+      disabled: (!editable || forceSecret) ? '' : null,
     }, icon(ICON_SECRETS));
 
-    lockBtn.addEventListener('click', () => {
-      if (!editable) return;
-      const next = row.dataset.secret !== '1';
+    const applySecretState = (next, locked) => {
       row.dataset.secret = next ? '1' : '0';
+      row.dataset.locked = locked ? '1' : '0';
       row.classList.toggle('is-secret', next);
       lockBtn.classList.toggle('active', next);
       lockBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
-      lockBtn.title = next
-        ? 'Encrypted with ansible-vault (click to make plain)'
-        : 'Plain text (click to encrypt with ansible-vault)';
+      lockBtn.disabled = !editable || locked;
+      lockBtn.title = locked
+        ? 'Encrypted (one-way: replace value or remove row)'
+        : (next ? 'Encrypted with ansible-vault (click to make plain)' : 'Plain text (click to encrypt with ansible-vault)');
       if (next) {
         valInput.type = 'password';
         valInput.autocomplete = 'new-password';
-        valInput.placeholder = 'Enter secret value';
-        row.dataset.keep = '0';
+        valInput.placeholder = row.dataset.keep === '1' ? 'Encrypted (leave blank to keep)' : 'Enter new secret value';
       } else {
-        if (row.dataset.keep === '1') {
-          valInput.value = '';
-        }
         valInput.type = 'text';
         valInput.autocomplete = 'off';
         valInput.placeholder = 'value';
         row.dataset.keep = '0';
       }
+    };
+
+    lockBtn.addEventListener('click', () => {
+      if (!editable || row.dataset.locked === '1') return;
+      row.dataset.keep = '0';
+      applySecretState(row.dataset.secret !== '1', false);
     });
 
     valInput.addEventListener('input', () => {
       if (row.dataset.keep === '1' && valInput.value !== '') {
         row.dataset.keep = '0';
-      } else if (keepSecret && isSecret && valInput.value === '' && row.dataset.secret === '1') {
+      } else if (keepSecret && effectiveSecret && valInput.value === '' && row.dataset.secret === '1') {
         row.dataset.keep = '1';
       }
     });
 
     keyInput.addEventListener('input', () => {
+      const parent = inheritedMap.get(keyInput.value.trim());
+      if (parent && parent.is_secret) {
+        applySecretState(true, true);
+      } else if (!keepSecret) {
+        applySecretState(row.dataset.secret === '1', false);
+      }
       updateRowBadges();
       renderInherited();
     });
@@ -1534,7 +1549,7 @@ async function varsDialog({ title, url }) {
     return row;
   };
 
-  ownVars.forEach((v) => addRow(v.key, v.value, !!v.is_secret, !!v.is_secret));
+  ownVars.forEach((v) => addRow(v.key, v.value, !!v.is_secret, !!v.is_secret, !!v.is_secret));
   if (ownVars.length === 0 && !editable) rows.append(emptyOwn);
   renderInherited();
 
@@ -3219,13 +3234,14 @@ async function vaultPage(container) {
           h('td', {}, e.used_by.length ? e.used_by.map((u) => h('div', {}, u)) : h('span', { class: 'sub' }, '—')),
           h('td', { class: 'num sub' }, when(e.updated_at)),
           h('td', { class: 'col-act' }, rowMenu([
-            { label: e.is_secret ? 'Edit / replace value…' : 'Edit…', run: () => vaultEntryDialog(e) },
+            { label: e.is_secret ? 'Replace…' : 'Edit…', run: () => vaultEntryDialog(e) },
             { label: 'Delete…', danger: true, run: () => deleteVaultDialog(e) },
           ])))))));
 }
 
 function vaultEntryDialog(existing) {
   const isEdit = !!existing;
+  const isReplaceSecret = isEdit && !!existing.is_secret;
   const key = input({
     type: 'text',
     value: existing ? existing.key : '',
@@ -3243,48 +3259,42 @@ function vaultEntryDialog(existing) {
     value: existing && !existing.is_secret ? existing.value : '',
     autocomplete: isSecret ? 'new-password' : 'off',
     spellcheck: 'false',
-    placeholder: isEdit && existing.is_secret ? 'Leave blank to keep existing secret' : '',
+    placeholder: isReplaceSecret ? 'Enter new secret value' : '',
   });
   const valueHint = h('div', { class: 'sub' });
 
   const syncMode = () => {
-    isSecret = encryptBox.checked;
+    isSecret = isReplaceSecret ? true : encryptBox.checked;
     value.type = isSecret ? 'password' : 'text';
     value.autocomplete = isSecret ? 'new-password' : 'off';
     if (isSecret) {
-      if (isEdit && existing.is_secret) {
-        value.placeholder = 'Leave blank to keep existing secret';
-        value.required = false;
-        valueHint.textContent = 'Encrypted with ansible-vault. Enter a new value only to replace it.';
-      } else {
-        value.placeholder = 'Enter secret value';
-        value.required = true;
-        valueHint.textContent = 'Encrypted at once with ansible-vault and never shown again.';
-      }
+      value.placeholder = isReplaceSecret ? 'Enter new secret value' : 'Enter secret value';
+      value.required = true;
+      valueHint.textContent = 'Encrypted one-way with ansible-vault and never shown again.';
     } else {
-      value.placeholder = isEdit && existing.is_secret && value.value === '' ? 'Enter plain value' : 'value';
+      value.placeholder = 'value';
       value.required = false;
       valueHint.textContent = 'Plain value in group_vars/all.yml. Numbers and true/false keep their types.';
     }
   };
-  encryptBox.addEventListener('change', syncMode);
+  if (!isReplaceSecret) {
+    encryptBox.addEventListener('change', syncMode);
+  }
   syncMode();
 
   openDialog({
-    title: isEdit ? 'Edit ' + existing.key : 'Add vault entry',
-    submitLabel: 'Save',
+    title: isReplaceSecret ? 'Replace ' + existing.key : (isEdit ? 'Edit ' + existing.key : 'Add vault entry'),
+    submitLabel: isReplaceSecret ? 'Replace' : 'Save',
     body: [
       field('Key', key, 'Letters, digits and underscore, starting with a letter or underscore.'),
-      check(encryptBox, 'Encrypt value with ansible-vault'),
-      field('Value', value, valueHint),
+      isReplaceSecret ? null : check(encryptBox, 'Encrypt value with ansible-vault (one-way)'),
+      field(isReplaceSecret ? 'New value' : 'Value', value, valueHint),
     ],
     onSubmit: async () => {
-      const keepSecret = isEdit && existing.is_secret && isSecret && value.value === '';
       const message = await submitting('POST', '/api/vault', {
         key: key.value.trim(),
         value: value.value,
         is_secret: isSecret,
-        keep_secret: keepSecret,
       });
       if (isSecret) value.value = '';
       if (!message) route();
