@@ -140,6 +140,12 @@ function normalizeHostName(name) {
 
 const ICON_CLOSE = 'M4 4l8 8M12 4l-8 8';
 const ICON_PLUS = 'M8 3.5v9M3.5 8h9';
+const ICON_PLAY = 'M4.5 3.5L12.5 8l-8 4.5z';
+const ICON_EDIT = 'M11.2 2.8a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3z';
+const ICON_CODE = 'M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5M9 3l-2 10';
+const ICON_FILE = 'M4 2.5h5.5L12.5 5.5v8h-8.5zM9.5 2.5v3h3';
+const ICON_LAYERS = 'M8 2.5L2.5 5.5 8 8.5l5.5-3zM2.5 8l5.5 3 5.5-3M2.5 10.5l5.5 3 5.5-3';
+const ICON_CLOCK = 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2 1.2';
 
 function iconOnly(label, pathData, onClick) {
   const b = h('button', { class: 'icon-button', type: 'button', title: label, 'aria-label': label }, icon(pathData));
@@ -3039,29 +3045,45 @@ async function playbooksPage(container) {
     return;
   }
   const list = r.data.playbooks;
-  const previewCode = button('Preview / Export…', 'btn', () => previewCodeDialog('ansible'));
-  const addRaw = button('New raw YAML', 'btn', () => playbookDialog(''));
-  const addBuilder = button('New playbook (Builder)', 'btn btn-primary', () => playbookBuilderDialog(''));
+  const previewCode = button([icon(ICON_CODE), 'Preview / Export…'], 'btn', () => previewCodeDialog('ansible'));
+  const addRaw = button([icon(ICON_FILE), 'New raw YAML'], 'btn', () => playbookDialog(''));
+  const addBuilder = button([icon(ICON_PLUS), 'New playbook (Builder)'], 'btn btn-primary', () => playbookBuilderDialog(''));
+  const head = pageHead(
+    'Playbooks',
+    'Build idempotent playbooks with the guided Task Builder or write raw YAML. Checked with --syntax-check on save and Previewed before running.',
+    previewCode, addRaw, addBuilder,
+  );
+  head.classList.add('playbooks-head');
+
+  const rowActions = (p) => {
+    const runBtn = iconOnly('Run on…', ICON_PLAY, () => runPlaybookDialog(p.name));
+    runBtn.classList.add('pb-run');
+    const editLabel = p.has_builder ? 'Edit in Builder…' : 'Edit YAML…';
+    const editBtn = iconOnly(editLabel, ICON_EDIT, () => (p.has_builder ? playbookBuilderDialog(p.name) : playbookDialog(p.name)));
+    const moreBtn = rowMenu([
+      { label: 'Export .zip', run: () => downloadExport('/api/playbooks/' + encodeURIComponent(p.name) + '/export', 'ansible-' + p.name + '.zip') },
+      { label: 'Delete…', danger: true, run: () => deletePlaybookDialog(p.name) },
+    ]);
+    return h('div', { class: 'col-act-group' }, runBtn, editBtn, moreBtn);
+  };
+
   setContent(container,
-    pageHead('Playbooks', 'Build idempotent playbooks with the guided Task Builder or write raw YAML. Checked with --syntax-check on save and Previewed before running.', previewCode, addRaw, addBuilder),
+    head,
     missing,
     list.length === 0
       ? h('div', { class: 'empty' },
         h('div', { class: 'name' }, 'No playbooks yet'),
         h('div', {}, 'Compose ordered tasks with the guided builder, or write raw YAML for anything the roles do not cover.'),
-        h('div', { class: 'empty-actions' }, addBuilder, addRaw))
-      : h('table', {},
+        h('div', { class: 'empty-actions' },
+          button([icon(ICON_PLUS), 'New playbook (Builder)'], 'btn btn-primary', () => playbookBuilderDialog('')),
+          button([icon(ICON_FILE), 'New raw YAML'], 'btn', () => playbookDialog(''))))
+      : h('table', { class: 'playbooks-table' },
         h('thead', {}, h('tr', {}, th('Name'), th('Mode', 'col-hide'), th('Saved'), th('', 'col-act'))),
         h('tbody', {}, list.map((p) => h('tr', {},
-          h('td', { class: 'name mono' }, p.name),
-          h('td', { class: 'col-hide' }, h('span', { class: 'tag' }, p.has_builder ? 'Builder' : 'YAML')),
-          h('td', { class: 'num sub' }, when(p.updated_at)),
-          h('td', { class: 'col-act' }, rowMenu([
-            { label: 'Run on…', run: () => runPlaybookDialog(p.name) },
-            { label: p.has_builder ? 'Edit in Builder…' : 'Edit YAML…', run: () => (p.has_builder ? playbookBuilderDialog(p.name) : playbookDialog(p.name)) },
-            { label: 'Export .zip', run: () => downloadExport('/api/playbooks/' + encodeURIComponent(p.name) + '/export', 'ansible-' + p.name + '.zip') },
-            { label: 'Delete…', danger: true, run: () => deletePlaybookDialog(p.name) },
-          ])))))));
+          h('td', { class: 'name' }, h('span', { class: 'pb-name' }, icon(ICON_PLAYBOOKS), h('span', { class: 'mono' }, p.name))),
+          h('td', { class: 'col-hide' }, h('span', { class: 'tag pb-mode' }, icon(p.has_builder ? ICON_LAYERS : ICON_CODE), p.has_builder ? 'Builder' : 'YAML')),
+          h('td', { class: 'num sub' }, h('span', { class: 'pb-saved' }, icon(ICON_CLOCK), when(p.updated_at))),
+          h('td', { class: 'col-act' }, rowActions(p)))))));
 }
 
 const PLAYBOOK_START = '- name: What this playbook does\n  hosts: all\n  become: true\n  tasks:\n    - name: A first task\n      ansible.builtin.debug:\n        msg: hello\n';

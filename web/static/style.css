@@ -629,3 +629,21 @@ textarea.input.editor { min-height: 320px; line-height: 1.5; tab-size: 2; white-
 .menu-group-toggle[aria-expanded="true"] .menu-caret { transform: rotate(90deg); }
 .menu-group-count { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .menu-group-list { padding: 2px 0 4px 12px; border-left: 1px solid var(--border); margin: 2px 0 4px 14px; }
+
+/* Playbooks page layout & visual icons */
+.playbooks-head { flex-wrap: wrap; align-items: flex-end; gap: 16px 24px; }
+.playbooks-head > div:first-child { flex: 1 1 320px; min-width: 0; }
+.playbooks-head .desc { max-width: 600px; }
+.playbooks-head .page-actions { flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.playbooks-table { margin-top: 24px; }
+.pb-name { display: inline-flex; align-items: center; gap: 8px; }
+.pb-name svg { color: var(--text-muted); }
+.pb-mode { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; margin-right: 0; }
+.pb-mode svg { width: 12px; height: 12px; }
+.pb-saved { display: inline-flex; align-items: center; gap: 6px; }
+.pb-saved svg { width: 14px; height: 14px; color: var(--text-muted); }
+.col-act-group { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.col-act-group .icon-button.pb-run:hover { color: var(--ok-text); }
+@media (max-width: 768px) {
+  .playbooks-head .page-actions { flex: 1 1 100%; justify-content: flex-start; }
+}
