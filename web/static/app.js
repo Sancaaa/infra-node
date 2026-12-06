@@ -148,6 +148,8 @@ const ICON_LAYERS = 'M8 2.5L2.5 5.5 8 8.5l5.5-3zM2.5 8l5.5 3 5.5-3M2.5 10.5l5.5 
 const ICON_CLOCK = 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2 1.2';
 const ICON_CHEVRON = 'M6 4l4 4-4 4';
 const ICON_DOWNLOAD = 'M8 2.5v7.5M5 7.5l3 3 3-3M3 12.5h10';
+const ICON_GROUP_HOSTS = 'M3 3.5h10v3.5H3zM3 9.5h5.5v3.5H3zM12 9v4M10 11h4';
+const ICON_UPGRADE = 'M8 11.5V4.5M5 7.5l3-3 3 3M3 13h10';
 
 function iconOnly(label, pathData, onClick) {
   const b = h('button', { class: 'icon-button', type: 'button', title: label, 'aria-label': label }, icon(pathData));
@@ -1272,20 +1274,36 @@ async function groupsPage(container) {
         add)
       : h('table', {},
         h('thead', {}, h('tr', {}, th('Group'), th('Hosts'), th('', 'col-act'))),
-        h('tbody', {}, groups.map((g) => h('tr', {},
-          h('td', { class: 'name' }, g.name),
-          h('td', {}, g.hosts.length ? g.hosts.map((x) => h('span', { class: 'tag' }, x.name)) : h('span', { class: 'sub' }, 'no hosts')),
-          h('td', { class: 'col-act' }, rowMenu([
-            canOperate() && { label: isAdmin() ? 'Template Config…' : 'See template config…', run: () => profileDialog({ title: 'Template Config of ' + g.name, url: '/api/groups/' + g.id + '/profile', intro: 'The roles every host of this group is configured with.' }) },
-            canOperate() && { label: 'Preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
-            canOperate() && { label: 'Apply…', run: () => applyDialog('group ' + g.name, { group_id: g.id }) },
-            canOperate() && { label: 'Update packages…', run: () => patchDialog('group ' + g.name, { group_id: g.id }) },
-            canOperate() && { label: 'Ping with Ansible', run: () => pingDialog(g.name, { group_id: g.id }) },
-            canOperate() && { label: isAdmin() ? 'Variables…' : 'See variables…', run: () => varsDialog({ title: 'Variables of ' + g.name, url: '/api/groups/' + g.id + '/vars' }) },
-            isAdmin() && { label: 'Hosts in it…', run: () => membersDialog(g) },
-            isAdmin() && { label: 'Rename…', run: () => renameGroupDialog(g) },
-            isAdmin() && { label: 'Delete…', danger: true, run: () => deleteGroupDialog(g) },
-          ])))))));
+        h('tbody', {}, groups.map((g) => {
+          const openTemplate = () => profileDialog({ title: 'Template Config of ' + g.name, url: '/api/groups/' + g.id + '/profile', intro: 'The roles every host of this group is configured with.' });
+          const membersBtn = isAdmin() ? iconOnly('Hosts in it…', ICON_GROUP_HOSTS, () => membersDialog(g)) : null;
+          const templateBtn = canOperate() ? iconOnly(isAdmin() ? 'Template Config…' : 'See template config…', ICON_LAYERS, openTemplate) : null;
+          const applyBtn = canOperate() ? iconOnly('Apply…', ICON_PLAY, () => applyDialog('group ' + g.name, { group_id: g.id })) : null;
+          if (applyBtn) applyBtn.classList.add('pb-run');
+          const upgradeBtn = canOperate() ? iconOnly('Update packages…', ICON_UPGRADE, () => patchDialog('group ' + g.name, { group_id: g.id })) : null;
+          const menuBtn = groupedMenu([
+            canOperate() && { label: 'Dry-run preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
+            {
+              group: 'Config & Check',
+              items: [
+                canOperate() && { label: isAdmin() ? 'Variables…' : 'See variables…', run: () => varsDialog({ title: 'Variables of ' + g.name, url: '/api/groups/' + g.id + '/vars' }) },
+                canOperate() && { label: 'Ping with Ansible', run: () => pingDialog(g.name, { group_id: g.id }) },
+              ],
+            },
+            {
+              group: 'Manage',
+              items: [
+                isAdmin() && { label: 'Rename…', run: () => renameGroupDialog(g) },
+                isAdmin() && { label: 'Delete…', danger: true, run: () => deleteGroupDialog(g) },
+              ],
+            },
+          ]);
+          return h('tr', {},
+            h('td', { class: 'name' }, canOperate() ? button(g.name, 'link-button host-name-btn', openTemplate) : g.name),
+            h('td', { class: 'num', title: g.hosts.length ? g.hosts.map((x) => x.name).join(', ') : 'No hosts' },
+              g.hosts.length ? String(g.hosts.length) : h('span', { class: 'sub' }, '0')),
+            h('td', { class: 'col-act' }, h('div', { class: 'col-act-group' }, membersBtn, templateBtn, applyBtn, upgradeBtn, menuBtn)));
+        }))));
 }
 
 function createGroupDialog() {
