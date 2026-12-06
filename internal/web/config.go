@@ -404,16 +404,16 @@ func (s *Server) targets(groupID, hostID int64, role string, preflight bool) (ta
 	}
 	for _, h := range candidates {
 		if perr := ps.errs[h.ID]; perr != nil {
-			ts.Skipped = append(ts.Skipped, skip{h.Name, "its profile is not valid any more: " + perr.Error()})
+			ts.Skipped = append(ts.Skipped, skip{h.Name, "its template config is not valid any more: " + perr.Error()})
 			continue
 		}
 		plan := ps.plans[h.ID]
 		if len(plan.Roles) == 0 {
-			ts.Skipped = append(ts.Skipped, skip{h.Name, "it has no profile, from itself or its groups"})
+			ts.Skipped = append(ts.Skipped, skip{h.Name, "it has no template config, from itself or its groups"})
 			continue
 		}
 		if role != "" && !plan.Has(role) {
-			ts.Skipped = append(ts.Skipped, skip{h.Name, "its profile does not have the role " + role})
+			ts.Skipped = append(ts.Skipped, skip{h.Name, "its template config does not have the role " + role})
 			continue
 		}
 		if !canRoot(h) {

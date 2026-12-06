@@ -434,7 +434,7 @@ func TestTheConfigurationStateOfAHostFollowsWhatWasApplied(t *testing.T) {
 	if st := a.configOf(operator); st["web-1"].State != configWaiting || st["web-2"].State != configWaiting {
 		t.Errorf("after the profile changed: %+v", st)
 	}
-	if o := a.overview(operator); o.ConfigWaiting != 2 || !strings.Contains(strings.Join(o.Attention[0].Issues, " "), "profile changes waiting") {
+	if o := a.overview(operator); o.ConfigWaiting != 2 || !strings.Contains(strings.Join(o.Attention[0].Issues, " "), "template config changes waiting") {
 		t.Errorf("overview: %+v", o)
 	}
 	want(t, apply(map[string]any{"mode": "apply", "group_id": gid}), http.StatusOK)

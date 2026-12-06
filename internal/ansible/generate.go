@@ -426,7 +426,7 @@ func renderHostVars(plan HostPlan, manual []Var, access HostAccess) string {
 	var b strings.Builder
 	b.WriteString("---\n" + header)
 	if len(plan.Roles) > 0 {
-		b.WriteString("\n# The profile of this host: its groups' roles and its own.\n")
+		b.WriteString("\n# The template config of this host: its groups' roles and its own.\n")
 		b.WriteString(yamlEncode(yamlMap(yamlKey("im_roles"), yamlFlowQuotedSeq(plan.Roles))))
 		for _, role := range plan.Roles {
 			keys := make([]string, 0, len(plan.Params[role]))

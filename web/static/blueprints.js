@@ -383,7 +383,7 @@ async function createMachineDialog() {
         ? [h('div', { class: 'cmd-label-plain' }, 'Groups'), h('div', { class: 'choices' }, groupBoxes.map((b) => check(b.box, [b.g.name, h('span', { class: 'sub' }, b.g.hosts.length + ' hosts')])))]
         : h('p', { class: 'sub' }, 'No groups yet. You can assign groups later.'),
       check(autoCfg, 'Configure it after creation'),
-      h('p', { class: 'hint' }, 'Applies its groups\' profile once the machine is created and online.'),
+      h('p', { class: 'hint' }, 'Applies its groups\' template config once the machine is created and online.'),
     ],
     onSubmit: async () => {
       const r = await api('POST', '/api/machines', {

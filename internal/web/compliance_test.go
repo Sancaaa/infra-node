@@ -65,7 +65,7 @@ func TestPickNextStepPriority(t *testing.T) {
 		ProfileDrift: []hostDrift{{HostID: 7, HostName: "web-1", Changes: []change{{Role: "nginx", Title: "site"}}}},
 		MachineDrift: []tf.DriftDetail{{Machine: "web-1", Sentence: "web-1 changed"}},
 	}
-	if s := pickNextStep(o, online, nil); s.FixHost != 7 || !strings.Contains(s.Title, "drifted from its profile") {
+	if s := pickNextStep(o, online, nil); s.FixHost != 7 || !strings.Contains(s.Title, "drifted from its template config") {
 		t.Errorf("profile drift: %+v", s)
 	}
 

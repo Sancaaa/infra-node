@@ -60,7 +60,7 @@ func defaultSchedJobs() map[string]*scheduleJob {
 	return map[string]*scheduleJob{
 		"health":     {ID: "health", Label: "Host health check", Cadence: "Every minute", Enabled: true},
 		"drift":      {ID: "drift", Label: "Proxmox drift check", Cadence: "Every 15 minutes", Enabled: true},
-		"compliance": {ID: "compliance", Label: "Profile compliance check", Cadence: "Nightly at " + defaultComplianceTime, Enabled: true},
+		"compliance": {ID: "compliance", Label: "Template config compliance check", Cadence: "Nightly at " + defaultComplianceTime, Enabled: true},
 	}
 }
 
@@ -247,7 +247,7 @@ func (s *Server) runComplianceCheck() (complianceReport, []run.Shown, int, strin
 	}
 	views, ps, err := s.configViews()
 	if err != nil {
-		return complianceReport{}, nil, http.StatusInternalServerError, "Could not work out host profiles.", ""
+		return complianceReport{}, nil, http.StatusInternalServerError, "Could not work out host template configs.", ""
 	}
 
 	s.mu.Lock()

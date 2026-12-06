@@ -230,8 +230,8 @@ func exportReadme(bundleName string, pbNames, secretList []string, includeRoles 
 		fmt.Fprintf(&b, "# Dry-run preview first:\nansible-playbook playbooks/%s.yml --check --diff\n\n", pbNames[0])
 		fmt.Fprintf(&b, "# Apply:\nansible-playbook playbooks/%s.yml\n", pbNames[0])
 	} else if includeRoles {
-		b.WriteString("# Dry-run preview of site profiles:\nansible-playbook site.yml --check --diff\n\n")
-		b.WriteString("# Apply site profiles:\nansible-playbook site.yml\n")
+		b.WriteString("# Dry-run preview of site template configs:\nansible-playbook site.yml --check --diff\n\n")
+		b.WriteString("# Apply site template configs:\nansible-playbook site.yml\n")
 	} else {
 		b.WriteString("ansible-playbook playbooks/<name>.yml --check --diff\n")
 	}

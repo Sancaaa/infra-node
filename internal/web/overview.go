@@ -130,13 +130,13 @@ func summarize(hosts []store.Host, configs map[int64]configView) overviewAnswer 
 			a.Issues = append(a.Issues, "configuration failed: "+cv.Detail)
 		case configInvalid:
 			out.ConfigFailed++
-			a.Issues = append(a.Issues, "its profile is not valid: "+cv.Detail)
+			a.Issues = append(a.Issues, "its template config is not valid: "+cv.Detail)
 		case configDrifted:
 			out.ConfigDrifted++
-			a.Issues = append(a.Issues, "drifted from its profile")
+			a.Issues = append(a.Issues, "drifted from its template config")
 		case configWaiting:
 			out.ConfigWaiting++
-			a.Issues = append(a.Issues, "profile changes waiting to be applied")
+			a.Issues = append(a.Issues, "template config changes waiting to be applied")
 		}
 
 		if h.Status != remote.StatusOnline {
@@ -222,15 +222,15 @@ func pickNextStep(o overviewAnswer, hosts []store.Host, configs map[int64]config
 	if o.ConfigFailed > 0 {
 		return nextStep{
 			Title:  plural(o.ConfigFailed, "host") + " failed configuration",
-			Body:   "Inspect the error on Hosts, fix the profile or host issue, and apply again.",
+			Body:   "Inspect the error on Hosts, fix the template config or host issue, and apply again.",
 			Action: "Go to Hosts",
 			Page:   "hosts",
 		}
 	}
 	if o.ConfigDrifted > 0 {
 		step := nextStep{
-			Title: plural(o.ConfigDrifted, "host") + " drifted from its profile",
-			Body:  "Files or settings were changed outside the dashboard. Review the diff below and apply the profile to restore it.",
+			Title: plural(o.ConfigDrifted, "host") + " drifted from its template config",
+			Body:  "Files or settings were changed outside the dashboard. Review the diff below and apply the template config to restore it.",
 		}
 		for _, d := range o.ProfileDrift {
 			step.Details = append(step.Details, d.HostName+": "+plural(len(d.Changes), "change"))
@@ -269,7 +269,7 @@ func pickNextStep(o overviewAnswer, hosts []store.Host, configs map[int64]config
 		n := o.ConfigWaiting + len(neverApplied)
 		return nextStep{
 			Title:  plural(n, "host") + " waiting to be configured",
-			Body:   "Preview and apply their profiles from Hosts or Groups.",
+			Body:   "Preview and apply their template configs from Hosts or Groups.",
 			Action: "Go to Hosts",
 			Page:   "hosts",
 		}
@@ -300,7 +300,7 @@ func pickNextStep(o overviewAnswer, hosts []store.Host, configs map[int64]config
 	}
 	return nextStep{
 		Title: "Everything looks good",
-		Body:  "All hosts are online, match their profiles, and are in sync with Proxmox.",
+		Body:  "All hosts are online, match their template configs, and are in sync with Proxmox.",
 		Good:  true,
 	}
 }

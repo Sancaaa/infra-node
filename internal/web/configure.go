@@ -90,7 +90,7 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 		}
 	}
 	if mode == "check_again" && ts.Playbook != "site.yml" {
-		writeError(w, http.StatusBadRequest, "Check again is for the profiles' playbook only.")
+		writeError(w, http.StatusBadRequest, "Check again is for the template config playbook only.")
 		return
 	}
 	if len(ts.Hosts) == 0 {

@@ -813,9 +813,9 @@ function hostRow(host) {
         ],
       },
       {
-        group: 'Ansible & Config',
+        group: 'Ansible',
         items: [
-          canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
+          canOperate() && { label: isAdmin() ? 'Template Config…' : 'See template config…', run: () => profileDialog({ title: 'Template Config of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
           canOperate() && { label: 'Variables…', run: () => varsDialog({ title: 'Variables of ' + host.name, url: '/api/hosts/' + host.id + '/vars' }) },
           canOperate() && { label: 'Preview…', run: () => previewDialog(host.name, { host_id: host.id }) },
           canOperate() && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
@@ -1255,7 +1255,7 @@ async function groupsPage(container) {
   const add = isAdmin() ? button('Create group', 'btn btn-primary', createGroupDialog) : null;
 
   setContent(container,
-    pageHead('Groups', 'Sets of hosts. A group is what a profile is given to and what an Ansible run is aimed at.', previewCode, add),
+    pageHead('Groups', 'Sets of hosts. A group is what a template config is given to and what an Ansible run is aimed at.', previewCode, add),
     missing,
     groups.length === 0
       ? h('div', { class: 'empty' },
@@ -1268,7 +1268,7 @@ async function groupsPage(container) {
           h('td', { class: 'name' }, g.name),
           h('td', {}, g.hosts.length ? g.hosts.map((x) => h('span', { class: 'tag' }, x.name)) : h('span', { class: 'sub' }, 'no hosts')),
           h('td', { class: 'col-act' }, rowMenu([
-            canOperate() && { label: isAdmin() ? 'Profile…' : 'See the profile…', run: () => profileDialog({ title: 'Profile of ' + g.name, url: '/api/groups/' + g.id + '/profile', intro: 'The roles every host of this group is configured with.' }) },
+            canOperate() && { label: isAdmin() ? 'Template Config…' : 'See template config…', run: () => profileDialog({ title: 'Template Config of ' + g.name, url: '/api/groups/' + g.id + '/profile', intro: 'The roles every host of this group is configured with.' }) },
             canOperate() && { label: 'Preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
             canOperate() && { label: 'Apply…', run: () => applyDialog('group ' + g.name, { group_id: g.id }) },
             canOperate() && { label: 'Update packages…', run: () => patchDialog('group ' + g.name, { group_id: g.id }) },
@@ -1492,7 +1492,7 @@ function previewCodeDialog(scope) {
     const roles = files.filter((f) => f.path.startsWith('roles/'));
     setContent(body,
       h('div', { class: 'review-head' },
-        h('p', { class: 'sub' }, 'Inventory, configuration, variables and custom playbooks generated from your hosts, groups, profiles and playbooks.'),
+        h('p', { class: 'sub' }, 'Inventory, configuration, variables and custom playbooks generated from your hosts, groups, template configs and playbooks.'),
         button('Export bundle (.zip)', 'btn btn-small', () => downloadExport('/api/ansible/export', 'infra-node-ansible.zip'))),
       main.map((f) => show(f.path, f.content)),
       roles.length
@@ -1576,7 +1576,9 @@ async function profileDialog({ title, url, intro, isPVE = null }) {
   });
 
   const generalNodes = sections.filter((s) => s.role.category !== 'proxmox').map((s) => s.node);
-  const pveNodes = sections.filter((s) => s.role.category === 'proxmox').map((s) => s.node);
+  const pveSections = sections.filter((s) => s.role.category === 'proxmox');
+  const pveNodes = pveSections.map((s) => s.node);
+  const showPVE = pveNodes.length > 0 && (isPVE !== false || pveSections.some((s) => s.box.checked));
   const pveNoteText = isPVE === true
     ? 'Proxmox VE hypervisor detected — pve_* roles are enabled. Watch guardrails before enabling ufw or docker directly on the host.'
     : isPVE === false
@@ -1586,7 +1588,7 @@ async function profileDialog({ title, url, intro, isPVE = null }) {
   const inherited = current.data.inherited || [];
   openDialog({
     title,
-    submitLabel: editable ? 'Save profile' : '',
+    submitLabel: editable ? 'Save template config' : '',
     wide: true,
     body: [
       intro ? h('p', { class: 'sub' }, intro) : null,
@@ -1595,7 +1597,7 @@ async function profileDialog({ title, url, intro, isPVE = null }) {
           '. What is set here is added to them, and wins where both set the same thing.')
         : null,
       generalNodes,
-      pveNodes.length
+      showPVE
         ? [h('div', { class: 'profile-section-head' }, h('h3', {}, 'Proxmox VE'), h('div', { class: 'sub' }, pveNoteText)), pveNodes]
         : null,
     ],
@@ -1617,13 +1619,13 @@ async function profileDialog({ title, url, intro, isPVE = null }) {
 }
 
 const CONFIG_TEXT = {
-  none: 'No profile',
+  none: 'No template config',
   never_applied: 'Never applied',
   applied: 'Applied',
   drifted: 'Drifted',
   failed: 'Failed',
   changes_waiting: 'Changes waiting',
-  invalid: 'Profile invalid',
+  invalid: 'Template config invalid',
 };
 const CONFIG_CLASS = { applied: 'st-ok', drifted: 'st-changed', failed: 'st-failed', invalid: 'st-failed', changes_waiting: 'st-changed', never_applied: 'sub', none: 'sub' };
 
@@ -1657,11 +1659,11 @@ function profileDriftDialog(hostID, hostName, changes) {
     ? button('Fix ' + hostName + '…', 'btn btn-primary', () => { dlg.close(); applyDialog(hostName, { host_id: hostID }); })
     : null;
   dlg = openDialog({
-    title: 'Profile drift on ' + hostName,
+    title: 'Template config drift on ' + hostName,
     submitLabel: '',
     wide: true,
     body: [
-      h('p', { class: 'sub' }, 'Files or settings on ' + hostName + ' were changed outside the dashboard. Applying its profile will put them back.'),
+      h('p', { class: 'sub' }, 'Files or settings on ' + hostName + ' were changed outside the dashboard. Applying its template config will put them back.'),
       driftChangesBlock(changes),
       fixBtn ? h('div', { class: 'toolbar' }, fixBtn) : null,
     ],
@@ -1679,8 +1681,8 @@ async function runComplianceCheck() {
   const c = r.data.compliance;
   if (c.drifted.length === 0 && (!c.errors || c.errors.length === 0)) {
     infoDialog('Compliance check', h('p', {}, c.checked === 0
-      ? 'No hosts with an applied profile to check.'
-      : 'All ' + c.checked + ' checked host(s) match their profiles.'), ranBlock(r.data.commands));
+      ? 'No hosts with an applied template config to check.'
+      : 'All ' + c.checked + ' checked host(s) match their template configs.'), ranBlock(r.data.commands));
   }
   route();
 }
@@ -2054,7 +2056,7 @@ async function overviewPage(container) {
 
   const driftRows = [
     ...(o.profile_drift || []).map((d) => h('tr', {},
-      h('td', { class: 'name' }, h('a', { href: '#/hosts' }, d.host_name), ' ', h('span', { class: 'tag tag-warn' }, 'profile')),
+      h('td', { class: 'name' }, h('a', { href: '#/hosts' }, d.host_name), ' ', h('span', { class: 'tag tag-warn' }, 'template config')),
       h('td', {}, driftChangesBlock(d.changes)),
       h('td', { class: 'col-act' }, canOperate()
         ? button('Fix…', 'btn btn-primary btn-small', () => applyDialog(d.host_name, { host_id: d.host_id }))
@@ -2072,7 +2074,7 @@ async function overviewPage(container) {
     h('div', { class: 'stats' },
       stat(o.hosts ? (o.online + ' / ' + o.hosts) : '0', 'hosts online', o.hosts === 0 ? '' : (o.online === o.hosts ? 'ok' : 'bad')),
       stat(String(o.config_failed), 'failing config', o.config_failed ? 'bad' : 'ok'),
-      stat(String(o.config_drifted), 'drifted from profile', o.config_drifted ? 'warn' : 'ok'),
+      stat(String(o.config_drifted), 'drifted from template config', o.config_drifted ? 'warn' : 'ok'),
       stat(String(o.machines_drifted), 'drifted in Proxmox', o.machines_drifted ? 'warn' : 'ok'),
       stat(String(o.with_updates), 'updates waiting', o.with_updates ? 'warn' : 'ok'),
       stat(String(o.need_reboot), 'need a reboot', o.need_reboot ? 'warn' : 'ok')),
@@ -2367,7 +2369,7 @@ async function settingsPage(container) {
     h('div', { class: 'settings-form' },
       check(compEnabled, 'Run nightly compliance check'),
       field('Nightly compliance time (24-hour' + (sched && sched.timezone ? ', ' + sched.timezone : '') + ')', compTime,
-        'Runs ansible-playbook --check --diff on every host with an applied profile.'),
+        'Runs ansible-playbook --check --diff on every host with an applied template config.'),
       h('div', { class: 'toolbar' }, saveSchedBtn)),
     schedStatus,
     schedTableWrap,
@@ -2377,7 +2379,7 @@ async function settingsPage(container) {
       field('Public sensitive port policy', portPol),
       h('div', { class: 'toolbar' }, saveGrBtn)),
     grStatus,
-    sectionHead('Snapshots', 'Take Proxmox snapshots automatically before profile applies, package updates, playbooks, or in-place machine changes.'),
+    sectionHead('Snapshots', 'Take Proxmox snapshots automatically before template config applies, package updates, playbooks, or in-place machine changes.'),
     h('div', { class: 'settings-form' },
       field('Pre-change Proxmox snapshot', snapMode, 'Aborts the change safely if a requested snapshot fails (for example on storage without snapshot support).'),
       field('Keep auto-snapshots per machine', snapMax, 'Only oldest im-pre-* auto-snapshots are pruned (1–20); manual snapshots are kept.'),
@@ -2427,9 +2429,9 @@ const ACTION_TEXT = {
   'group.hosts': 'Change the hosts of a group',
   'group.vars': 'Change the variables of a group',
   'host.vars': 'Change the variables of a host',
-  'group.profile': 'Change the profile of a group',
-  'host.profile': 'Change the profile of a host',
-  'config.apply': 'Apply a profile',
+  'group.profile': 'Change template config of a group',
+  'host.profile': 'Change template config of a host',
+  'config.apply': 'Apply a template config',
   'config.check_again': 'Check again after an apply',
   'patch.apply': 'Update packages',
   'access.manage': 'Manage access',
@@ -3416,7 +3418,7 @@ function rebuildMachineDialog(m) {
     submitLabel: 'Review rebuild',
     danger: true,
     body: [h('p', {}, 'Terraform will destroy ' + m.name + ' and create a fresh ' + noun + ' with the same name and IP. ' +
-      'Its new SSH host key will be trusted automatically (audited) and its profile applied again. Any unsaved data inside the ' + noun + ' is lost.')],
+      'Its new SSH host key will be trusted automatically (audited) and its template config applied again. Any unsaved data inside the ' + noun + ' is lost.')],
     onSubmit: async () => {
       reviewTerraformDialog({ replace: m.name });
       return null;

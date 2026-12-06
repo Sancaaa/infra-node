@@ -503,7 +503,7 @@ func CheckProfile(roles []ProfileRole) ([]ProfileRole, error) {
 			return nil, fmt.Errorf("There is no role called %q.", pr.Role)
 		}
 		if seen[pr.Role] {
-			return nil, fmt.Errorf("%s is in the profile twice.", role.Title)
+			return nil, fmt.Errorf("%s is in the template config twice.", role.Title)
 		}
 		seen[pr.Role] = true
 		if _, err := role.Resolve(pr.Params); err != nil { // checks every value and the whole
