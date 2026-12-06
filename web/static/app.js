@@ -139,6 +139,7 @@ function normalizeHostName(name) {
 }
 
 const ICON_CLOSE = 'M4 4l8 8M12 4l-8 8';
+const ICON_PLUS = 'M8 3.5v9M3.5 8h9';
 
 function iconOnly(label, pathData, onClick) {
   const b = h('button', { class: 'icon-button', type: 'button', title: label, 'aria-label': label }, icon(pathData));
@@ -1381,7 +1382,7 @@ async function varsDialog({ title, url }) {
         'Whole numbers and true or false are written as such, everything else as text. A host\'s own variables win over its groups\'. ' +
         'To use a secret, write secret:name as the value (the name is on the Secrets page).'),
       rows,
-      editable ? button('Add a variable', 'btn btn-small add-var', () => addRow('', '')) : null,
+      editable ? button([icon(ICON_PLUS), 'Add a variable'], 'btn btn-small add-var', () => addRow('', '')) : null,
     ],
     onSubmit: async () => {
       const vars = [...rows.querySelectorAll('.var-row')]
