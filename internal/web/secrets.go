@@ -53,7 +53,7 @@ func (s *Server) checkSecretsExist(names []string) error {
 			return err
 		}
 		if !ok {
-			return ansible.CheckError(fmt.Sprintf("There is no secret called %q. Add it on the Secrets page first.", name))
+			return ansible.CheckError(fmt.Sprintf("There is no secret called %q. Add it on the Vault page first.", name))
 		}
 	}
 	return nil
@@ -79,6 +79,10 @@ func (s *Server) secretUsers() (map[string][]string, error) {
 		return nil, err
 	}
 	hostVars, err := store.AllHostVars(s.db)
+	if err != nil {
+		return nil, err
+	}
+	globalVault, err := store.ListGlobalVaultVars(s.db)
 	if err != nil {
 		return nil, err
 	}
@@ -109,14 +113,16 @@ func (s *Server) secretUsers() (map[string][]string, error) {
 			add(name, "host "+h.Name+": a variable")
 		}
 	}
-	names, err := store.ListSecrets(s.db)
-	if err != nil {
-		return nil, err
-	}
-	for _, sec := range names {
-		for pname, text := range playbooks {
-			if containsIdent(text, ansible.SecretVar(sec.Name)) {
-				add(sec.Name, "playbook "+pname)
+	for _, gv := range globalVault {
+		if !gv.IsSecret {
+			if ref, ok := ansible.SecretRef(gv.Value); ok {
+				add(ref, "vault global: "+gv.Key)
+			}
+		} else if ansible.CheckSecretName(gv.Key) == nil {
+			for pname, text := range playbooks {
+				if containsIdent(text, ansible.SecretVar(gv.Key)) {
+					add(gv.Key, "playbook "+pname)
+				}
 			}
 		}
 	}
@@ -264,5 +270,190 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request, me store.U
 		return
 	}
 	s.record(r, me, "secret.delete", target, store.ResultOK, "")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------- vault
+
+const maxVaultEntries = 200
+
+type vaultEntryView struct {
+	Key       string   `json:"key"`
+	Value     string   `json:"value"`
+	IsSecret  bool     `json:"is_secret"`
+	UpdatedAt int64    `json:"updated_at"`
+	UsedBy    []string `json:"used_by"`
+}
+
+// encryptVaultSecret validates plaintext and runs ansible-vault encrypt_string.
+// On error it has already written the HTTP response (and recorded failure when action != "").
+func (s *Server) encryptVaultSecret(w http.ResponseWriter, r *http.Request, me store.User, action, target, label, plain string) (string, bool) {
+	if err := ansible.CheckSecretValue(plain); err != nil {
+		if action != "" {
+			s.failHost(w, r, me, action, target, http.StatusBadRequest, err.Error())
+		} else {
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return "", false
+	}
+	if _, err := exec.LookPath(s.ansible.VaultBin); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": ansible.InstallHint, "missing": true})
+		return "", false
+	}
+	if err := ansible.EnsureVaultPassword(s.vaultPasswordPath()); err != nil {
+		if action != "" {
+			s.record(r, me, action, target, store.ResultFailed, "the vault password could not be made")
+		}
+		serverError(w, "make the vault password", err)
+		return "", false
+	}
+	cipher, err := s.ansible.Encrypt(s.vaultPasswordPath(), label, plain)
+	if err != nil {
+		msg := "The secret could not be encrypted: " + firstLine(err.Error())
+		if action != "" {
+			s.failHost(w, r, me, action, target, http.StatusBadGateway, msg)
+		} else {
+			writeError(w, http.StatusBadGateway, msg)
+		}
+		return "", false
+	}
+	return cipher, true
+}
+
+func (s *Server) listVault(w http.ResponseWriter, r *http.Request, me store.User) {
+	entries, err := store.ListGlobalVaultVars(s.db)
+	if err != nil {
+		serverError(w, "list vault entries", err)
+		return
+	}
+	users, err := s.secretUsers()
+	if err != nil {
+		serverError(w, "find where vault entries are used", err)
+		return
+	}
+	views := make([]vaultEntryView, len(entries))
+	for i, e := range entries {
+		val := e.Value
+		if e.IsSecret {
+			val = ""
+		}
+		used := users[e.Key]
+		if used == nil {
+			used = []string{}
+		}
+		views[i] = vaultEntryView{
+			Key:       e.Key,
+			Value:     val,
+			IsSecret:  e.IsSecret,
+			UpdatedAt: e.UpdatedAt,
+			UsedBy:    used,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": views})
+}
+
+func (s *Server) setVaultEntry(w http.ResponseWriter, r *http.Request, me store.User) {
+	var req struct {
+		Key        string `json:"key"`
+		Value      string `json:"value"`
+		IsSecret   bool   `json:"is_secret"`
+		KeepSecret bool   `json:"keep_secret"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	key := strings.TrimSpace(req.Key)
+	target := "vault " + key
+	if err := ansible.CheckVarKey(key); err != nil {
+		s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	existingList, err := store.ListGlobalVaultVars(s.db)
+	if err != nil {
+		serverError(w, "list vault entries", err)
+		return
+	}
+	var existingEntry *store.VaultVar
+	for i := range existingList {
+		if existingList[i].Key == key {
+			existingEntry = &existingList[i]
+			break
+		}
+	}
+	if existingEntry == nil && len(existingList) >= maxVaultEntries {
+		s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, fmt.Sprintf("There are %d vault entries already, which is the most.", maxVaultEntries))
+		return
+	}
+
+	entry := store.VaultVar{Key: key, IsSecret: req.IsSecret}
+	if req.IsSecret {
+		if req.KeepSecret && req.Value == "" {
+			if existingEntry == nil || !existingEntry.IsSecret || existingEntry.Ciphertext == "" {
+				s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, "A secret needs a value.")
+				return
+			}
+			entry.Ciphertext = existingEntry.Ciphertext
+		} else {
+			cipher, ok := s.encryptVaultSecret(w, r, me, "vault.set", target, key, req.Value)
+			if !ok {
+				return
+			}
+			entry.Ciphertext = cipher
+		}
+	} else {
+		if err := ansible.CheckVar(key, req.Value); err != nil {
+			s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, err.Error())
+			return
+		}
+		if ref, isRef := ansible.SecretRef(req.Value); isRef {
+			if err := s.checkSecretsExist([]string{ref}); err != nil {
+				s.failHost(w, r, me, "vault.set", target, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		entry.Value = req.Value
+	}
+
+	if err := store.SetGlobalVaultVar(s.db, entry, time.Now()); err != nil {
+		s.record(r, me, "vault.set", target, store.ResultFailed, "an internal error")
+		serverError(w, "store vault entry", err)
+		return
+	}
+	detail := "plain"
+	if entry.IsSecret {
+		detail = "encrypted (value is not shown anywhere)"
+	}
+	s.record(r, me, "vault.set", target, store.ResultOK, detail)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteVaultEntry(w http.ResponseWriter, r *http.Request, me store.User) {
+	key := r.PathValue("key")
+	target := "vault " + key
+	if ansible.CheckVarKey(key) != nil {
+		writeError(w, http.StatusNotFound, "There is no such vault entry.")
+		return
+	}
+	users, err := s.secretUsers()
+	if err != nil {
+		serverError(w, "find where vault entries are used", err)
+		return
+	}
+	if list := users[key]; len(list) > 0 {
+		s.failHost(w, r, me, "vault.delete", target, http.StatusConflict,
+			"It is still used by "+strings.Join(list, "; ")+". Change those first.")
+		return
+	}
+	if err := store.DeleteGlobalVaultVar(s.db, key); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "There is no such vault entry.")
+			return
+		}
+		s.record(r, me, "vault.delete", target, store.ResultFailed, "an internal error")
+		serverError(w, "delete vault entry", err)
+		return
+	}
+	s.record(r, me, "vault.delete", target, store.ResultOK, "")
 	w.WriteHeader(http.StatusNoContent)
 }

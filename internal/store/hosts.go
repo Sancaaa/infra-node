@@ -203,11 +203,22 @@ func SetHostHealth(db *sql.DB, id int64, healthJSON string, at time.Time) error 
 }
 
 func DeleteHost(db *sql.DB, id int64) error {
-	res, err := db.Exec(`DELETE FROM hosts WHERE id = ?`, id)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM vault_vars WHERE scope = 'host' AND scope_id = ?`, id); err != nil {
+		return fmt.Errorf("delete the host's variables: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM hosts WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete the host: %w", err)
 	}
-	return expectRow(res)
+	if err := expectRow(res); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func CountHosts(db *sql.DB) (int, error) {

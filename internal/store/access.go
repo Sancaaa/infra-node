@@ -209,20 +209,18 @@ type Secret struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-// SetSecret stores the ciphertext of a secret, replacing an older one.
+// SetSecret stores the ciphertext of a global encrypted vault entry, replacing an older one.
 func SetSecret(db *sql.DB, name, ciphertext string, now time.Time) error {
-	_, err := db.Exec(`INSERT INTO secrets (name, ciphertext, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at`,
-		name, ciphertext, now.Unix())
-	if err != nil {
-		return fmt.Errorf("store the secret: %w", err)
-	}
-	return nil
+	return SetGlobalVaultVar(db, VaultVar{
+		Key:        name,
+		IsSecret:   true,
+		Ciphertext: ciphertext,
+	}, now)
 }
 
-// ListSecrets returns the names of the secrets. There is no value to return.
+// ListSecrets returns the names of global encrypted vault entries. There is no value to return.
 func ListSecrets(db *sql.DB) ([]Secret, error) {
-	rows, err := db.Query(`SELECT name, updated_at FROM secrets ORDER BY name`)
+	rows, err := db.Query(`SELECT key, updated_at FROM vault_vars WHERE scope = 'global' AND scope_id = 0 AND is_secret = 1 ORDER BY key`)
 	if err != nil {
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
@@ -238,9 +236,9 @@ func ListSecrets(db *sql.DB) ([]Secret, error) {
 	return out, rows.Err()
 }
 
-// SecretCiphertexts maps name → the encrypted value, for the generated files.
+// SecretCiphertexts maps name → the encrypted value for global secrets, for the generated files.
 func SecretCiphertexts(db *sql.DB) (map[string]string, error) {
-	rows, err := db.Query(`SELECT name, ciphertext FROM secrets`)
+	rows, err := db.Query(`SELECT key, ciphertext FROM vault_vars WHERE scope = 'global' AND scope_id = 0 AND is_secret = 1`)
 	if err != nil {
 		return nil, fmt.Errorf("read the secrets: %w", err)
 	}
@@ -274,14 +272,14 @@ func SecretVersions(db *sql.DB) (map[string]string, error) {
 
 func SecretExists(db *sql.DB, name string) (bool, error) {
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM secrets WHERE name = ?`, name).Scan(&n); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM vault_vars WHERE scope = 'global' AND scope_id = 0 AND is_secret = 1 AND key = ?`, name).Scan(&n); err != nil {
 		return false, fmt.Errorf("look for the secret: %w", err)
 	}
 	return n > 0, nil
 }
 
 func DeleteSecret(db *sql.DB, name string) error {
-	res, err := db.Exec(`DELETE FROM secrets WHERE name = ?`, name)
+	res, err := db.Exec(`DELETE FROM vault_vars WHERE scope = 'global' AND scope_id = 0 AND is_secret = 1 AND key = ?`, name)
 	if err != nil {
 		return fmt.Errorf("delete the secret: %w", err)
 	}

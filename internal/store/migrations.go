@@ -249,6 +249,26 @@ var migrations = []string{
 	// with VM-specific settings stored in extra_json without disturbing existing LXC rows.
 	`ALTER TABLE machines ADD COLUMN kind TEXT NOT NULL DEFAULT 'lxc' CHECK (kind IN ('lxc', 'vm'));
 	ALTER TABLE machines ADD COLUMN extra_json TEXT NOT NULL DEFAULT ''`,
+
+	// 33: unified scoped variables and encrypted vault entries (global -> group -> host).
+	`CREATE TABLE vault_vars (
+		id         INTEGER PRIMARY KEY,
+		scope      TEXT    NOT NULL CHECK (scope IN ('global', 'group', 'host')),
+		scope_id   INTEGER NOT NULL DEFAULT 0,
+		key        TEXT    NOT NULL,
+		value      TEXT    NOT NULL DEFAULT '',
+		ciphertext TEXT    NOT NULL DEFAULT '',
+		is_secret  INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL,
+		UNIQUE(scope, scope_id, key)
+	);
+	CREATE INDEX idx_vault_vars_scope ON vault_vars (scope, scope_id);
+	INSERT INTO vault_vars (scope, scope_id, key, value, ciphertext, is_secret, updated_at)
+	SELECT 'global', 0, name, '', ciphertext, 1, updated_at FROM secrets;
+	INSERT INTO vault_vars (scope, scope_id, key, value, ciphertext, is_secret, updated_at)
+	SELECT 'group', group_id, key, value, '', 0, 0 FROM group_vars;
+	INSERT INTO vault_vars (scope, scope_id, key, value, ciphertext, is_secret, updated_at)
+	SELECT 'host', host_id, key, value, '', 0, 0 FROM host_vars;`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

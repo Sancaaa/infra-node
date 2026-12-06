@@ -1387,42 +1387,176 @@ function membersDialog(g) {
   });
 }
 
-// The variables of a group or a host, as a form: a name and a value on each line.
-// An operator can read them, an admin can change them.
+// The variables of a group or a host: own overrides + inherited globals/group vars.
+// An operator can read them, an admin can change them. Encrypted values are write-only.
 async function varsDialog({ title, url }) {
-  const rows = h('div');
+  const rows = h('div', { class: 'vars-own-list' });
+  const emptyOwn = emptyText('No local overrides or variables.');
+  const inheritedBox = h('div', { class: 'vars-inherited' });
   const editable = isAdmin();
-  const addRow = (key, value) => {
-    const row = h('div', { class: 'var-row' },
-      input({ type: 'text', value: key, placeholder: 'name', autocapitalize: 'none', spellcheck: 'false', disabled: editable ? null : '' }),
-      input({ type: 'text', value, placeholder: 'value', spellcheck: 'false', disabled: editable ? null : '' }),
-      editable ? iconOnly('Remove this variable', ICON_CLOSE, () => row.remove()) : null);
-    rows.append(row);
-  };
 
   const r = await api('GET', url);
   if (!r.ok) {
     infoDialog(title, notice(r.data.error));
     return;
   }
-  r.data.vars.forEach((v) => addRow(v.key, v.value));
-  if (r.data.vars.length === 0 && !editable) rows.append(emptyText('No variables.'));
+  const ownVars = r.data.vars || [];
+  const inheritedVars = r.data.inherited || [];
+  const inheritedSet = new Set(inheritedVars.map((x) => x.key));
+
+  const currentOwnKeys = () => new Set(
+    [...rows.querySelectorAll('.var-row')]
+      .map((row) => row.querySelector('input[data-role="key"]').value.trim())
+      .filter(Boolean)
+  );
+
+  const renderInherited = () => {
+    if (inheritedVars.length === 0) {
+      inheritedBox.replaceChildren();
+      return;
+    }
+    const ownKeys = currentOwnKeys();
+    inheritedBox.replaceChildren(
+      h('div', { class: 'vars-section-head' }, h('h3', {}, 'Inherited')),
+      h('table', { class: 'vars-inherited-table' },
+        h('thead', {}, h('tr', {}, th('Key'), th('Value'), th('From'), editable ? th('', 'col-act') : null)),
+        h('tbody', {}, inheritedVars.map((item) => {
+          const isOverridden = ownKeys.has(item.key);
+          const sourceLabel = item.source === 'global' ? 'Global' : (item.source_name || item.source);
+          return h('tr', { class: isOverridden ? 'static var-overridden' : 'static' },
+            h('td', { class: 'mono name' }, item.key, isOverridden ? h('span', { class: 'tag' }, 'Overridden') : null),
+            h('td', { class: 'wrap' }, item.is_secret
+              ? h('span', { class: 'tag tag-secret' }, icon(ICON_SECRETS), 'Encrypted')
+              : h('span', { class: 'mono' }, item.value === '' ? h('span', { class: 'sub' }, '—') : item.value)),
+            h('td', {}, h('span', { class: 'tag' }, sourceLabel)),
+            editable ? h('td', { class: 'col-act' },
+              isOverridden
+                ? h('span', { class: 'sub' }, 'Active')
+                : button('Override', 'btn btn-small', () => {
+                    const row = addRow(item.key, item.is_secret ? '' : item.value, !!item.is_secret, false);
+                    const valEl = row.querySelector('input[data-role="value"]');
+                    if (valEl) valEl.focus();
+                  })) : null);
+        }))));
+  };
+
+  const updateRowBadges = () => {
+    for (const row of rows.querySelectorAll('.var-row')) {
+      const kEl = row.querySelector('input[data-role="key"]');
+      const ov = row.querySelector('.var-override-tag');
+      if (ov) ov.hidden = !inheritedSet.has(kEl.value.trim());
+    }
+    if (emptyOwn.parentNode) emptyOwn.hidden = rows.querySelectorAll('.var-row').length > 0;
+  };
+
+  const addRow = (key, value, isSecret = false, keepSecret = false) => {
+    const keyInput = input({
+      type: 'text', value: key, placeholder: 'name', autocapitalize: 'none', spellcheck: 'false',
+      disabled: editable ? null : '', 'data-role': 'key',
+    });
+    const valInput = input({
+      type: isSecret ? 'password' : 'text',
+      value: isSecret ? '' : value,
+      placeholder: isSecret ? (keepSecret ? 'Encrypted (leave blank to keep)' : 'Enter secret value') : 'value',
+      autocomplete: isSecret ? 'new-password' : 'off',
+      spellcheck: 'false',
+      disabled: editable ? null : '',
+      'data-role': 'value',
+    });
+    const overrideTag = h('span', { class: 'tag var-override-tag', hidden: !inheritedSet.has(key.trim()) }, 'Override');
+    const row = h('div', {
+      class: 'var-row' + (isSecret ? ' is-secret' : ''),
+      'data-secret': isSecret ? '1' : '0',
+      'data-keep': keepSecret ? '1' : '0',
+    });
+
+    const lockBtn = h('button', {
+      type: 'button',
+      class: 'btn-icon var-lock-btn' + (isSecret ? ' active' : ''),
+      title: isSecret ? 'Encrypted with ansible-vault (click to make plain)' : 'Plain text (click to encrypt with ansible-vault)',
+      'aria-pressed': isSecret ? 'true' : 'false',
+      disabled: editable ? null : '',
+    }, icon(ICON_SECRETS));
+
+    lockBtn.addEventListener('click', () => {
+      if (!editable) return;
+      const next = row.dataset.secret !== '1';
+      row.dataset.secret = next ? '1' : '0';
+      row.classList.toggle('is-secret', next);
+      lockBtn.classList.toggle('active', next);
+      lockBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+      lockBtn.title = next
+        ? 'Encrypted with ansible-vault (click to make plain)'
+        : 'Plain text (click to encrypt with ansible-vault)';
+      if (next) {
+        valInput.type = 'password';
+        valInput.autocomplete = 'new-password';
+        valInput.placeholder = 'Enter secret value';
+        row.dataset.keep = '0';
+      } else {
+        if (row.dataset.keep === '1') {
+          valInput.value = '';
+        }
+        valInput.type = 'text';
+        valInput.autocomplete = 'off';
+        valInput.placeholder = 'value';
+        row.dataset.keep = '0';
+      }
+    });
+
+    valInput.addEventListener('input', () => {
+      if (row.dataset.keep === '1' && valInput.value !== '') {
+        row.dataset.keep = '0';
+      } else if (keepSecret && isSecret && valInput.value === '' && row.dataset.secret === '1') {
+        row.dataset.keep = '1';
+      }
+    });
+
+    keyInput.addEventListener('input', () => {
+      updateRowBadges();
+      renderInherited();
+    });
+
+    const rmBtn = editable ? iconOnly('Remove this variable', ICON_CLOSE, () => {
+      row.remove();
+      updateRowBadges();
+      renderInherited();
+    }) : null;
+
+    row.append(
+      h('div', { class: 'var-key-wrap' }, keyInput, overrideTag),
+      valInput,
+      lockBtn,
+      rmBtn || h('span'));
+    rows.append(row);
+    updateRowBadges();
+    renderInherited();
+    return row;
+  };
+
+  ownVars.forEach((v) => addRow(v.key, v.value, !!v.is_secret, !!v.is_secret));
+  if (ownVars.length === 0 && !editable) rows.append(emptyOwn);
+  renderInherited();
 
   openDialog({
     title,
     submitLabel: editable ? 'Save' : '',
     wide: true,
     body: [
-      h('p', { class: 'sub' }, 'They go to Ansible as variables, in the generated group_vars and host_vars files. ' +
-        'Whole numbers and true or false are written as such, everything else as text. A host\'s own variables win over its groups\'. ' +
-        'To use a secret, write secret:name as the value (the name is on the Secrets page).'),
       rows,
-      editable ? button([icon(ICON_PLUS), 'Add a variable'], 'btn btn-small add-var', () => addRow('', '')) : null,
+      editable ? button([icon(ICON_PLUS), 'Add a variable'], 'btn btn-small add-var', () => addRow('', '', false, false)) : null,
+      inheritedBox,
     ],
     onSubmit: async () => {
       const vars = [...rows.querySelectorAll('.var-row')]
-        .map((row) => { const [k, v] = row.querySelectorAll('input'); return { key: k.value.trim(), value: v.value }; })
-        .filter((v) => v.key !== '' || v.value !== '');
+        .map((row) => {
+          const k = row.querySelector('input[data-role="key"]').value.trim();
+          const vEl = row.querySelector('input[data-role="value"]');
+          const isSecret = row.dataset.secret === '1';
+          const keepSecret = isSecret && row.dataset.keep === '1' && vEl.value === '';
+          return { key: k, value: vEl.value, is_secret: isSecret, keep_secret: keepSecret };
+        })
+        .filter((v) => v.key !== '' || v.value !== '' || v.keep_secret);
       const message = await submitting('POST', url, { vars });
       if (!message) route();
       return message;
@@ -1616,7 +1750,7 @@ function paramControl(param, value, editable, secrets) {
     control = h('select', { class: 'input', disabled },
       h('option', { value: '' }, 'None'),
       [...names].sort().map((n) => h('option', { value: 'secret:' + n, selected: value === 'secret:' + n }, n)));
-    const hint = param.help || (names.size === 0 ? 'There are no secrets yet: add one on the Secrets page.' : 'Chosen from the Secrets page.');
+    const hint = param.help || (names.size === 0 ? 'There are no encrypted vault entries yet: add one on the Vault page.' : 'Chosen from encrypted entries on the Vault page.');
     return { control, read: () => control.value, node: field(param.label, control, hint) };
   }
   switch (param.type) {
@@ -2525,9 +2659,11 @@ const ACTION_TEXT = {
   'access.grant': 'Change where a key may log in',
   'access.apply': 'Give and take away SSH access',
   'access.record': 'Write down which keys are on a host',
-  'secrets.manage': 'Manage secrets',
+  'secrets.manage': 'Manage vault',
   'secret.set': 'Set a secret',
   'secret.delete': 'Delete a secret',
+  'vault.set': 'Update vault entry',
+  'vault.delete': 'Delete vault entry',
   'playbooks.manage': 'Manage playbooks',
   'playbook.save': 'Save a playbook',
   'playbook.delete': 'Delete a playbook',
@@ -3040,69 +3176,133 @@ function deleteKeyDialog(k) {
   });
 }
 
-// ----------------------------------------------------------------- secrets
+// --------------------------------------------------------------------- vault
 
-// Passwords and tokens that a role or a variable can use. Write-only: the value
-// is typed once, kept encrypted (ansible-vault), and cannot be shown again, by
-// this page or by anything else. Setting it again replaces it.
+// Global variables and encrypted secrets (ansible-vault) shared across all hosts
+// and groups. Groups and hosts inherit these entries and can override any key.
+// Encrypted values are write-only: encrypted on save and never returned again.
 
-async function secretsPage(container) {
-  const r = await api('GET', '/api/secrets');
+let vaultFilter = 'all';
+
+async function vaultPage(container) {
+  const r = await api('GET', '/api/vault');
   if (!r.ok) {
-    container.replaceChildren(pageHead('Secrets'), notice(r.data.error));
+    container.replaceChildren(pageHead('Vault'), notice(r.data.error));
     return;
   }
-  const secrets = r.data.secrets;
-  const add = button('Add a secret', 'btn btn-primary', () => secretDialog(null));
+  const allEntries = r.data.entries || [];
+  const entries = vaultFilter === 'secret' ? allEntries.filter((e) => e.is_secret) : allEntries;
+  const add = button([icon(ICON_PLUS), 'Add entry'], 'btn btn-primary', () => vaultEntryDialog(null));
+
+  const filterBar = allEntries.length > 0 ? h('div', { class: 'hosts-filters' },
+    button('All (' + allEntries.length + ')', 'btn btn-small' + (vaultFilter === 'all' ? ' active' : ''), () => { vaultFilter = 'all'; route(); }),
+    button('Encrypted (' + allEntries.filter((e) => e.is_secret).length + ')', 'btn btn-small' + (vaultFilter === 'secret' ? ' active' : ''), () => { vaultFilter = 'secret'; route(); }),
+  ) : null;
+
   container.replaceChildren(
-    pageHead('Secrets', 'Passwords and tokens for roles and variables. A value is typed once and kept encrypted: it can never be shown again, only replaced.', add),
-    secrets.length === 0
+    pageHead('Vault', 'Global variables and encrypted secrets. Groups and hosts inherit them and can override any key.', add),
+    filterBar,
+    entries.length === 0
       ? h('div', { class: 'empty' },
-        h('div', { class: 'name' }, 'No secrets yet'),
-        h('div', {}, 'Add one, then choose it in a role\'s settings, or write secret:name as the value of a variable.'),
-        add)
+        h('div', { class: 'name' }, allEntries.length === 0 ? 'Vault is empty' : 'No encrypted entries'),
+        h('div', {}, allEntries.length === 0
+          ? 'Add global variables or encrypted secrets here. Override any of them on a group or host.'
+          : 'Switch to All or add an encrypted entry.'),
+        allEntries.length === 0 ? add : null)
       : h('table', {},
-        h('thead', {}, h('tr', {}, th('Name'), th('Set'), th('Used by'), th('', 'col-act'))),
-        h('tbody', {}, secrets.map((s) => h('tr', {},
-          h('td', { class: 'name mono' }, s.name),
-          h('td', { class: 'num sub' }, when(s.updated_at)),
-          h('td', {}, s.used_by.length ? s.used_by.map((u) => h('div', {}, u)) : h('span', { class: 'sub' }, 'nothing')),
+        h('thead', {}, h('tr', {}, th('Key'), th('Value'), th('Used by'), th('Updated', 'num'), th('', 'col-act'))),
+        h('tbody', {}, entries.map((e) => h('tr', {},
+          h('td', { class: 'name mono' }, e.key),
+          h('td', { class: 'wrap' }, e.is_secret
+            ? h('span', { class: 'tag tag-secret' }, icon(ICON_SECRETS), 'Encrypted')
+            : h('span', { class: 'mono' }, e.value === '' ? h('span', { class: 'sub' }, '—') : (e.value.length > 64 ? e.value.slice(0, 64) + '…' : e.value))),
+          h('td', {}, e.used_by.length ? e.used_by.map((u) => h('div', {}, u)) : h('span', { class: 'sub' }, '—')),
+          h('td', { class: 'num sub' }, when(e.updated_at)),
           h('td', { class: 'col-act' }, rowMenu([
-            { label: 'Set a new value…', run: () => secretDialog(s) },
-            { label: 'Delete…', danger: true, run: () => deleteSecretDialog(s) },
+            { label: e.is_secret ? 'Edit / replace value…' : 'Edit…', run: () => vaultEntryDialog(e) },
+            { label: 'Delete…', danger: true, run: () => deleteVaultDialog(e) },
           ])))))));
 }
 
-function secretDialog(existing) {
-  const name = input({ type: 'text', value: existing ? existing.name : '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'db_password', readonly: existing ? '' : null });
-  const value = input({ type: 'password', autocomplete: 'new-password', required: '' });
+function vaultEntryDialog(existing) {
+  const isEdit = !!existing;
+  const key = input({
+    type: 'text',
+    value: existing ? existing.key : '',
+    autocomplete: 'off',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+    required: '',
+    placeholder: 'db_password',
+    readonly: isEdit ? '' : null,
+  });
+  let isSecret = existing ? !!existing.is_secret : false;
+  const encryptBox = h('input', { type: 'checkbox', checked: isSecret });
+  const value = input({
+    type: isSecret ? 'password' : 'text',
+    value: existing && !existing.is_secret ? existing.value : '',
+    autocomplete: isSecret ? 'new-password' : 'off',
+    spellcheck: 'false',
+    placeholder: isEdit && existing.is_secret ? 'Leave blank to keep existing secret' : '',
+  });
+  const valueHint = h('div', { class: 'sub' });
+
+  const syncMode = () => {
+    isSecret = encryptBox.checked;
+    value.type = isSecret ? 'password' : 'text';
+    value.autocomplete = isSecret ? 'new-password' : 'off';
+    if (isSecret) {
+      if (isEdit && existing.is_secret) {
+        value.placeholder = 'Leave blank to keep existing secret';
+        value.required = false;
+        valueHint.textContent = 'Encrypted with ansible-vault. Enter a new value only to replace it.';
+      } else {
+        value.placeholder = 'Enter secret value';
+        value.required = true;
+        valueHint.textContent = 'Encrypted at once with ansible-vault and never shown again.';
+      }
+    } else {
+      value.placeholder = isEdit && existing.is_secret && value.value === '' ? 'Enter plain value' : 'value';
+      value.required = false;
+      valueHint.textContent = 'Plain value in group_vars/all.yml. Numbers and true/false keep their types.';
+    }
+  };
+  encryptBox.addEventListener('change', syncMode);
+  syncMode();
+
   openDialog({
-    title: existing ? 'New value for ' + existing.name : 'Add a secret',
+    title: isEdit ? 'Edit ' + existing.key : 'Add vault entry',
     submitLabel: 'Save',
     body: [
-      field('Name', name, 'Lowercase letters, digits and underscore. Roles and variables refer to it by this name.'),
-      field('Value', value, 'One line. It is encrypted at once and cannot be read back. ' +
-        (existing ? 'The roles that use it will show "Changes waiting" until they are applied again.' : '')),
+      field('Key', key, 'Letters, digits and underscore, starting with a letter or underscore.'),
+      check(encryptBox, 'Encrypt value with ansible-vault'),
+      field('Value', value, valueHint),
     ],
     onSubmit: async () => {
-      const message = await submitting('POST', '/api/secrets', { name: name.value.trim(), value: value.value });
-      value.value = '';
+      const keepSecret = isEdit && existing.is_secret && isSecret && value.value === '';
+      const message = await submitting('POST', '/api/vault', {
+        key: key.value.trim(),
+        value: value.value,
+        is_secret: isSecret,
+        keep_secret: keepSecret,
+      });
+      if (isSecret) value.value = '';
       if (!message) route();
       return message;
     },
   });
 }
 
-function deleteSecretDialog(s) {
+function deleteVaultDialog(e) {
   openDialog({
-    title: 'Delete ' + s.name + '?',
+    title: 'Delete ' + e.key + '?',
     submitLabel: 'Delete',
     danger: true,
-    body: [h('p', {}, s.used_by.length
-      ? 'It is still used by ' + s.used_by.join('; ') + '. Change those first: it cannot be deleted while something uses it.'
-      : 'The secret is deleted. Nothing uses it.')],
+    body: [h('p', {}, e.used_by.length
+      ? 'It is still used by ' + e.used_by.join('; ') + '. Change those first: it cannot be deleted while something uses it.'
+      : 'Remove ' + e.key + ' from Global Vault? Group or host overrides of the same key stay on those scopes.')],
     onSubmit: async () => {
-      const message = await submitting('POST', '/api/secrets/' + encodeURIComponent(s.name) + '/delete');
+      const message = await submitting('POST', '/api/vault/' + encodeURIComponent(e.key) + '/delete');
       if (!message) route();
       return message;
     },
@@ -3660,7 +3860,7 @@ const pages = [
   { id: 'users', title: 'Users', icon: ICON_USERS, render: usersPage, adminOnly: true },
   { id: 'groups', title: 'Groups', icon: ICON_GROUPS, render: groupsPage, adminOnly: true },
   { id: 'access', title: 'Access', icon: ICON_ACCESS, render: accessPage, adminOnly: true },
-  { id: 'secrets', title: 'Secrets', icon: ICON_SECRETS, render: secretsPage, adminOnly: true },
+  { id: 'vault', title: 'Vault', icon: ICON_SECRETS, render: vaultPage, adminOnly: true },
   { id: 'playbooks', title: 'Playbooks', icon: ICON_PLAYBOOKS, render: playbooksPage, adminOnly: true },
   { id: 'code', title: 'Code', icon: ICON_CODE, render: codePage, adminOnly: true },
   { id: 'audit', title: 'Audit log', icon: ICON_HISTORY, render: auditPage, adminOnly: true },
@@ -3682,9 +3882,10 @@ function parseHash() {
 }
 
 function currentPage(parsed = parseHash()) {
+  const id = parsed.id === 'secrets' ? 'vault' : parsed.id;
   const pageId = parsed.sub
-    ? (parsed.id === 'hosts' && parsed.sub === 'add' ? 'hosts' : '')
-    : parsed.id;
+    ? (id === 'hosts' && parsed.sub === 'add' ? 'hosts' : '')
+    : id;
   return visiblePages().find((p) => p.id === pageId) || pages[0];
 }
 

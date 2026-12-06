@@ -952,3 +952,100 @@ func TestSecretUsageDoesNotCollideOnSubstring(t *testing.T) {
 	want(t, a.do("POST", "/api/secrets/db_pass/delete", admin, nil), http.StatusConflict)
 	want(t, a.do("POST", "/api/secrets/db/delete", admin, nil), http.StatusNoContent)
 }
+
+func TestScopedVaultInheritanceOverrideAndNoLeaks(t *testing.T) {
+	logs := capturedLogs(t)
+	a := newTestApp(t)
+	a.withVault()
+	_, admin := a.user("ada", store.RoleAdmin)
+	_, operator := a.user("otto", store.RoleOperator)
+	group, hostIDs := a.webGroup(admin)
+
+	const gSecret, grpSecret, hostSecret = "10.0.0.1-global-only", "10.20.0.1-group-only", "192.168.0.1-host-only"
+
+	// Operators cannot read or mutate Global Vault.
+	want(t, a.do("GET", "/api/vault", operator, nil), http.StatusForbidden)
+	want(t, a.do("POST", "/api/vault", operator, map[string]any{"key": "app_env", "value": "dev"}), http.StatusForbidden)
+
+	// Set global plain + encrypted vault entries.
+	want(t, a.do("POST", "/api/vault", admin, map[string]any{"key": "app_env", "value": "prod", "is_secret": false}), http.StatusNoContent)
+	want(t, a.do("POST", "/api/vault", admin, map[string]any{"key": "db_host", "value": gSecret, "is_secret": true}), http.StatusNoContent)
+
+	rec := a.do("GET", "/api/vault", admin, nil)
+	want(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"key":"app_env"`) || !strings.Contains(rec.Body.String(), `"value":"prod"`) || !strings.Contains(rec.Body.String(), `"is_secret":true`) {
+		t.Errorf("unexpected GET /api/vault: %s", rec.Body.String())
+	}
+
+	// Group inherits global entries without exposing the global secret value.
+	rec = a.do("GET", "/api/groups/"+group+"/vars", operator, nil)
+	want(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"inherited":[`) || !strings.Contains(rec.Body.String(), `"source":"global"`) {
+		t.Errorf("group inherited vars missing: %s", rec.Body.String())
+	}
+
+	// Group overrides db_host (encrypted) and app_env (plain).
+	want(t, a.do("POST", "/api/groups/"+group+"/vars", admin, map[string]any{
+		"vars": []map[string]any{
+			{"key": "app_env", "value": "staging", "is_secret": false},
+			{"key": "db_host", "value": grpSecret, "is_secret": true},
+		},
+	}), http.StatusNoContent)
+
+	// Host inherits overridden values from group.
+	rec = a.do("GET", "/api/hosts/"+hostIDs[0]+"/vars", operator, nil)
+	want(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"source":"group:web"`) || !strings.Contains(rec.Body.String(), `"value":"staging"`) {
+		t.Errorf("host inherited vars from group missing: %s", rec.Body.String())
+	}
+
+	// Host overrides db_host (encrypted) and keeps it blank on subsequent save via keep_secret.
+	want(t, a.do("POST", "/api/hosts/"+hostIDs[0]+"/vars", admin, map[string]any{
+		"vars": []map[string]any{
+			{"key": "db_host", "value": hostSecret, "is_secret": true},
+		},
+	}), http.StatusNoContent)
+	want(t, a.do("POST", "/api/hosts/"+hostIDs[0]+"/vars", admin, map[string]any{
+		"vars": []map[string]any{
+			{"key": "db_host", "value": "", "is_secret": true, "keep_secret": true},
+			{"key": "app_port", "value": "8888", "is_secret": false},
+		},
+	}), http.StatusNoContent)
+
+	// View code shows scoped !vault blocks in all.yml, web.yml, and web-1.yml.
+	code := a.do("GET", "/api/code", admin, nil)
+	want(t, code, http.StatusOK)
+	body := code.Body.String()
+	for _, wantText := range []string{
+		`db_host: !vault |`,
+		`app_env: \"prod\"`,
+		`app_env: \"staging\"`,
+		`app_port: 8888`,
+	} {
+		if !strings.Contains(body, wantText) {
+			t.Errorf("/api/code missing %q", wantText)
+		}
+	}
+
+	// Keep-secret on global vault works too, and delete works when unused.
+	want(t, a.do("POST", "/api/vault", admin, map[string]any{"key": "db_host", "value": "", "is_secret": true, "keep_secret": true}), http.StatusNoContent)
+	want(t, a.do("POST", "/api/vault/db_host/delete", admin, nil), http.StatusNoContent)
+
+	// No plaintext secret leaks anywhere in API answers, logs, or audit events.
+	for _, s := range []string{gSecret, grpSecret, hostSecret} {
+		if strings.Contains(body, s) {
+			t.Errorf("/api/code leaked %q", s)
+		}
+		if strings.Contains(logs.String(), s) {
+			t.Errorf("logs leaked %q", s)
+		}
+		if strings.Contains(a.eventsText(), s) {
+			t.Errorf("audit events leaked %q", s)
+		}
+		for _, ep := range []string{"/api/vault", "/api/secrets", "/api/groups/" + group + "/vars", "/api/hosts/" + hostIDs[0] + "/vars"} {
+			if resp := a.do("GET", ep, admin, nil); strings.Contains(resp.Body.String(), s) {
+				t.Errorf("GET %s leaked %q", ep, s)
+			}
+		}
+	}
+}

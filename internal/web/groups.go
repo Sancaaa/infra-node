@@ -178,11 +178,18 @@ func (s *Server) changeGroupHosts(w http.ResponseWriter, r *http.Request, me sto
 
 // ------------------------------------------------------------------ variables
 
-type varsBody struct {
-	Vars []store.Var `json:"vars"`
+type varEntryReq struct {
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	IsSecret   bool   `json:"is_secret"`
+	KeepSecret bool   `json:"keep_secret"`
 }
 
-// toAnsibleVars is for the checks, which live next to the files they protect.
+type varsBody struct {
+	Vars []varEntryReq `json:"vars"`
+}
+
+// toAnsibleVars is for plain variable checks and export.
 func toAnsibleVars(vars []store.Var) []ansible.Var {
 	out := make([]ansible.Var, len(vars))
 	for i, v := range vars {
@@ -191,17 +198,117 @@ func toAnsibleVars(vars []store.Var) []ansible.Var {
 	return out
 }
 
-// keyList is what History says about a change of variables: the names, never the
-// values, which may be something not meant for every reader of History.
-func keyList(vars []store.Var) string {
+func splitVaultVars(vv []store.VaultVar) ([]ansible.Var, map[string]string) {
+	var plain []ansible.Var
+	enc := map[string]string{}
+	for _, v := range vv {
+		if v.IsSecret {
+			enc[v.Key] = v.Ciphertext
+		} else {
+			plain = append(plain, ansible.Var{Key: v.Key, Value: v.Value})
+		}
+	}
+	return plain, enc
+}
+
+func splitVaultVarsForExport(vv []store.VaultVar) ([]ansible.Var, []string) {
+	var plain []ansible.Var
+	var encKeys []string
+	for _, v := range vv {
+		if v.IsSecret {
+			encKeys = append(encKeys, v.Key)
+		} else {
+			plain = append(plain, ansible.Var{Key: v.Key, Value: v.Value})
+		}
+	}
+	return plain, encKeys
+}
+
+// vaultKeyList is what Audit log says about a change of variables: the names
+// (and whether encrypted), never the values.
+func vaultKeyList(vars []store.VaultVar) string {
 	if len(vars) == 0 {
 		return "no variables"
 	}
 	keys := make([]string, len(vars))
 	for i, v := range vars {
-		keys[i] = v.Key
+		if v.IsSecret {
+			keys[i] = v.Key + " (encrypted)"
+		} else {
+			keys[i] = v.Key
+		}
 	}
 	return fmt.Sprintf("%d variables: %s", len(vars), strings.Join(keys, ", "))
+}
+
+func (s *Server) resolveScopedVars(w http.ResponseWriter, r *http.Request, me store.User, action, target string, reqVars []varEntryReq, existing []store.VaultVar) ([]store.VaultVar, bool) {
+	if len(reqVars) > 100 {
+		s.failHost(w, r, me, action, target, http.StatusBadRequest, "A group or host has at most 100 variables.")
+		return nil, false
+	}
+	prev := map[string]store.VaultVar{}
+	for _, ev := range existing {
+		prev[ev.Key] = ev
+	}
+	seen := map[string]bool{}
+	var plainRefs []string
+	out := make([]store.VaultVar, 0, len(reqVars))
+	for _, item := range reqVars {
+		if err := ansible.CheckVarKey(item.Key); err != nil {
+			s.groupFailed(w, r, me, action, target, err)
+			return nil, false
+		}
+		if seen[item.Key] {
+			s.groupFailed(w, r, me, action, target, ansible.CheckError(fmt.Sprintf("The variable %s is there twice.", item.Key)))
+			return nil, false
+		}
+		seen[item.Key] = true
+
+		if item.IsSecret {
+			if item.KeepSecret && item.Value == "" {
+				ex, ok := prev[item.Key]
+				if !ok || !ex.IsSecret || ex.Ciphertext == "" {
+					s.groupFailed(w, r, me, action, target, ansible.CheckError(fmt.Sprintf("Enter a value for encrypted variable %s.", item.Key)))
+					return nil, false
+				}
+				out = append(out, store.VaultVar{
+					Key:        item.Key,
+					IsSecret:   true,
+					Ciphertext: ex.Ciphertext,
+					UpdatedAt:  ex.UpdatedAt,
+				})
+				continue
+			}
+			cipher, ok := s.encryptVaultSecret(w, r, me, action, target, item.Key, item.Value)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, store.VaultVar{
+				Key:        item.Key,
+				IsSecret:   true,
+				Ciphertext: cipher,
+				UpdatedAt:  time.Now().Unix(),
+			})
+		} else {
+			if err := ansible.CheckVar(item.Key, item.Value); err != nil {
+				s.groupFailed(w, r, me, action, target, err)
+				return nil, false
+			}
+			if ref, ok := ansible.SecretRef(item.Value); ok {
+				plainRefs = append(plainRefs, ref)
+			}
+			out = append(out, store.VaultVar{
+				Key:       item.Key,
+				Value:     item.Value,
+				UpdatedAt: time.Now().Unix(),
+			})
+		}
+	}
+	if err := s.checkSecretsExist(plainRefs); err != nil {
+		s.groupFailed(w, r, me, action, target, err)
+		return nil, false
+	}
+	return out, true
 }
 
 func (s *Server) groupVars(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -209,12 +316,17 @@ func (s *Server) groupVars(w http.ResponseWriter, r *http.Request, me store.User
 	if !ok {
 		return
 	}
-	vars, err := store.GroupVars(s.db, g.ID)
+	vars, err := store.GroupVaultVars(s.db, g.ID)
 	if err != nil {
 		serverError(w, "read the variables", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vars": vars})
+	inherited, err := store.GroupInheritedVars(s.db, g.ID)
+	if err != nil {
+		serverError(w, "read inherited variables", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"vars": vars, "inherited": inherited})
 }
 
 func (s *Server) setGroupVars(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -227,23 +339,20 @@ func (s *Server) setGroupVars(w http.ResponseWriter, r *http.Request, me store.U
 		return
 	}
 	target := "group " + g.Name
-	if len(req.Vars) > 100 {
-		s.failHost(w, r, me, "group.vars", target, http.StatusBadRequest, "A group has at most 100 variables.")
+	existing, err := store.GroupVaultVars(s.db, g.ID)
+	if err != nil {
+		serverError(w, "read existing variables", err)
 		return
 	}
-	if err := ansible.CheckVars(toAnsibleVars(req.Vars)); err != nil {
+	stored, ok := s.resolveScopedVars(w, r, me, "group.vars", target, req.Vars, existing)
+	if !ok {
+		return
+	}
+	if err := store.SetGroupVaultVars(s.db, g.ID, stored, time.Now()); err != nil {
 		s.groupFailed(w, r, me, "group.vars", target, err)
 		return
 	}
-	if err := s.checkSecretsExist(secretRefsInVars(req.Vars)); err != nil {
-		s.groupFailed(w, r, me, "group.vars", target, err)
-		return
-	}
-	if err := store.SetGroupVars(s.db, g.ID, req.Vars); err != nil {
-		s.groupFailed(w, r, me, "group.vars", target, err)
-		return
-	}
-	s.record(r, me, "group.vars", target, store.ResultOK, keyList(req.Vars))
+	s.record(r, me, "group.vars", target, store.ResultOK, vaultKeyList(stored))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -252,12 +361,17 @@ func (s *Server) hostVars(w http.ResponseWriter, r *http.Request, me store.User)
 	if !ok {
 		return
 	}
-	vars, err := store.HostVars(s.db, h.ID)
+	vars, err := store.HostVaultVars(s.db, h.ID)
 	if err != nil {
 		serverError(w, "read the variables", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vars": vars})
+	inherited, err := store.HostInheritedVars(s.db, h.ID)
+	if err != nil {
+		serverError(w, "read inherited variables", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"vars": vars, "inherited": inherited})
 }
 
 func (s *Server) setHostVars(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -270,22 +384,19 @@ func (s *Server) setHostVars(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 	target := "host " + h.Name
-	if len(req.Vars) > 100 {
-		s.failHost(w, r, me, "host.vars", target, http.StatusBadRequest, "A host has at most 100 variables.")
+	existing, err := store.HostVaultVars(s.db, h.ID)
+	if err != nil {
+		serverError(w, "read existing variables", err)
 		return
 	}
-	if err := ansible.CheckVars(toAnsibleVars(req.Vars)); err != nil {
+	stored, ok := s.resolveScopedVars(w, r, me, "host.vars", target, req.Vars, existing)
+	if !ok {
+		return
+	}
+	if err := store.SetHostVaultVars(s.db, h.ID, stored, time.Now()); err != nil {
 		s.groupFailed(w, r, me, "host.vars", target, err)
 		return
 	}
-	if err := s.checkSecretsExist(secretRefsInVars(req.Vars)); err != nil {
-		s.groupFailed(w, r, me, "host.vars", target, err)
-		return
-	}
-	if err := store.SetHostVars(s.db, h.ID, req.Vars); err != nil {
-		s.groupFailed(w, r, me, "host.vars", target, err)
-		return
-	}
-	s.record(r, me, "host.vars", target, store.ResultOK, keyList(req.Vars))
+	s.record(r, me, "host.vars", target, store.ResultOK, vaultKeyList(stored))
 	w.WriteHeader(http.StatusNoContent)
 }

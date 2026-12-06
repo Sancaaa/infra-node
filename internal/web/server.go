@@ -208,6 +208,10 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/secrets", action: ActionSecrets, handle: s.setSecret},
 		{pattern: "POST /api/secrets/{name}/delete", action: ActionSecrets, handle: s.deleteSecret},
 
+		{pattern: "GET /api/vault", action: ActionSecrets, handle: s.listVault},
+		{pattern: "POST /api/vault", action: ActionSecrets, handle: s.setVaultEntry},
+		{pattern: "POST /api/vault/{key}/delete", action: ActionSecrets, handle: s.deleteVaultEntry},
+
 		{pattern: "GET /api/playbooks", action: ActionPlaybooks, handle: s.listPlaybooks},
 		{pattern: "GET /api/playbooks/catalog", action: ActionPlaybooks, handle: s.playbookCatalog},
 		{pattern: "POST /api/playbooks/render", action: ActionPlaybooks, handle: s.renderPlaybookBuilder},

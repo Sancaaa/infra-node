@@ -247,3 +247,66 @@ func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestExportBundleRedactsScopedEncryptedVars(t *testing.T) {
+	raw, err := ExportBundle(ExportInput{
+		BundleName:          "scoped-vault",
+		GlobalVars:          []Var{{Key: "app_env", Value: "production"}},
+		GlobalEncryptedKeys: []string{"db_host", "api_token"},
+		Hosts: []Host{
+			{
+				Name:          "web-1",
+				Address:       "192.168.1.50",
+				Port:          22,
+				User:          "deploy",
+				Vars:          []Var{{Key: "port", Value: "8080"}},
+				EncryptedVars: map[string]string{"db_host": "$ANSIBLE_VAULT;1.1;AES256\ndeadbeef"},
+				EncryptedKeys: []string{"db_host"},
+			},
+		},
+		Groups: []Group{
+			{
+				Name:          "web",
+				Hosts:         []string{"web-1"},
+				Vars:          []Var{{Key: "workers", Value: "4"}},
+				EncryptedKeys: []string{"group_token"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	files := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(rc)
+		rc.Close()
+		files[f.Name] = string(data)
+	}
+	if !strings.Contains(files["group_vars/all.yml"], `app_env: "production"`) {
+		t.Errorf("group_vars/all.yml missing plain global var:\n%s", files["group_vars/all.yml"])
+	}
+	for _, pair := range [][2]string{
+		{"group_vars/all.yml.example", `db_host: "CHANGE_ME_USE_ANSIBLE_VAULT"`},
+		{"group_vars/web.yml.example", `group_token: "CHANGE_ME_USE_ANSIBLE_VAULT"`},
+		{"host_vars/web-1.yml.example", `db_host: "CHANGE_ME_USE_ANSIBLE_VAULT"`},
+	} {
+		if !strings.Contains(files[pair[0]], pair[1]) {
+			t.Errorf("%s missing placeholder %q:\n%s", pair[0], pair[1], files[pair[0]])
+		}
+	}
+	for name, body := range files {
+		for _, forbidden := range []string{"$ANSIBLE_VAULT", "!vault", "deadbeef"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("exported %s leaked %q", name, forbidden)
+			}
+		}
+	}
+}

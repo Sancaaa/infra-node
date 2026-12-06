@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 )
 
@@ -23,7 +22,7 @@ type Group struct {
 	HostIDs   []int64 `json:"host_ids"`
 }
 
-// Var is one variable of a group or a host.
+// Var is one plain variable of a group or a host.
 type Var struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
@@ -137,11 +136,22 @@ func RenameGroup(db *sql.DB, id int64, name string) error {
 
 // DeleteGroup removes a group, its memberships and its variables. The hosts stay.
 func DeleteGroup(db *sql.DB, id int64) error {
-	res, err := db.Exec(`DELETE FROM groups WHERE id = ?`, id)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM vault_vars WHERE scope = 'group' AND scope_id = ?`, id); err != nil {
+		return fmt.Errorf("delete the group's variables: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM groups WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete the group: %w", err)
 	}
-	return expectRow(res)
+	if err := expectRow(res); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ChangeGroupHosts adds and removes members in one transaction: several at
@@ -200,99 +210,68 @@ func HostGroupNames(db *sql.DB) (map[int64][]string, error) {
 
 // ------------------------------------------------------------------ variables
 
-func sortVars(vars []Var) []Var {
-	sort.Slice(vars, func(i, j int) bool { return vars[i].Key < vars[j].Key })
-	return vars
+func toPlainVars(vv []VaultVar) []Var {
+	out := make([]Var, len(vv))
+	for i, v := range vv {
+		out[i] = Var{Key: v.Key, Value: v.Value}
+	}
+	return sortVars(out)
 }
 
-func readVars(db *sql.DB, query string, id int64) ([]Var, error) {
-	rows, err := db.Query(query, id)
-	if err != nil {
-		return nil, fmt.Errorf("read variables: %w", err)
+func fromPlainVars(vars []Var) []VaultVar {
+	out := make([]VaultVar, len(vars))
+	for i, v := range vars {
+		out[i] = VaultVar{Key: v.Key, Value: v.Value}
 	}
-	defer rows.Close()
-	vars := []Var{}
-	for rows.Next() {
-		var v Var
-		if err := rows.Scan(&v.Key, &v.Value); err != nil {
-			return nil, fmt.Errorf("read a variable: %w", err)
-		}
-		vars = append(vars, v)
-	}
-	return sortVars(vars), rows.Err()
+	return out
 }
 
 func GroupVars(db *sql.DB, groupID int64) ([]Var, error) {
-	return readVars(db, `SELECT key, value FROM group_vars WHERE group_id = ?`, groupID)
+	vv, err := ReadScopeVaultVars(db, ScopeGroup, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return toPlainVars(vv), nil
 }
 
 func HostVars(db *sql.DB, hostID int64) ([]Var, error) {
-	return readVars(db, `SELECT key, value FROM host_vars WHERE host_id = ?`, hostID)
-}
-
-// setVars replaces all of an owner's variables in one transaction. table and
-// column are this package's own constants, never input.
-func setVars(db *sql.DB, table, column string, id int64, vars []Var) error {
-	tx, err := db.Begin()
+	vv, err := ReadScopeVaultVars(db, ScopeHost, hostID)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return nil, err
 	}
-	defer tx.Rollback()
-
-	var n int
-	owner := map[string]string{"group_vars": "groups", "host_vars": "hosts"}[table]
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM `+owner+` WHERE id = ?`, id).Scan(&n); err != nil {
-		return fmt.Errorf("find the owner: %w", err)
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	if _, err := tx.Exec(`DELETE FROM `+table+` WHERE `+column+` = ?`, id); err != nil {
-		return fmt.Errorf("clear the variables: %w", err)
-	}
-	for _, v := range vars {
-		if _, err := tx.Exec(`INSERT INTO `+table+` (`+column+`, key, value) VALUES (?, ?, ?)`, id, v.Key, v.Value); err != nil {
-			return fmt.Errorf("store a variable: %w", err)
-		}
-	}
-	return tx.Commit()
+	return toPlainVars(vv), nil
 }
 
 func SetGroupVars(db *sql.DB, groupID int64, vars []Var) error {
-	return setVars(db, "group_vars", "group_id", groupID, vars)
+	return SetScopeVaultVars(db, ScopeGroup, groupID, fromPlainVars(vars), time.Now())
 }
 
 func SetHostVars(db *sql.DB, hostID int64, vars []Var) error {
-	return setVars(db, "host_vars", "host_id", hostID, vars)
-}
-
-func allVars(db *sql.DB, query string) (map[int64][]Var, error) {
-	rows, err := db.Query(query)
-	if err != nil {
-		return nil, fmt.Errorf("read variables: %w", err)
-	}
-	defer rows.Close()
-	out := map[int64][]Var{}
-	for rows.Next() {
-		var id int64
-		var v Var
-		if err := rows.Scan(&id, &v.Key, &v.Value); err != nil {
-			return nil, fmt.Errorf("read a variable: %w", err)
-		}
-		out[id] = append(out[id], v)
-	}
-	for id := range out {
-		sortVars(out[id])
-	}
-	return out, rows.Err()
+	return SetScopeVaultVars(db, ScopeHost, hostID, fromPlainVars(vars), time.Now())
 }
 
 // AllGroupVars and AllHostVars are for generating the Ansible files: every
 // variable, by owner.
 func AllGroupVars(db *sql.DB) (map[int64][]Var, error) {
-	return allVars(db, `SELECT group_id, key, value FROM group_vars`)
+	all, err := AllScopeVaultVars(db, ScopeGroup)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64][]Var{}
+	for id, vv := range all {
+		out[id] = toPlainVars(vv)
+	}
+	return out, nil
 }
 
 func AllHostVars(db *sql.DB) (map[int64][]Var, error) {
-	return allVars(db, `SELECT host_id, key, value FROM host_vars`)
+	all, err := AllScopeVaultVars(db, ScopeHost)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64][]Var{}
+	for id, vv := range all {
+		out[id] = toPlainVars(vv)
+	}
+	return out, nil
 }

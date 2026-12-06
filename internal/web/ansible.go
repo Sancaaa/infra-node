@@ -86,11 +86,15 @@ func (s *Server) generateWith(opt genOptions) error {
 	if err != nil {
 		return err
 	}
-	hostVars, err := store.AllHostVars(s.db)
+	hostVars, err := store.AllHostVaultVars(s.db)
 	if err != nil {
 		return err
 	}
-	groupVars, err := store.AllGroupVars(s.db)
+	groupVars, err := store.AllGroupVaultVars(s.db)
+	if err != nil {
+		return err
+	}
+	globalVault, err := store.ListGlobalVaultVars(s.db)
 	if err != nil {
 		return err
 	}
@@ -99,9 +103,12 @@ func (s *Server) generateWith(opt genOptions) error {
 	if err := ansible.EnsureVaultPassword(s.vaultPasswordPath()); err != nil {
 		return err
 	}
-	secrets, err := store.SecretCiphertexts(s.db)
-	if err != nil {
-		return err
+	globalPlain, globalEnc := splitVaultVars(globalVault)
+	secrets := map[string]string{}
+	for k, c := range globalEnc {
+		if ansible.CheckSecretName(k) == nil {
+			secrets[k] = c
+		}
 	}
 	playbooks, err := store.AllPlaybooks(s.db)
 	if err != nil {
@@ -121,7 +128,9 @@ func (s *Server) generateWith(opt genOptions) error {
 
 	in := ansible.Input{
 		KeyPath: s.remote.PrivateKeyPath(), KnownHostsPath: s.remote.KnownHostsPath(), Plans: map[string]ansible.HostPlan{},
-		Serial: opt.Serial, VaultPasswordPath: s.vaultPasswordPath(), Secrets: secrets, Access: access, Playbooks: playbooks,
+		Serial: opt.Serial, VaultPasswordPath: s.vaultPasswordPath(),
+		Secrets: secrets, GlobalVars: globalPlain, GlobalEncryptedVars: globalEnc,
+		Access: access, Playbooks: playbooks,
 	}
 	names := map[int64]string{}
 	for _, h := range hosts {
@@ -131,10 +140,15 @@ func (s *Server) generateWith(opt genOptions) error {
 		} else if plan, ok := ps.plans[h.ID]; ok {
 			in.Plans[h.Name] = plan
 		}
-		in.Hosts = append(in.Hosts, ansible.Host{Name: h.Name, Address: h.Address, Port: h.Port, User: h.User, Vars: toAnsibleVars(hostVars[h.ID])})
+		hv, he := splitVaultVars(hostVars[h.ID])
+		in.Hosts = append(in.Hosts, ansible.Host{
+			Name: h.Name, Address: h.Address, Port: h.Port, User: h.User,
+			Vars: hv, EncryptedVars: he,
+		})
 	}
 	for _, g := range groups {
-		ag := ansible.Group{Name: g.Name, Vars: toAnsibleVars(groupVars[g.ID])}
+		gv, ge := splitVaultVars(groupVars[g.ID])
+		ag := ansible.Group{Name: g.Name, Vars: gv, EncryptedVars: ge}
 		for _, id := range g.HostIDs {
 			ag.Hosts = append(ag.Hosts, names[id])
 		}

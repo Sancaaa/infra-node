@@ -62,7 +62,7 @@ func (s *Server) renderPlaybookBuilder(w http.ResponseWriter, r *http.Request, m
 		if !ok {
 			res.Warnings = append(res.Warnings, ansible.BuilderWarning{
 				Code:    "missing_secret",
-				Message: fmt.Sprintf("Secret %q does not exist yet. Add it on the Secrets page before saving.", ref),
+				Message: fmt.Sprintf("Secret %q does not exist yet. Add it on the Vault page before saving.", ref),
 			})
 		}
 	}
@@ -330,11 +330,15 @@ func (s *Server) buildAnsibleExportInput(bundleName string, playbooks map[string
 	if err != nil {
 		return ansible.ExportInput{}, err
 	}
-	hostVars, err := store.AllHostVars(s.db)
+	hostVars, err := store.AllHostVaultVars(s.db)
 	if err != nil {
 		return ansible.ExportInput{}, err
 	}
-	groupVars, err := store.AllGroupVars(s.db)
+	groupVars, err := store.AllGroupVaultVars(s.db)
+	if err != nil {
+		return ansible.ExportInput{}, err
+	}
+	globalVault, err := store.ListGlobalVaultVars(s.db)
 	if err != nil {
 		return ansible.ExportInput{}, err
 	}
@@ -352,22 +356,27 @@ func (s *Server) buildAnsibleExportInput(bundleName string, playbooks map[string
 		}
 	}
 
+	globalPlain, globalEncKeys := splitVaultVarsForExport(globalVault)
 	in := ansible.ExportInput{
-		BundleName:   bundleName,
-		Playbooks:    playbooks,
-		IncludeRoles: includeRoles,
-		Plans:        plansByName,
+		BundleName:          bundleName,
+		Playbooks:           playbooks,
+		IncludeRoles:        includeRoles,
+		Plans:               plansByName,
+		GlobalVars:          globalPlain,
+		GlobalEncryptedKeys: globalEncKeys,
 	}
 	names := map[int64]string{}
 	for _, h := range hosts {
 		names[h.ID] = h.Name
+		hv, heKeys := splitVaultVarsForExport(hostVars[h.ID])
 		in.Hosts = append(in.Hosts, ansible.Host{
 			Name: h.Name, Address: h.Address, Port: h.Port, User: h.User,
-			Vars: toAnsibleVars(hostVars[h.ID]),
+			Vars: hv, EncryptedKeys: heKeys,
 		})
 	}
 	for _, g := range groups {
-		ag := ansible.Group{Name: g.Name, Vars: toAnsibleVars(groupVars[g.ID])}
+		gv, geKeys := splitVaultVarsForExport(groupVars[g.ID])
+		ag := ansible.Group{Name: g.Name, Vars: gv, EncryptedKeys: geKeys}
 		for _, id := range g.HostIDs {
 			ag.Hosts = append(ag.Hosts, names[id])
 		}

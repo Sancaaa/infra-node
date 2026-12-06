@@ -16,13 +16,15 @@ import (
 // Vault ciphertexts, vault passwords, server private key paths, and im_access
 // keys are deliberately excluded.
 type ExportInput struct {
-	BundleName   string // e.g. "tune" for single playbook or "infra-node-ansible"
-	Hosts        []Host
-	Groups       []Group
-	Playbooks    map[string]string // playbook name -> YAML content
-	IncludeRoles bool              // include site.yml, host plans, and embedded library roles
-	Plans        map[string]HostPlan
-	SecretNames  []string // names of referenced secrets (written as placeholders only)
+	BundleName          string // e.g. "tune" for single playbook or "infra-node-ansible"
+	Hosts               []Host
+	Groups              []Group
+	Playbooks           map[string]string // playbook name -> YAML content
+	IncludeRoles        bool              // include site.yml, host plans, and embedded library roles
+	Plans               map[string]HostPlan
+	SecretNames         []string // names of referenced secrets (written as placeholders only)
+	GlobalVars          []Var    // plain global vars written to group_vars/all.yml
+	GlobalEncryptedKeys []string // redacted global encrypted var keys written to group_vars/all.yml.example
 }
 
 // ExportBundle builds an in-memory .zip archive containing portable Ansible
@@ -47,17 +49,29 @@ func ExportBundle(in ExportInput) ([]byte, error) {
 		}
 	}
 
-	// Non-secret group_vars and host_vars.
-	for _, g := range in.Groups {
-		if len(g.Vars) == 0 {
-			continue
-		}
-		for _, v := range g.Vars {
+	// Non-secret global vars.
+	if len(in.GlobalVars) > 0 {
+		for _, v := range in.GlobalVars {
 			if name, ok := SecretRef(v.Value); ok {
 				secretSet[name] = true
 			}
 		}
-		files["group_vars/"+g.Name+".yml"] = exportVarsYAML(g.Vars)
+		files["group_vars/all.yml"] = exportVarsYAML(in.GlobalVars)
+	}
+
+	// Non-secret group_vars and host_vars, plus *.example for scoped encrypted vars.
+	for _, g := range in.Groups {
+		if len(g.Vars) > 0 {
+			for _, v := range g.Vars {
+				if name, ok := SecretRef(v.Value); ok {
+					secretSet[name] = true
+				}
+			}
+			files["group_vars/"+g.Name+".yml"] = exportVarsYAML(g.Vars)
+		}
+		if exKeys := collectEncryptedKeys(g.EncryptedKeys, g.EncryptedVars); len(exKeys) > 0 {
+			files["group_vars/"+g.Name+".yml.example"] = exportExampleVaultYAML("group_vars/"+g.Name+".yml", exKeys)
+		}
 	}
 	for _, h := range in.Hosts {
 		var vars []Var
@@ -66,6 +80,9 @@ func ExportBundle(in ExportInput) ([]byte, error) {
 				secretSet[name] = true
 			}
 			vars = append(vars, v)
+		}
+		if exKeys := collectEncryptedKeys(h.EncryptedKeys, h.EncryptedVars); len(exKeys) > 0 {
+			files["host_vars/"+h.Name+".yml.example"] = exportExampleVaultYAML("host_vars/"+h.Name+".yml", exKeys)
 		}
 		if in.IncludeRoles {
 			if plan, ok := in.Plans[h.Name]; ok && len(plan.Roles) > 0 {
@@ -106,16 +123,26 @@ func ExportBundle(in ExportInput) ([]byte, error) {
 		}
 	}
 
-	// Placeholder vault file when any secret is referenced (never real ciphertexts!).
+	// Placeholder vault file when any secret or global encrypted var is present (never real ciphertexts!).
 	secretList := make([]string, 0, len(secretSet))
 	for name := range secretSet {
 		secretList = append(secretList, name)
 	}
 	sort.Strings(secretList)
-	if len(secretList) > 0 {
+	globalExampleKeys := collectEncryptedKeys(in.GlobalEncryptedKeys, nil)
+	if len(secretList) > 0 || len(globalExampleKeys) > 0 {
 		exMap := yamlMap()
+		seen := map[string]bool{}
 		for _, name := range secretList {
-			exMap.Content = append(exMap.Content, yamlKey(SecretVar(name)), yamlQuoted("CHANGE_ME_USE_ANSIBLE_VAULT"))
+			k := SecretVar(name)
+			seen[k] = true
+			exMap.Content = append(exMap.Content, yamlKey(k), yamlQuoted("CHANGE_ME_USE_ANSIBLE_VAULT"))
+		}
+		for _, k := range globalExampleKeys {
+			if seen[k] {
+				continue
+			}
+			exMap.Content = append(exMap.Content, yamlKey(k), yamlQuoted("CHANGE_ME_USE_ANSIBLE_VAULT"))
 		}
 		files["group_vars/all.yml.example"] = "# Example secrets file — never commit plaintext secrets.\n" +
 			"# Copy to group_vars/all.yml and encrypt values with `ansible-vault encrypt_string`.\n---\n" +
@@ -173,6 +200,36 @@ func exportInventory(hosts []Host, groups []Group) string {
 		}
 	}
 	return b.String()
+}
+
+func collectEncryptedKeys(keys []string, enc map[string]string) []string {
+	set := map[string]bool{}
+	for _, k := range keys {
+		if k != "" {
+			set[k] = true
+		}
+	}
+	for k := range enc {
+		if k != "" {
+			set[k] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func exportExampleVaultYAML(targetPath string, keys []string) string {
+	exMap := yamlMap()
+	for _, k := range keys {
+		exMap.Content = append(exMap.Content, yamlKey(k), yamlQuoted("CHANGE_ME_USE_ANSIBLE_VAULT"))
+	}
+	return "# Example encrypted variables — never commit plaintext secrets.\n" +
+		fmt.Sprintf("# Merge into %s and encrypt values with `ansible-vault encrypt_string`.\n---\n", targetPath) +
+		yamlEncode(exMap)
 }
 
 func exportVarsYAML(vars []Var) string {

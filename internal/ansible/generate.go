@@ -27,17 +27,21 @@ type Var struct {
 }
 
 type Host struct {
-	Name    string
-	Address string
-	Port    int
-	User    string
-	Vars    []Var
+	Name          string
+	Address       string
+	Port          int
+	User          string
+	Vars          []Var
+	EncryptedVars map[string]string // key -> !vault ciphertext for host_vars/<name>.yml
+	EncryptedKeys []string          // redacted key names for portable export
 }
 
 type Group struct {
-	Name  string
-	Hosts []string // host names
-	Vars  []Var
+	Name          string
+	Hosts         []string // host names
+	Vars          []Var
+	EncryptedVars map[string]string // key -> !vault ciphertext for group_vars/<name>.yml
+	EncryptedKeys []string          // redacted key names for portable export
 }
 
 // Input is everything the files are made of.
@@ -56,8 +60,10 @@ type Input struct {
 	Serial int
 	// VaultPasswordPath is the file Ansible reads to decrypt secrets. Secrets are
 	// the encrypted values (name → the lines of the !vault block).
-	VaultPasswordPath string
-	Secrets           map[string]string
+	VaultPasswordPath   string
+	Secrets             map[string]string
+	GlobalVars          []Var             // plain variables written in group_vars/all.yml
+	GlobalEncryptedVars map[string]string // key -> !vault ciphertext in group_vars/all.yml
 	// Access is the SSH keys of people to put on each host and to take off it
 	// (by host name). Playbooks are the custom playbooks (name → text).
 	Access    map[string]HostAccess
@@ -130,12 +136,20 @@ func CheckGroupName(name string) error {
 	return nil
 }
 
-func CheckVar(key, value string) error {
+// CheckVarKey checks a variable key (used for both plain and encrypted scope variables).
+func CheckVarKey(key string) error {
 	if !varKeyRe.MatchString(key) {
 		return ErrBadVarKey
 	}
 	if isReservedVar(key) {
 		return CheckError(fmt.Sprintf("The dashboard sets %s itself; variable names starting with ansible_, im_, or secret_ are reserved.", key))
+	}
+	return nil
+}
+
+func CheckVar(key, value string) error {
+	if err := CheckVarKey(key); err != nil {
+		return err
 	}
 	if len(value) > 1000 || strings.ContainsRune(value, 0) {
 		return ErrVarValue
@@ -145,6 +159,10 @@ func CheckVar(key, value string) error {
 
 // CheckVars checks a whole list: every variable, and no name twice.
 func CheckVars(vars []Var) error {
+	return checkScopedVars(vars, nil)
+}
+
+func checkScopedVars(vars []Var, enc map[string]string) error {
 	seen := map[string]bool{}
 	for _, v := range vars {
 		if err := CheckVar(v.Key, v.Value); err != nil {
@@ -154,6 +172,18 @@ func CheckVars(vars []Var) error {
 			return CheckError(fmt.Sprintf("The variable %s is there twice.", v.Key))
 		}
 		seen[v.Key] = true
+	}
+	for k, cipher := range enc {
+		if err := CheckVarKey(k); err != nil {
+			return err
+		}
+		if seen[k] {
+			return CheckError(fmt.Sprintf("The variable %s is there twice.", k))
+		}
+		if !strings.HasPrefix(strings.TrimSpace(cipher), "$ANSIBLE_VAULT;") {
+			return CheckError(fmt.Sprintf("Encrypted variable %s has invalid vault ciphertext.", k))
+		}
+		seen[k] = true
 	}
 	return nil
 }
@@ -226,11 +256,11 @@ become_method = sudo
 		if !nameRe.MatchString(h.Name) || !addrRe.MatchString(h.Address) || !userRe.MatchString(h.User) || h.Port < 1 || h.Port > 65535 {
 			return nil, fmt.Errorf("The host %q has a name, address, port or user that cannot go in an inventory.", h.Name)
 		}
-		if err := CheckVars(h.Vars); err != nil {
+		if err := checkScopedVars(h.Vars, h.EncryptedVars); err != nil {
 			return nil, fmt.Errorf("The host %q has an invalid variable: %w", h.Name, err)
 		}
 		fmt.Fprintf(&inv, "%s ansible_host=%s ansible_port=%d ansible_user=%s\n", h.Name, h.Address, h.Port, h.User)
-		if text := renderHostVars(in.Plans[h.Name], h.Vars, in.Access[h.Name]); text != "" {
+		if text := renderHostVars(in.Plans[h.Name], h.Vars, h.EncryptedVars, in.Access[h.Name]); text != "" {
 			files["host_vars/"+h.Name+".yml"] = text
 		}
 	}
@@ -238,7 +268,7 @@ become_method = sudo
 		if CheckGroupName(g.Name) != nil {
 			return nil, fmt.Errorf("The group %q cannot go in an inventory.", g.Name)
 		}
-		if err := CheckVars(g.Vars); err != nil {
+		if err := checkScopedVars(g.Vars, g.EncryptedVars); err != nil {
 			return nil, fmt.Errorf("The group %q has an invalid variable: %w", g.Name, err)
 		}
 		members := append([]string(nil), g.Hosts...)
@@ -247,18 +277,22 @@ become_method = sudo
 		for _, m := range members {
 			inv.WriteString(m + "\n")
 		}
-		if text := renderVars(g.Vars); text != "" {
+		if text := renderVars(g.Vars, g.EncryptedVars); text != "" {
 			files["group_vars/"+g.Name+".yml"] = text
 		}
 	}
 	files["inventory.ini"] = inv.String()
+
+	if err := checkScopedVars(in.GlobalVars, in.GlobalEncryptedVars); err != nil {
+		return nil, fmt.Errorf("Global variables are invalid: %w", err)
+	}
 
 	// The playbook and the roles it uses. A host has no roles unless its
 	// host_vars file says so, which is what the default here is for.
 	files["site.yml"] = renderSite(in.Serial)
 	files["patch.yml"] = renderPatch(in.Serial)
 	files["access.yml"] = renderAccess(in.Serial)
-	files["group_vars/all.yml"] = renderAll(in.Secrets)
+	files["group_vars/all.yml"] = renderAll(in.Secrets, in.GlobalVars, in.GlobalEncryptedVars)
 	for path, text := range RoleFiles() {
 		files[path] = text
 	}
@@ -308,29 +342,28 @@ func CheckPlaybookName(name string) error {
 	return nil
 }
 
-// renderAll is group_vars/all.yml: the default of im_roles, and every secret as
-// a !vault value, encrypted. Every play can use secret_<name>, so a custom
-// playbook can; which hosts' settings point at a secret is in their host_vars.
-func renderAll(secrets map[string]string) string {
+// renderAll is group_vars/all.yml: the default of im_roles, global vault
+// variables (plain and !vault), and secret_<name> aliases for role/playbook refs.
+func renderAll(secrets map[string]string, globalVars []Var, globalEnc map[string]string) string {
 	root := yamlMap(yamlKey("im_roles"), yamlFlowQuotedSeq(nil))
 	names := make([]string, 0, len(secrets))
 	for n := range secrets {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	var globalText string
+	if len(globalVars) > 0 || len(globalEnc) > 0 {
+		globalText = "\n# Global variables and vault entries.\n" + yamlEncode(scopedVarsMapNode(globalVars, globalEnc))
+	}
 	var secretText string
 	if len(names) > 0 {
 		sMap := yamlMap()
 		for _, n := range names {
-			val := strings.TrimSuffix(strings.ReplaceAll(secrets[n], "\r\n", "\n"), "\n") + "\n"
-			sMap.Content = append(sMap.Content,
-				yamlKey(SecretVar(n)),
-				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!vault", Style: yaml.LiteralStyle, Value: val},
-			)
+			sMap.Content = append(sMap.Content, yamlKey(SecretVar(n)), yamlVaultNode(secrets[n]))
 		}
 		secretText = "\n# Secrets, encrypted with ansible-vault. Their values are not shown anywhere.\n" + yamlEncode(sMap)
 	}
-	return "---\n" + header + yamlEncode(root) + secretText
+	return "---\n" + header + yamlEncode(root) + globalText + secretText
 }
 
 // rolling is the lines of a play that make it work through the hosts N at a
@@ -414,13 +447,16 @@ func renderSite(serial int) string {
 // parameters of those roles (all of them, defaults included, so the file shows
 // what really applies), and the variables somebody set on the host, which win
 // over a parameter of the same name.
-func renderHostVars(plan HostPlan, manual []Var, access HostAccess) string {
-	if len(plan.Roles) == 0 && len(manual) == 0 && len(access.Add) == 0 && len(access.Remove) == 0 {
+func renderHostVars(plan HostPlan, manual []Var, enc map[string]string, access HostAccess) string {
+	if len(plan.Roles) == 0 && len(manual) == 0 && len(enc) == 0 && len(access.Add) == 0 && len(access.Remove) == 0 {
 		return ""
 	}
 	own := map[string]bool{}
 	for _, v := range manual {
 		own[v.Key] = true
+	}
+	for k := range enc {
+		own[k] = true
 	}
 
 	var b strings.Builder
@@ -453,9 +489,9 @@ func renderHostVars(plan HostPlan, manual []Var, access HostAccess) string {
 			yamlKey("im_access_remove"), accessKeysNode(access.Remove),
 		)))
 	}
-	if len(manual) > 0 {
+	if len(manual) > 0 || len(enc) > 0 {
 		b.WriteString("\n# Variables set on this host.\n")
-		b.WriteString(yamlEncode(varsMapNode(manual)))
+		b.WriteString(yamlEncode(scopedVarsMapNode(manual, enc)))
 	}
 	return b.String()
 }
@@ -474,21 +510,44 @@ func accessKeysNode(keys []AccessKey) *yaml.Node {
 	return &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: items}
 }
 
-func varsMapNode(vars []Var) *yaml.Node {
-	sorted := append([]Var(nil), vars...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
+func yamlVaultNode(cipher string) *yaml.Node {
+	val := strings.TrimSuffix(strings.ReplaceAll(cipher, "\r\n", "\n"), "\n") + "\n"
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!vault", Style: yaml.LiteralStyle, Value: val}
+}
+
+func scopedVarsMapNode(vars []Var, enc map[string]string) *yaml.Node {
+	plain := map[string]string{}
+	keys := make([]string, 0, len(vars)+len(enc))
+	for _, v := range vars {
+		plain[v.Key] = v.Value
+		keys = append(keys, v.Key)
+	}
+	for k := range enc {
+		if _, dup := plain[k]; !dup {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
 	m := yamlMap()
-	for _, v := range sorted {
-		m.Content = append(m.Content, yamlKey(v.Key), yamlVarNode(v.Value))
+	for _, k := range keys {
+		if cipher, ok := enc[k]; ok {
+			m.Content = append(m.Content, yamlKey(k), yamlVaultNode(cipher))
+		} else {
+			m.Content = append(m.Content, yamlKey(k), yamlVarNode(plain[k]))
+		}
 	}
 	return m
 }
 
-func renderVars(vars []Var) string {
-	if len(vars) == 0 {
+func varsMapNode(vars []Var) *yaml.Node {
+	return scopedVarsMapNode(vars, nil)
+}
+
+func renderVars(vars []Var, enc map[string]string) string {
+	if len(vars) == 0 && len(enc) == 0 {
 		return ""
 	}
-	return "---\n" + header + yamlEncode(varsMapNode(vars))
+	return "---\n" + header + yamlEncode(scopedVarsMapNode(vars, enc))
 }
 
 // ------------------------------------------------------------------ writing
