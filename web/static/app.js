@@ -1225,7 +1225,7 @@ function runDialog(host) {
       });
       if (!r.ok) return r.data.error;
       const d = r.data;
-      result.replaceChildren(
+      setContent(result,
         d.timed_out ? notice('Stopped: it did not finish in ' + d.timeout + ' seconds.') : h('p', { class: 'sub' }, 'Exit code ' + d.exit),
         d.stdout ? [h('div', { class: 'cmd-label' }, 'Output'), h('pre', { class: 'log log-short' }, d.stdout)] : null,
         d.stderr ? [h('div', { class: 'cmd-label' }, 'Error output'), h('pre', { class: 'log log-short' }, d.stderr)] : null,
@@ -1254,7 +1254,7 @@ async function groupsPage(container) {
   const previewCode = isAdmin() ? button('Preview code…', 'btn', () => previewCodeDialog('ansible')) : null;
   const add = isAdmin() ? button('Create group', 'btn btn-primary', createGroupDialog) : null;
 
-  container.replaceChildren(
+  setContent(container,
     pageHead('Groups', 'Sets of hosts. A group is what a profile is given to and what an Ansible run is aimed at.', previewCode, add),
     missing,
     groups.length === 0
@@ -2847,7 +2847,7 @@ async function accessPage(container) {
     h('div', { class: 'toolbar' }, button('Preview…', 'btn', previewAccess), button('Apply…', 'btn btn-primary', applyAccessDialog)));
 
   const add = button('Add a key', 'btn btn-primary', addKeyDialog);
-  container.replaceChildren(
+  setContent(container,
     pageHead('Access', 'Who may log in to which hosts over SSH. Add a person\'s public key, say where it may log in, then apply.', add),
     missing,
     pendingBox,
@@ -3039,7 +3039,7 @@ async function playbooksPage(container) {
   const previewCode = button('Preview / Export…', 'btn', () => previewCodeDialog('ansible'));
   const addRaw = button('New raw YAML', 'btn', () => playbookDialog(''));
   const addBuilder = button('New playbook (Builder)', 'btn btn-primary', () => playbookBuilderDialog(''));
-  container.replaceChildren(
+  setContent(container,
     pageHead('Playbooks', 'Build idempotent playbooks with the guided Task Builder or write raw YAML. Checked with --syntax-check on save and Previewed before running.', previewCode, addRaw, addBuilder),
     missing,
     list.length === 0
