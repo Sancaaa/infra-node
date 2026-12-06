@@ -858,22 +858,25 @@ function groupedMenu(entries, label) {
 
     const clean = entries
       .filter(Boolean)
-      .map((e) => (e.group ? { group: e.group, items: (e.items || []).filter(Boolean) } : e))
+      .map((e) => (e.group ? { group: e.group, count: e.count, items: (e.items || []).filter(Boolean) } : e))
       .filter((e) => !e.group || e.items.length > 0);
 
     const topItems = clean.filter((e) => !e.group);
     const groups = clean.filter((e) => e.group);
 
-    const itemBtn = (item) => button(item.label, 'menu-item' + (item.danger ? ' danger-text' : ''), () => {
-      closeMenu();
-      item.run();
-    });
+    const itemBtn = (item) => (item.muted
+      ? h('div', { class: 'menu-note' }, item.label)
+      : button(item.label, 'menu-item' + (item.danger ? ' danger-text' : ''), () => {
+        closeMenu();
+        item.run();
+      }));
 
     const groupNodes = groups.map((g) => {
       const list = h('div', { class: 'menu-group-list', hidden: true }, g.items.map(itemBtn));
+      const countText = g.count !== undefined ? String(g.count) : String(g.items.length);
       const toggle = h('button', { class: 'menu-group-toggle', type: 'button', 'aria-expanded': 'false' },
         h('span', { class: 'menu-group-left' }, h('span', { class: 'menu-caret', 'aria-hidden': 'true' }, '▸'), g.group),
-        h('span', { class: 'menu-group-count' }, String(g.items.length)));
+        h('span', { class: 'menu-group-count' }, countText));
       toggle.addEventListener('click', () => {
         const opening = list.hidden;
         // Accordion: keep at most one group expanded so the dropdown stays compact.
@@ -1283,6 +1286,13 @@ async function groupsPage(container) {
           const upgradeBtn = canOperate() ? iconOnly('Update packages…', ICON_UPGRADE, () => patchDialog('group ' + g.name, { group_id: g.id })) : null;
           const menuBtn = groupedMenu([
             canOperate() && { label: 'Dry-run preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
+            {
+              group: 'Hosts',
+              count: g.hosts.length,
+              items: g.hosts.length
+                ? g.hosts.map((x) => ({ label: x.name, run: () => { location.hash = '#/hosts?q=' + encodeURIComponent(x.name); } }))
+                : [{ label: 'No hosts in group', muted: true }],
+            },
             {
               group: 'Config & Check',
               items: [

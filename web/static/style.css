@@ -629,6 +629,7 @@ textarea.input.editor { min-height: 320px; line-height: 1.5; tab-size: 2; white-
 .menu-group-toggle[aria-expanded="true"] .menu-caret { transform: rotate(90deg); }
 .menu-group-count { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .menu-group-list { padding: 2px 0 4px 12px; border-left: 1px solid var(--border); margin: 2px 0 4px 14px; }
+.menu-note { padding: 6px 12px; color: var(--text-muted); font-size: 13px; white-space: nowrap; }
 
 /* Playbooks page layout & visual icons */
 .playbooks-head { flex-wrap: wrap; align-items: flex-end; gap: 16px 24px; }
