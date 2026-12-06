@@ -1597,7 +1597,10 @@ func writePlanError(w http.ResponseWriter, status int, msg, detail string, cmds 
 // and returns the plan along with its saved plan file path. Caller must hold
 // s.targetState(targetID).tfMu and remove planPath when it is no longer needed.
 func (s *Server) runPlanForTarget(targetID int64, prefix string, flags ...string) (*tf.Plan, string, []run.Shown, int, string, string) {
-	runner := s.runnerForTarget(targetID)
+	return s.runPlanWithRunner(s.runnerForTarget(targetID), prefix, flags...)
+}
+
+func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...string) (*tf.Plan, string, []run.Shown, int, string, string) {
 	secrets := s.streamSecrets()
 	failRes := func(res run.Result, cmds []run.Shown) (*tf.Plan, string, []run.Shown, int, string, string) {
 		raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)

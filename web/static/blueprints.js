@@ -791,21 +791,22 @@ function buildTargetHintsNode(target) {
   return h('p', { class: 'hint' }, 'Target "' + target.name + '" conventions: ' + hints.join(' · '));
 }
 
-function createMachineDialog() {
-  return machineFormDialog(null, {});
+function createMachineDialog(initialBlueprintID) {
+  return machineFormDialog(null, { initialBlueprintID });
 }
 
 function editMachineDialog(machine) {
   return machineFormDialog(machine, {});
 }
 
-function requestMachineDialog() {
-  return machineFormDialog(null, { requestMode: true });
+function requestMachineDialog(initialBlueprintID) {
+  return machineFormDialog(null, { requestMode: true, initialBlueprintID });
 }
 
 async function machineFormDialog(existing, opts) {
   const isEdit = Boolean(existing);
   const requestMode = Boolean(opts && opts.requestMode);
+  const initialBlueprintID = opts && opts.initialBlueprintID;
   const isApplied = Boolean(existing && existing.applied_at > 0);
   const ex = (existing && existing.extra) || {};
   const [px, groupsRes, customRes] = await Promise.all([
@@ -847,7 +848,7 @@ async function machineFormDialog(existing, opts) {
 
   let activeBP = existing
     ? (allBlueprints.find((b) => b.id === ex.blueprint) || allBlueprints.find((b) => b.kind === existing.kind) || allBlueprints[0])
-    : allBlueprints[0];
+    : ((initialBlueprintID && allBlueprints.find((b) => b.id === initialBlueprintID)) || allBlueprints[0]);
 
   let lastPrefix = defaults.naming_prefix || '';
   const name = input({
@@ -891,7 +892,7 @@ async function machineFormDialog(existing, opts) {
     const d = (selectedTarget && selectedTarget.discovery) || {};
     const def = (selectedTarget && selectedTarget.defaults) || {};
     discNoticeWrap.replaceChildren(
-      !d.checked_at ? notice('Run "Test / Refresh discovery" in Settings → Proxmox Targets for "' + (selectedTarget ? selectedTarget.name : 'target') + '" to fill node, pool, storage, bridge, template and image lists.') : ''
+      !d.checked_at ? notice('Run "Test / Refresh discovery" under Machines → Targets / Providers for "' + (selectedTarget ? selectedTarget.name : 'target') + '" to fill node, pool, storage, bridge, template and image lists.') : ''
     );
     hintsWrap.replaceChildren(buildTargetHintsNode(selectedTarget) || '');
     if (!existing) {
@@ -1133,10 +1134,25 @@ async function machineFormDialog(existing, opts) {
   formCol.addEventListener('input', schedulePreview);
   formCol.addEventListener('change', schedulePreview);
 
+  const cloneStackBtn = isAdmin() && !requestMode
+    ? button('Clone to Custom Stack…', 'btn btn-small', () => {
+      const hclText = previewData.hcl || '';
+      const tgtID = selectedTarget ? selectedTarget.id : 0;
+      const slug = ((name.value.trim() || 'custom') + '-stack').toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+      if (dlg) dlg.close();
+      stackEditorDialog({
+        prefillHCL: hclText,
+        target_id: tgtID,
+        suggestedName: slug,
+        title: (name.value.trim() || 'Custom') + ' Stack',
+      });
+    })
+    : null;
+
   const previewCol = h('aside', { class: 'bp-preview' },
     h('div', { class: 'bp-preview-head' },
       h('h3', {}, 'Live Terraform Preview'),
-      copyHCLBtn),
+      h('div', { class: 'builder-card-actions' }, cloneStackBtn, copyHCLBtn)),
     previewGuardWrap,
     previewValWrap,
     h('div', { class: 'bp-tabs' }, tabHCL, tabVars, tabCloud),
@@ -1148,7 +1164,8 @@ async function machineFormDialog(existing, opts) {
     else runPreview();
   }
 
-  openDialog({
+  let dlg = null;
+  dlg = openDialog({
     title: isEdit ? 'Edit ' + existing.name : (requestMode ? 'Request machine' : 'Create machine'),
     submitLabel: isEdit ? 'Save changes' : (requestMode ? 'Submit request' : 'Save and review changes'),
     busyLabel: requestMode ? 'Submitting…' : 'Saving…',
@@ -1319,6 +1336,34 @@ function renderGuardrailsBox(gr, onAckChange) {
     ackRow);
 }
 
+function renderTopologyTree(nodes) {
+  if (!nodes || nodes.length === 0) {
+    return emptyText('No machines defined yet.');
+  }
+  return h('div', { class: 'topo-list' }, nodes.map((n) => h('div', { class: 'topo-node' },
+    h('div', { class: 'topo-node-head' },
+      h('div', {},
+        h('strong', {}, n.node),
+        n.target_name ? h('span', { class: 'tag' }, n.target_name) : null,
+        n.pve_version ? h('span', { class: 'tag bp-kind' }, 'Proxmox VE ' + n.pve_version) : null),
+      h('span', { class: 'sub' }, n.machines.length + ' machine(s)')),
+    n.host_name ? h('div', { class: 'sub topo-node-host' },
+      'Host: ', n.host_name, n.host_roles && n.host_roles.length ? ' · Node roles: ' + n.host_roles.join(', ') : '') : null,
+    n.machines.length === 0
+      ? h('div', { class: 'sub' }, 'No guest machines managed on this node yet.')
+      : h('div', { class: 'topo-machines' }, n.machines.map((m) => h('div', { class: 'topo-machine' },
+      h('div', { class: 'topo-m-head' },
+        h('span', { class: 'name' }, m.name),
+        h('span', { class: 'tag bp-kind' }, m.kind === 'vm' ? 'VM' : 'LXC'),
+        m.vm_id ? h('span', { class: 'sub num' }, (m.kind === 'vm' ? 'VM ' : 'CT ') + m.vm_id) : null,
+        m.pool_id ? h('span', { class: 'tag' }, 'pool: ' + m.pool_id) : null,
+        m.address ? h('span', { class: 'sub mono' }, m.address) : null,
+        Array.isArray(m.tags) && m.tags.length ? h('span', { class: 'sub' }, '#' + m.tags.join(', #')) : null),
+      h('div', { class: 'sub topo-m-meta' },
+        'Groups: ', m.groups.length ? m.groups.map((g) => g.name + (g.roles.length ? ' (' + g.roles.join(', ') + ')' : '')).join(' · ') : 'none',
+        m.roles.length ? ' | Effective roles: ' + m.roles.join(', ') : '')))))));
+}
+
 // Read-only infrastructure topology (Proxmox Target / Node -> Machines -> Groups -> Roles).
 async function topologyDialog() {
   const r = await api('GET', '/api/topology');
@@ -1333,30 +1378,7 @@ async function topologyDialog() {
     wide: true,
     body: [
       h('p', { class: 'sub' }, 'Read-only map from Proxmox targets and nodes to machines, groups, and applied Ansible roles.'),
-      nodes.length === 0
-        ? emptyText('No machines defined yet.')
-        : h('div', { class: 'topo-list' }, nodes.map((n) => h('div', { class: 'topo-node' },
-          h('div', { class: 'topo-node-head' },
-            h('div', {},
-              h('strong', {}, n.node),
-              n.target_name ? h('span', { class: 'tag' }, n.target_name) : null,
-              n.pve_version ? h('span', { class: 'tag bp-kind' }, 'Proxmox VE ' + n.pve_version) : null),
-            h('span', { class: 'sub' }, n.machines.length + ' machine(s)')),
-          n.host_name ? h('div', { class: 'sub topo-node-host' },
-            'Host: ', n.host_name, n.host_roles && n.host_roles.length ? ' · Node roles: ' + n.host_roles.join(', ') : '') : null,
-          n.machines.length === 0
-            ? h('div', { class: 'sub' }, 'No guest machines managed on this node yet.')
-            : h('div', { class: 'topo-machines' }, n.machines.map((m) => h('div', { class: 'topo-machine' },
-            h('div', { class: 'topo-m-head' },
-              h('span', { class: 'name' }, m.name),
-              h('span', { class: 'tag bp-kind' }, m.kind === 'vm' ? 'VM' : 'LXC'),
-              m.vm_id ? h('span', { class: 'sub num' }, (m.kind === 'vm' ? 'VM ' : 'CT ') + m.vm_id) : null,
-              m.pool_id ? h('span', { class: 'tag' }, 'pool: ' + m.pool_id) : null,
-              m.address ? h('span', { class: 'sub mono' }, m.address) : null,
-              Array.isArray(m.tags) && m.tags.length ? h('span', { class: 'sub' }, '#' + m.tags.join(', #')) : null),
-            h('div', { class: 'sub topo-m-meta' },
-              'Groups: ', m.groups.length ? m.groups.map((g) => g.name + (g.roles.length ? ' (' + g.roles.join(', ') + ')' : '')).join(' · ') : 'none',
-              m.roles.length ? ' | Effective roles: ' + m.roles.join(', ') : ''))))))),
+      renderTopologyTree(nodes),
     ],
   });
 }

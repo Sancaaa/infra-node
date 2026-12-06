@@ -231,10 +231,33 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 			}
 		}
 	}
+	tfStacks := []tfTargetCode{}
+	if stacks, serr := store.ListStacks(s.db); serr == nil && len(stacks) > 0 {
+		for _, st := range stacks {
+			if _, err := s.writeStackFiles(st); err != nil {
+				continue
+			}
+			runner := s.runnerForStack(st)
+			sFiles, err := tf.ReadStackFiles(runner.Dir)
+			if err != nil {
+				continue
+			}
+			items := make([]file, len(sFiles))
+			for i, f := range sFiles {
+				items[i] = file{Path: f[0], Content: f[1]}
+			}
+			tfStacks = append(tfStacks, tfTargetCode{
+				TargetID:   st.ID,
+				TargetName: st.Name,
+				Files:      items,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"files":             out,
 		"terraform":         tfOut,
 		"terraform_targets": tfTargets,
+		"terraform_stacks":  tfStacks,
 	})
 }
 

@@ -65,8 +65,13 @@ func (s *Server) migrateLegacyProxmoxFiles() {
 func (s *Server) runnerForTarget(targetID int64) tf.Runner {
 	if targetID <= 0 || s.remote == nil {
 		r := s.tf
-		if s.remote != nil && r.PasswordFile == "" {
-			r.PasswordFile = tf.PasswordSecretPathForTarget(s.remote.DataDir(), 0)
+		if s.remote != nil {
+			if r.PasswordFile == "" {
+				r.PasswordFile = tf.PasswordSecretPathForTarget(s.remote.DataDir(), 0)
+			}
+			if r.PluginCacheDir == "" {
+				r.PluginCacheDir = tf.PluginCacheDir(s.remote.DataDir())
+			}
 		}
 		return r
 	}
@@ -74,10 +79,11 @@ func (s *Server) runnerForTarget(targetID int64) tf.Runner {
 		_ = tf.MigrateLegacyTarget(s.remote.DataDir(), 1)
 	}
 	return tf.Runner{
-		Bin:          s.tf.Bin,
-		Dir:          tf.WorkspaceDirForTarget(s.remote.DataDir(), targetID),
-		SecretFile:   tf.SecretPathForTarget(s.remote.DataDir(), targetID),
-		PasswordFile: tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID),
+		Bin:            s.tf.Bin,
+		Dir:            tf.WorkspaceDirForTarget(s.remote.DataDir(), targetID),
+		SecretFile:     tf.SecretPathForTarget(s.remote.DataDir(), targetID),
+		PasswordFile:   tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID),
+		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
 	}
 }
 

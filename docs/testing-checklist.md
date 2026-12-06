@@ -126,7 +126,7 @@ Dokumen ini berisi seluruh skenario pengujian *end-to-end* (happy path, negative
 - [ ] **SSH Hardening anti-lockout:**
   - Terapkan `ssh_hardening` pada host yang login sebagai `root` → dashboard tidak mematikan `PermitRootLogin` (dashboard tetap *Online* dan Ansible Ping tetap hijau).
   - Terapkan role `users` (buat user `deploy` + SSH key + sudo), edit host memakai user `deploy`, lalu terapkan `ssh_hardening` → login password & root mati, dashboard tetap *Online*.
-- [ ] **Show commands toggle:** Nyalakan **Show commands** di kaki sidebar → dialog konfirmasi & baris atas log menampilkan perintah CLI asli; matikan lagi → blok perintah tersembunyi.
+- [ ] **Show commands toggle:** Nyalakan **Show commands** di **Settings → Interface** → dialog konfirmasi (`Will run`) & hasil preview/ping/plan (`Ran`) menampilkan perintah CLI asli; matikan lagi → blok perintah tersembunyi.
 
 ---
 

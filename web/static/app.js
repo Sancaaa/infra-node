@@ -239,10 +239,10 @@ function codeBlock(text) {
 
 // -------------------------------------------------------- show-command mode
 
-// The command behind an action is a helper, not the page: the switch at the
-// bottom of the sidebar is off by default, and when it is on, an action's result
-// shows the command that ran. A per-browser preference, so localStorage (which
-// may be unavailable, hence the try).
+// The command behind an action is a helper, not the page: the switch in
+// Settings is off by default, and when it is on, confirm and result dialogs
+// show the command that will run or ran. A per-browser preference, so localStorage
+// (which may be unavailable, hence the try).
 const COMMANDS_KEY = 'infra-node-commands';
 let showCommands = false;
 try { showCommands = localStorage.getItem(COMMANDS_KEY) === 'on'; } catch (err) { /* keep the default */ }
@@ -1651,6 +1651,7 @@ async function codePage(container) {
   const files = (r.data.files || []).slice().sort((a, b) => a.path.localeCompare(b.path));
   const tfFiles = (r.data.terraform || []).slice().sort((a, b) => a.path.localeCompare(b.path));
   const tfTargets = (r.data.terraform_targets || []).slice();
+  const tfStacks = (r.data.terraform_stacks || []).slice();
 
   const sections = [];
   const makeSection = (title, items, defaultOpen) => {
@@ -1700,8 +1701,18 @@ async function codePage(container) {
       true,
     ))
     : [];
-  const tfSection = tfTargetSections.length
-    ? tfTargetSections
+  const tfStackSections = tfStacks.length
+    ? tfStacks.map((st) => makeSection(
+      'Stack — ' + st.target_name,
+      (st.files || []).slice().sort((a, b) => a.path.localeCompare(b.path)).map((f) => ({
+        ...f,
+        displayPath: 'terraform/stacks/' + st.target_id + '/' + f.path,
+      })),
+      false,
+    ))
+    : [];
+  const tfSection = (tfTargetSections.length || tfStackSections.length)
+    ? [...tfTargetSections, ...tfStackSections]
     : (tfFiles.length
       ? [makeSection('Terraform Configuration', tfFiles.map((f) => ({ ...f, displayPath: 'terraform/' + f.path })), true)]
       : []);
@@ -2601,102 +2612,15 @@ function proxmoxTargetDefaultsDialog(target, onSaved) {
 }
 
 async function settingsPage(container) {
-  const [r, px, schedRes, grRes, grRulesRes, snapRes] = await Promise.all([
-    api('GET', '/api/ssh-key'), api('GET', '/api/proxmox'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'),
+  const [r, schedRes, grRes, grRulesRes, snapRes] = await Promise.all([
+    api('GET', '/api/ssh-key'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'),
   ]);
-  const p = px.ok ? px.data : {};
-  const targets = (p.targets || []);
   const sched = schedRes.ok ? schedRes.data : null;
   const grPol = grRes.ok ? grRes.data : { max_cores: 16, max_memory_mb: 32768, max_disk_gb: 500, public_port_policy: 'warn' };
   const grRules = grRulesRes.ok ? (grRulesRes.data.rules || []) : [];
   const snapPol = snapRes.ok ? snapRes.data : { auto_before_risky: 'opt_in', max_auto: 5 };
 
   const reloadSettings = () => settingsPage(container);
-
-  const addTargetBtn = button('Add Proxmox target', 'btn btn-primary', () => proxmoxTargetDialog(null, reloadSettings));
-  const targetsSection = targets.length === 0
-    ? h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No Proxmox targets configured yet'),
-      h('div', {}, 'Add one or more standalone Proxmox VE servers so Terraform can create, resize, and drift-check machines independently.'),
-      addTargetBtn)
-    : h('table', {},
-      h('thead', {}, h('tr', {}, th('Target'), th('Endpoint', 'col-hide'), th('Discovery'), th('Global defaults', 'col-hide'), th('Machines'), th('', 'col-act'))),
-      h('tbody', {}, targets.map((t) => {
-        const d = t.discovery;
-        const discText = d && d.checked_at
-          ? 'PVE ' + (d.version || '?') + ' · ' + (d.nodes || []).length + ' node(s), ' + (d.pools || []).length + ' pool(s), ' + ((d.templates || []).length + (d.vm_templates || []).length) + ' tmpl' + (d.next_vmid ? ' · next ' + d.next_vmid : '')
-          : 'Not checked yet';
-        const defParts = summarizeDefaults(t.defaults);
-        return h('tr', {},
-          h('td', { class: 'name' },
-            t.name,
-            t.is_default ? h('span', { class: 'tag' }, 'Default') : null,
-            h('div', { class: 'sub mono' }, t.token_id)),
-          h('td', { class: 'col-hide mono' }, t.endpoint, t.insecure ? h('div', { class: 'sub' }, 'self-signed TLS allowed') : null),
-          h('td', {}, discText, d && d.checked_at ? h('div', { class: 'sub' }, 'checked ' + ago(d.checked_at)) : null),
-          h('td', { class: 'col-hide' }, defParts.length ? defParts.join(' · ') : h('span', { class: 'sub' }, 'None')),
-          h('td', { class: 'num' }, String(t.machine_count || 0)),
-          h('td', { class: 'col-act' }, rowMenu([
-            {
-              label: 'Test / Refresh discovery',
-              run: async () => {
-                const done = toast('Testing ' + t.name + '…');
-                const res = await api('POST', '/api/proxmox/targets/' + t.id + '/test', {});
-                done();
-                if (!res.ok) { infoDialog('Test ' + t.name, notice(res.data.error)); return; }
-                infoDialog('Discovery — ' + t.name, renderDiscovery(res.data.discovery));
-                reloadSettings();
-              },
-            },
-            d && d.checked_at && {
-              label: 'Discovery details…',
-              run: () => infoDialog('Discovery — ' + t.name, renderDiscovery(d)),
-            },
-            { label: 'Global defaults…', run: () => proxmoxTargetDefaultsDialog(t, reloadSettings) },
-            { label: 'Edit target…', run: () => proxmoxTargetDialog(t, reloadSettings) },
-            !t.is_default && {
-              label: 'Set as default',
-              run: async () => {
-                const res = await api('POST', '/api/proxmox/targets/' + t.id + '/default', {});
-                if (!res.ok) { infoDialog('Set default target', notice(res.data.error)); return; }
-                reloadSettings();
-              },
-            },
-            {
-              label: 'Enroll Proxmox node as Host…',
-              run: () => {
-                let addr = '';
-                try { addr = new URL(t.endpoint).hostname; } catch (e) { /* leave blank */ }
-                const nodeName = (d && d.nodes && d.nodes[0] && d.nodes[0].name) || '';
-                const hostName = (nodeName || addr || t.name || 'pve').toLowerCase().replace(/[^a-z0-9._-]/g, '-');
-                location.hash = '#/hosts';
-                addHostDialog({ name: hostName, address: addr, port: 22, user: 'root' });
-              },
-            },
-            {
-              label: 'Remove target…',
-              danger: true,
-              run: () => {
-                if (t.machine_count > 0) {
-                  infoDialog('Cannot remove ' + t.name, notice('This Proxmox target still has ' + t.machine_count + ' machine(s). Remove or discard them on Machines first.'));
-                  return;
-                }
-                openDialog({
-                  title: 'Remove Proxmox target ' + t.name + '?',
-                  submitLabel: 'Remove target',
-                  danger: true,
-                  body: [h('p', {}, 'Deletes target "' + t.name + '" (' + t.endpoint + '), its token secret file, and its empty Terraform workspace.')],
-                  onSubmit: async () => {
-                    const msg = await submitting('POST', '/api/proxmox/targets/' + t.id + '/delete', {});
-                    if (msg) return msg;
-                    reloadSettings();
-                    return null;
-                  },
-                });
-              },
-            },
-          ], 'Actions for ' + t.name)));
-      })));
 
   const compEnabled = h('input', { type: 'checkbox', checked: sched ? Boolean(sched.compliance_enabled) : true });
   const compTime = input({ type: 'time', value: (sched && sched.compliance_time) || '03:00', required: '' });
@@ -2799,19 +2723,11 @@ async function settingsPage(container) {
     snapStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Snapshot policy saved.'));
   });
 
-  const tfInfo = p.terraform;
   container.replaceChildren(...[
     pageHead('Settings'),
     sectionHead('SSH key', 'The key the dashboard logs in to your hosts with. Its private half never leaves this server.', sshToggle),
     ...(r.ok ? [sshPanel] : [notice(r.data.error)]),
-    sectionHead('Proxmox Targets', 'Connect one or more Proxmox VE servers with isolated secrets, Terraform workspaces, discovery, and global defaults.', targets.length > 0 ? addTargetBtn : null),
-    ...(px.ok
-      ? [
-        tfInfo && !tfInfo.installed ? notice(tfInfo.hint) : null,
-        tfInfo && tfInfo.installed ? h('p', { class: 'sub' }, tfInfo.version) : null,
-        targetsSection,
-      ]
-      : [notice(px.data.error)]),
+    h('p', { class: 'sub me-gap' }, 'Proxmox targets, discovery, global defaults, blueprints, and Terraform stacks are managed under ', h('a', { href: '#/machines?tab=targets' }, 'Machines → Targets / Providers'), '.'),
     sectionHead('Scheduled checks', 'Health check runs every minute and Proxmox drift every 15 minutes. Set the nightly compliance check time here.'),
     h('div', { class: 'settings-form' },
       check(compEnabled, 'Run nightly compliance check'),
@@ -2839,6 +2755,10 @@ async function settingsPage(container) {
       h('p', { class: 'note' }, 'Only https:// addresses. An empty field hides that link for everybody.'),
       h('div', { class: 'toolbar' }, saveLinksBtn)),
     linkStatus,
+    sectionHead('Interface', 'Preferences stored locally in this browser.'),
+    h('div', { class: 'settings-form' },
+      commandsSwitch(),
+      h('p', { class: 'note' }, 'Shows the underlying Ansible, Terraform, and apt CLI commands in confirm and result dialogs ("Will run" / "Ran").')),
   ].filter(Boolean));
 }
 
@@ -2921,6 +2841,12 @@ const ACTION_TEXT = {
   'machine.request.approve': 'Approve machine request',
   'machine.request.reject': 'Reject machine request',
   'policy.remediate': 'Remediate policy findings',
+  'stack.save': 'Save Terraform stack',
+  'stack.apply': 'Apply Terraform stack',
+  'stack.enroll': 'Enroll stack host',
+  'stack.delete': 'Delete Terraform stack',
+  'stack.export': 'Export Terraform stack',
+  'stack.restore': 'Restore Terraform stack state',
   'machine.export': 'Export machine Terraform',
   'machine.accept_drift': 'Accept Proxmox drift',
   'machine.adopt': 'Adopt Proxmox machine',
@@ -3733,13 +3659,34 @@ function pickTargetDialog(title, targets, submitLabel, onPick) {
   });
 }
 
-async function machinesPage(container) {
+let machinesFilterTarget = 'all';
+let machinesFilterKind = 'all';
+
+async function machinesPage(container, parsed) {
+  const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
+  if (tab === 'targets' && isAdmin()) {
+    await renderTargetsSubTab(container);
+    return;
+  }
+  if (tab === 'blueprints' && canOperate()) {
+    await renderBlueprintsSubTab(container);
+    return;
+  }
+  if (tab === 'stacks' && isAdmin()) {
+    await renderStacksSubTab(container);
+    return;
+  }
+  if (tab === 'topology') {
+    await renderTopologySubTab(container);
+    return;
+  }
+
   const [r, reqsRes] = await Promise.all([
     api('GET', '/api/machines'),
     canOperate() ? api('GET', '/api/machine-requests') : Promise.resolve({ ok: false }),
   ]);
   if (!r.ok) {
-    container.replaceChildren(pageHead('Machines'), notice(r.data.error));
+    container.replaceChildren(pageHead('Machines'), provisionSubTabs('machines'), notice(r.data.error));
     return;
   }
   const { machines, targets = [], configured, has_pending, proxmox_error, terraform, drift } = r.data;
@@ -3762,11 +3709,10 @@ async function machinesPage(container) {
     reviewTerraformDialog();
   };
 
-  const createBtn = isAdmin() && configured ? button('Create machine', has_pending ? 'btn' : 'btn btn-primary', createMachineDialog) : null;
-  const requestBtn = canOperate() && !isAdmin() && configured ? button('Request machine', 'btn btn-primary', requestMachineDialog) : null;
+  const createBtn = isAdmin() && configured ? button('Create machine', has_pending ? 'btn' : 'btn btn-primary', () => createMachineDialog()) : null;
+  const requestBtn = canOperate() && !isAdmin() && configured ? button('Request machine', 'btn btn-primary', () => requestMachineDialog()) : null;
   const reviewBtn = isAdmin() && configured && !has_pending && machines.length > 0
     ? button('Review changes…', 'btn', reviewForMachines) : null;
-  const topoBtn = (configured || machines.length > 0) ? button('Topology', 'btn', topologyDialog) : null;
   const driftBtn = canOperate() && configured && hasApplied
     ? button('Check drift', 'btn', runDriftCheck) : null;
   const moreMenu = isAdmin() && configured
@@ -3850,30 +3796,70 @@ async function machinesPage(container) {
       })))
     : null;
 
+  const tbody = h('tbody', {});
+  function renderFilteredRows() {
+    const visible = machines.filter((m) => {
+      if (machinesFilterTarget !== 'all' && String(m.target_id) !== machinesFilterTarget) return false;
+      if (machinesFilterKind !== 'all' && (m.kind || 'lxc') !== machinesFilterKind) return false;
+      return true;
+    });
+    tbody.replaceChildren(
+      visible.length
+        ? visible.map((m) => machineRow(m, multiTarget))
+        : h('tr', {}, h('td', { colspan: '8', class: 'sub' }, 'No machines match the selected filter.'))
+    );
+  }
+
+  let filterBar = null;
+  if (machines.length > 0) {
+    const kindSel = h('select', { class: 'input input-small' },
+      h('option', { value: 'all', selected: machinesFilterKind === 'all' }, 'All types'),
+      h('option', { value: 'lxc', selected: machinesFilterKind === 'lxc' }, 'LXC only'),
+      h('option', { value: 'vm', selected: machinesFilterKind === 'vm' }, 'VM only'));
+    kindSel.addEventListener('change', () => {
+      machinesFilterKind = kindSel.value;
+      renderFilteredRows();
+    });
+    let targetSel = null;
+    if (multiTarget) {
+      targetSel = h('select', { class: 'input input-small' },
+        h('option', { value: 'all', selected: machinesFilterTarget === 'all' }, 'All targets'),
+        targets.map((t) => h('option', { value: String(t.id), selected: machinesFilterTarget === String(t.id) }, t.name)));
+      targetSel.addEventListener('change', () => {
+        machinesFilterTarget = targetSel.value;
+        renderFilteredRows();
+      });
+    }
+    filterBar = h('div', { class: 'hosts-filters' }, targetSel, kindSel);
+  }
+
   let body;
   if (!configured && machines.length === 0) {
     body = h('div', { class: 'empty' },
       h('div', { class: 'name' }, 'Proxmox is not connected yet'),
-      h('div', {}, isAdmin() ? 'Add a Proxmox target in Settings to create containers and VMs.' : 'An admin has to configure Proxmox in Settings first.'),
-      isAdmin() ? h('a', { class: 'btn btn-primary', href: '#/settings' }, 'Go to Settings') : null);
+      h('div', {}, isAdmin() ? 'Add a Proxmox target under Targets / Providers to create containers and VMs.' : 'An admin has to configure Proxmox first.'),
+      isAdmin() ? h('a', { class: 'btn btn-primary', href: '#/machines?tab=targets' }, 'Go to Targets / Providers') : null);
   } else if (machines.length === 0) {
     body = h('div', { class: 'empty' },
       h('div', { class: 'name' }, 'No machines yet'),
       h('div', {}, isAdmin() ? 'Create a Proxmox container or VM, or adopt an existing one from the ⋯ menu.' : 'Proxmox containers and VMs created by an admin show up here.'),
       createBtn);
   } else {
+    renderFilteredRows();
     body = h('table', {},
       h('thead', {}, h('tr', {}, th('Name'), th('Node', 'col-hide'), th('Size'), th('Address'), th('Groups', 'col-hide'), th('Status'), th('Host', 'col-hide'), th('', 'col-act'))),
-      h('tbody', {}, machines.map((m) => machineRow(m, multiTarget))));
+      tbody);
   }
 
   container.replaceChildren(...[
-    pageHead('Machines', 'Proxmox containers and QEMU VMs managed by Terraform. Created machines appear on Hosts automatically.', topoBtn, driftBtn, reviewBtn, requestBtn, createBtn, moreMenu),
+    pageHead('Machines', 'Provision Proxmox targets, blueprints, compute machines, and custom Terraform stacks.', driftBtn, reviewBtn, requestBtn, createBtn, moreMenu),
+    provisionSubTabs('machines'),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     proxmox_error ? notice('Could not read live status from Proxmox: ' + proxmox_error) : null,
     canOperate() ? renderMachineRequestsSection(requests, isAdmin()) : null,
     driftBox,
     ...banners,
+    filterBar,
     body,
   ].filter(Boolean));
 }
@@ -4303,7 +4289,7 @@ function showApp() {
   renderNav();
 
   applyCommandsSwitch();
-  document.getElementById('sidebar-foot').replaceChildren(commandsSwitch(), userBlock());
+  document.getElementById('sidebar-foot').replaceChildren(userBlock());
   renderServerLine();
   route();
 }

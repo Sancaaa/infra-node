@@ -1,0 +1,792 @@
+package web
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"infra-node/internal/remote"
+	"infra-node/internal/run"
+	"infra-node/internal/store"
+	"infra-node/internal/tf"
+)
+
+// Custom Terraform Stacks (OD-47 Stage 9): each stack runs in an isolated
+// directory (<data>/terraform/stacks/<id>/) with locked versions.tf/provider.tf
+// and static HCL guardrails, completely separated from Blueprint Machines state.
+
+func (s *Server) stackState(stackID int64) *targetRuntime {
+	s.stacksMu.Lock()
+	defer s.stacksMu.Unlock()
+	if s.stackRuntimes == nil {
+		s.stackRuntimes = map[int64]*targetRuntime{}
+	}
+	rt := s.stackRuntimes[stackID]
+	if rt == nil {
+		rt = &targetRuntime{}
+		s.stackRuntimes[stackID] = rt
+	}
+	return rt
+}
+
+func (s *Server) runnerForStack(st store.TFStack) tf.Runner {
+	return tf.Runner{
+		Bin:            s.tf.Bin,
+		Dir:            tf.StackWorkspaceDir(s.remote.DataDir(), st.ID),
+		SecretFile:     s.secretPathForTarget(st.TargetID),
+		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
+	}
+}
+
+func (s *Server) stackSnapshot(st store.TFStack, t store.ProxmoxTarget) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%t\n%s", st.TargetID, t.Endpoint, t.TokenID, t.Insecure, st.HCLContent)))
+	return hex.EncodeToString(h[:])
+}
+
+func (s *Server) writeStackFilesToDir(dir string, targetID int64, hclContent string) (store.ProxmoxTarget, error) {
+	var t store.ProxmoxTarget
+	var err error
+	if targetID > 0 {
+		t, err = store.GetProxmoxTarget(s.db, targetID)
+	} else {
+		t, err = store.GetDefaultProxmoxTarget(s.db)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.ProxmoxTarget{}, err
+	}
+	if err := tf.WriteStack(dir, t.Endpoint, t.TokenID, t.Insecure, s.remote.PublicKey(), hclContent); err != nil {
+		return t, err
+	}
+	return t, nil
+}
+
+func (s *Server) writeStackFiles(st store.TFStack) (string, error) {
+	runner := s.runnerForStack(st)
+	t, err := s.writeStackFilesToDir(runner.Dir, st.TargetID, st.HCLContent)
+	if err != nil {
+		return "", err
+	}
+	return s.stackSnapshot(st, t), nil
+}
+
+func (s *Server) loadStack(w http.ResponseWriter, r *http.Request) (store.TFStack, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusNotFound, "There is no such Terraform stack.")
+		return store.TFStack{}, false
+	}
+	st, err := store.GetStack(s.db, id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "There is no such Terraform stack.")
+		return store.TFStack{}, false
+	}
+	if err != nil {
+		serverError(w, "read Terraform stack", err)
+		return store.TFStack{}, false
+	}
+	return st, true
+}
+
+type stackView struct {
+	store.TFStack
+	TargetName      string `json:"target_name,omitempty"`
+	Configured      bool   `json:"configured"`
+	ActiveResources int    `json:"active_resources"`
+}
+
+func (s *Server) listStacks(w http.ResponseWriter, _ *http.Request, _ store.User) {
+	stacks, err := store.ListStacks(s.db)
+	if err != nil {
+		serverError(w, "list Terraform stacks", err)
+		return
+	}
+	targets, _ := store.ListProxmoxTargets(s.db)
+	targetNames := map[int64]string{}
+	for _, t := range targets {
+		targetNames[t.ID] = t.Name
+	}
+	views := make([]stackView, len(stacks))
+	for i, st := range stacks {
+		_, _, configured, _ := s.proxmoxClientForTarget(st.TargetID)
+		resCount := tf.CountStateFileResources(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID))
+		views[i] = stackView{
+			TFStack:         st,
+			TargetName:      targetNames[st.TargetID],
+			Configured:      configured,
+			ActiveResources: resCount,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stacks":    views,
+		"terraform": s.terraformState(),
+	})
+}
+
+func (s *Server) getStack(w http.ResponseWriter, r *http.Request, _ store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	_, _ = s.writeStackFiles(st)
+	files, _ := tf.ReadStackFiles(s.runnerForStack(st).Dir)
+	fileList := make([]map[string]string, 0, len(files))
+	for _, f := range files {
+		fileList = append(fileList, map[string]string{"path": f[0], "content": f[1]})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stack":            st,
+		"files":            fileList,
+		"active_resources": tf.CountStateFileResources(s.runnerForStack(st).Dir),
+	})
+}
+
+type stackInputReq struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	TargetID    int64  `json:"target_id"`
+	HCLContent  string `json:"hcl_content"`
+}
+
+func (s *Server) parseAndCheckStackInput(req stackInputReq) (store.TFStack, error) {
+	name := strings.ToLower(strings.TrimSpace(req.Name))
+	if err := tf.CheckMachineName(name); err != nil {
+		return store.TFStack{}, err
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = name
+	}
+	if len(title) > 80 {
+		return store.TFStack{}, tf.CheckError("Stack title must be at most 80 characters.")
+	}
+	desc := strings.TrimSpace(req.Description)
+	if len(desc) > 300 {
+		return store.TFStack{}, tf.CheckError("Stack description must be at most 300 characters.")
+	}
+	if err := tf.CheckTerraformContent(req.HCLContent); err != nil {
+		return store.TFStack{}, err
+	}
+	targetID, _, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
+	if err != nil {
+		return store.TFStack{}, err
+	}
+	if !hasTarget {
+		return store.TFStack{}, tf.CheckError("Configure a Proxmox target first before saving a Terraform stack.")
+	}
+	return store.TFStack{
+		Name:        name,
+		Title:       title,
+		Description: desc,
+		TargetID:    targetID,
+		HCLContent:  req.HCLContent,
+	}, nil
+}
+
+// validateStackDir runs `terraform init` (if uninitialized) and `terraform validate -json`
+// inside dir cleanly using the shared plugin cache.
+func (s *Server) validateStackHCL(runner tf.Runner, targetID int64, hclContent string) ([]run.Shown, int, string, string) {
+	if _, err := s.writeStackFilesToDir(runner.Dir, targetID, hclContent); err != nil {
+		return nil, http.StatusInternalServerError, "Could not write stack Terraform files.", ""
+	}
+	secrets := s.streamSecrets()
+	var cmds []run.Shown
+	if !runner.IsInitialized() {
+		initCmd := runner.InitCmd()
+		cmds = append(cmds, initCmd.Shown())
+		res, err := run.Output(initCmd, 5*time.Minute)
+		if err != nil {
+			return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+		}
+		if res.Exit != 0 {
+			raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)
+			return cmds, http.StatusBadGateway, firstNonEmpty(tf.Explain(raw), fmt.Sprintf("terraform init failed (exit %d).", res.Exit)), raw
+		}
+	}
+	valCmd := runner.ValidateCmd()
+	cmds = append(cmds, valCmd.Shown())
+	vres, err := run.Output(valCmd, 2*time.Minute)
+	if err != nil {
+		return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+	}
+	raw := scrubSecrets(strings.TrimSpace(vres.Stdout+"\n"+vres.Stderr), secrets)
+	valid, diags := tf.ParseValidateJSON([]byte(vres.Stdout))
+	if vres.Exit != 0 || !valid {
+		detail := strings.Join(diags, "\n")
+		if detail == "" {
+			detail = raw
+		}
+		return cmds, http.StatusBadRequest, "Terraform validate rejected the HCL configuration. Nothing was saved.", detail
+	}
+	return cmds, 0, "", ""
+}
+
+func (s *Server) createStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	var req stackInputReq
+	if !readJSONLimit(w, r, &req, 2*tf.MaxStackBytes) {
+		return
+	}
+	in, err := s.parseAndCheckStackInput(req)
+	if err != nil {
+		s.failHost(w, r, me, "stack.save", "stack "+req.Name, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.terraformVersion() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "infra-node-stack-val-*")
+	if err != nil {
+		serverError(w, "create temporary validation directory", err)
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpRunner := tf.Runner{
+		Bin:            s.tf.Bin,
+		Dir:            tmpDir,
+		SecretFile:     s.secretPathForTarget(in.TargetID),
+		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
+	}
+	cmds, status, msg, detail := s.validateStackHCL(tmpRunner, in.TargetID, in.HCLContent)
+	if status != 0 {
+		if status == http.StatusBadRequest {
+			s.record(r, me, "stack.save", "stack "+in.Name, store.ResultFailed, firstLine(detail))
+		} else {
+			s.record(r, me, "stack.save", "stack "+in.Name, store.ResultFailed, msg)
+		}
+		writeJSON(w, status, map[string]any{"error": msg, "detail": detail, "commands": cmds})
+		return
+	}
+
+	saved, err := store.CreateStack(s.db, in, time.Now())
+	if errors.Is(err, store.ErrStackNameTaken) {
+		s.failHost(w, r, me, "stack.save", "stack "+in.Name, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		serverError(w, "create Terraform stack", err)
+		return
+	}
+	_, _ = s.writeStackFiles(saved)
+	s.record(r, me, "stack.save", "stack "+saved.Name, store.ResultOK, saved.Title)
+	writeJSON(w, http.StatusCreated, map[string]any{"stack": saved, "commands": cmds})
+}
+
+func (s *Server) updateStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var req stackInputReq
+	if !readJSONLimit(w, r, &req, 2*tf.MaxStackBytes) {
+		return
+	}
+	in, err := s.parseAndCheckStackInput(req)
+	if err != nil {
+		s.failHost(w, r, me, "stack.save", "stack "+st.Name, http.StatusBadRequest, err.Error())
+		return
+	}
+	in.ID = st.ID
+	if s.terraformVersion() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
+		return
+	}
+
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack. Wait for it to finish.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	runner := s.runnerForStack(st)
+	cmds, status, msg, detail := s.validateStackHCL(runner, in.TargetID, in.HCLContent)
+	if status != 0 {
+		// Restore previously valid files on disk.
+		_, _ = s.writeStackFiles(st)
+		s.record(r, me, "stack.save", "stack "+st.Name, store.ResultFailed, firstLine(firstNonEmpty(detail, msg)))
+		writeJSON(w, status, map[string]any{"error": msg, "detail": detail, "commands": cmds})
+		return
+	}
+
+	saved, err := store.UpdateStack(s.db, in, time.Now())
+	if errors.Is(err, store.ErrStackNameTaken) {
+		_, _ = s.writeStackFiles(st)
+		s.failHost(w, r, me, "stack.save", "stack "+in.Name, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		serverError(w, "update Terraform stack", err)
+		return
+	}
+	rt.clearPlan()
+	s.record(r, me, "stack.save", "stack "+saved.Name, store.ResultOK, "updated "+saved.Title)
+	writeJSON(w, http.StatusOK, map[string]any{"stack": saved, "commands": cmds})
+}
+
+func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Mode string `json:"mode"` // plan (default) | drift | destroy
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "plan"
+	}
+	if mode != "plan" && mode != "drift" && mode != "destroy" {
+		writeError(w, http.StatusBadRequest, "Stack plan mode must be plan, drift, or destroy.")
+		return
+	}
+	if s.terraformVersion() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
+		return
+	}
+	_, _, configured, err := s.proxmoxClientForTarget(st.TargetID)
+	if err != nil {
+		serverError(w, "read Proxmox target", err)
+		return
+	}
+	if !configured {
+		writeError(w, http.StatusBadRequest, "Configure this stack's Proxmox target first.")
+		return
+	}
+
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack. Wait for it to finish.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	snap, err := s.writeStackFiles(st)
+	if err != nil {
+		serverError(w, "write Terraform stack files", err)
+		return
+	}
+	var flags []string
+	prefix := "stack-"
+	if mode == "drift" {
+		flags = append(flags, "-refresh-only")
+		prefix = "stack-drift-"
+	} else if mode == "destroy" {
+		flags = append(flags, "-destroy")
+		prefix = "stack-destroy-"
+	}
+	runner := s.runnerForStack(st)
+	plan, planPath, cmds, status, msg, detail := s.runPlanWithRunner(runner, prefix, flags...)
+	if status != 0 {
+		writePlanError(w, status, msg, detail, cmds)
+		return
+	}
+
+	if mode == "drift" {
+		_ = os.Remove(planPath)
+		driftItems := make([]tf.DriftDetail, 0, len(plan.Drift))
+		for _, c := range plan.Drift {
+			driftItems = append(driftItems, tf.ExplainDrift(c))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode":          "drift",
+			"drift":         driftItems,
+			"plain_summary": fmt.Sprintf("%d drifted resource(s).", len(driftItems)),
+			"commands":      cmds,
+		})
+		return
+	}
+
+	var warnings []string
+	for _, c := range plan.Changes {
+		if c.Action == "replace" || c.Action == "destroy" {
+			warnings = append(warnings, fmt.Sprintf("%s will be %sed.", c.Address, c.Action))
+		}
+	}
+	gr := GuardrailCheck{Status: guardrailStatusPass, Items: []string{}}
+	if len(warnings) > 0 {
+		gr = GuardrailCheck{Status: guardrailStatusWarning, Items: warnings}
+	}
+	summary := tf.PlainSummary(plan)
+	applicable := len(plan.Changes) > 0
+	if !applicable {
+		_ = os.Remove(planPath)
+		rt.clearPlan()
+	} else {
+		actions := map[string]string{}
+		for _, c := range plan.Changes {
+			actions[c.Address] = c.Action
+		}
+		rt.mu.Lock()
+		if rt.pendingPlan != nil && rt.pendingPlan.File != "" {
+			_ = os.Remove(rt.pendingPlan.File)
+		}
+		rt.pendingPlan = &savedPlan{
+			ID: plan.ID, TargetID: st.TargetID, File: planPath, Created: plan.Created,
+			Snapshot: snap, Summary: summary, Actions: actions, Guardrails: gr,
+		}
+		rt.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":          mode,
+		"plan":          plan,
+		"plain_summary": summary,
+		"changes":       toChangeViews(plan.Changes),
+		"guardrails":    gr,
+		"applicable":    applicable,
+		"commands":      cmds,
+	})
+}
+
+type stackApplyOutcome struct {
+	Applied           bool                       `json:"applied"`
+	ActiveResources   int                        `json:"active_resources"`
+	EnrolledCandidates []tf.EnrolledHostCandidate `json:"enrolled_candidates"`
+	Error             string                     `json:"error,omitempty"`
+}
+
+func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		PlanID               string   `json:"plan_id"`
+		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if s.terraformVersion() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
+		return
+	}
+
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack. Wait for it to finish.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	ackWarnings := cleanAckWarnings(req.AcknowledgedWarnings)
+	rt.mu.Lock()
+	if rt.pendingPlan != nil && rt.pendingPlan.ID == strings.TrimSpace(req.PlanID) {
+		if rt.pendingPlan.Guardrails.Status == guardrailStatusWarning && len(ackWarnings) == 0 {
+			rt.mu.Unlock()
+			s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusBadRequest, "Confirm the guardrail warnings before applying this stack plan.")
+			return
+		}
+	}
+	rt.mu.Unlock()
+
+	snap, err := s.writeStackFiles(st)
+	if err != nil {
+		serverError(w, "write stack Terraform files", err)
+		return
+	}
+
+	rt.mu.Lock()
+	plan := rt.pendingPlan
+	var refusal string
+	switch {
+	case plan == nil:
+		refusal = "No stack plan is waiting. Click Plan / Destroy first."
+	case plan.ID != strings.TrimSpace(req.PlanID):
+		refusal = "That stack plan is out of date. Run Plan again."
+	case s.now().Sub(plan.Created) > s.provision.planTTL:
+		_ = os.Remove(plan.File)
+		rt.pendingPlan = nil
+		refusal = "This plan is older than 15 minutes. Run Plan again."
+	case plan.Snapshot != snap:
+		_ = os.Remove(plan.File)
+		rt.pendingPlan = nil
+		refusal = "Stack HCL or target settings changed after the plan was made. Run Plan again."
+	default:
+		rt.pendingPlan = nil
+	}
+	rt.mu.Unlock()
+	if refusal != "" {
+		s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusConflict, refusal)
+		return
+	}
+	defer os.Remove(plan.File)
+
+	runner := s.runnerForStack(st)
+	if _, berr := tf.BackupState(runner.Dir, time.Now()); berr != nil {
+		slog.Error("backup stack state", "err", berr)
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "Streaming is not supported here.")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	out := &sseWriter{w: w, flusher: flusher}
+
+	secrets := s.streamSecrets()
+	var logBuf bytes.Buffer
+	sw := newScrubWriter(io.MultiWriter(out, &logBuf), secrets...)
+	exit, err := run.Stream(runner.ApplyCmd(plan.File), sw, run.DefaultStreamTimeout)
+	_ = sw.Flush()
+	if err != nil || exit != 0 {
+		msg := ""
+		if err != nil {
+			msg = scrubSecrets(err.Error(), secrets)
+		} else {
+			msg = firstNonEmpty(tf.Explain(scrubSecrets(logBuf.String(), secrets)), fmt.Sprintf("Terraform apply failed (exit %d).", exit))
+		}
+		s.record(r, me, "stack.apply", "stack "+st.Name, store.ResultFailed, firstLine(msg))
+		out.result(stackApplyOutcome{Error: msg})
+		out.finish(errors.New(msg))
+		return
+	}
+
+	_ = store.MarkStackApplied(s.db, st.ID, time.Now())
+	activeRes := tf.CountStateFileResources(runner.Dir)
+	candidates := []tf.EnrolledHostCandidate{}
+	if showRes, serr := run.Output(runner.ShowStateCmd(), 2*time.Minute); serr == nil && showRes.Exit == 0 {
+		if cnt, cands, perr := tf.ParseStackStateOutputs([]byte(showRes.Stdout)); perr == nil {
+			activeRes = cnt
+			candidates = cands
+		}
+	}
+	detail := plan.Summary
+	if len(ackWarnings) > 0 {
+		detail += " [acknowledged: " + strings.Join(ackWarnings, "; ") + "]"
+	}
+	s.record(r, me, "stack.apply", "stack "+st.Name, store.ResultOK, detail)
+	out.result(stackApplyOutcome{Applied: true, ActiveResources: activeRes, EnrolledCandidates: candidates})
+	out.finish(nil)
+}
+
+func (s *Server) enrollStackHosts(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Hosts []tf.EnrolledHostCandidate `json:"hosts"`
+	}
+	if !readJSONLimit(w, r, &req, 32*1024) {
+		return
+	}
+	candidates := req.Hosts
+	if len(candidates) == 0 {
+		runner := s.runnerForStack(st)
+		if showRes, err := run.Output(runner.ShowStateCmd(), time.Minute); err == nil && showRes.Exit == 0 {
+			_, candidates, _ = tf.ParseStackStateOutputs([]byte(showRes.Stdout))
+		}
+	}
+	if len(candidates) == 0 {
+		writeError(w, http.StatusBadRequest, "No enroll_hosts outputs or host entries were found for this stack.")
+		return
+	}
+
+	added := []string{}
+	skipped := []string{}
+	now := time.Now()
+	for _, c := range candidates {
+		name := strings.ToLower(strings.TrimSpace(c.Name))
+		addr := strings.TrimSpace(c.Address)
+		user := firstNonEmpty(strings.TrimSpace(c.SSHUser), "root")
+		if err := store.HostConflict(s.db, name, addr, 22, 0); err != nil {
+			skipped = append(skipped, name+": "+err.Error())
+			continue
+		}
+		t := remote.Target{Address: addr, Port: 22, User: user}
+		_ = s.remote.Forget(t)
+		er, err := s.remote.Enroll(remote.EnrollRequest{Target: t}, true)
+		if err != nil {
+			skipped = append(skipped, name+": "+remote.Classify(err).Message)
+			continue
+		}
+		factsJSON, _ := json.Marshal(er.Facts)
+		healthJSON, _ := mergeHealth(er.Health, "", now)
+		if _, err := store.CreateHost(s.db, store.Host{
+			Name: name, Address: addr, Port: 22, User: user,
+			SudoOK: er.SudoOK, SudoersInstalled: er.SudoersInstalled,
+			Status: remote.StatusOnline, StatusAt: now.Unix(),
+			HostKeyFP: er.HostKeyFP, FactsJSON: string(factsJSON), FactsAt: now.Unix(),
+			HealthJSON: healthJSON, HealthAt: now.Unix(), LastSeen: now.Unix(),
+		}, now); err != nil {
+			skipped = append(skipped, name+": "+err.Error())
+			continue
+		}
+		s.record(r, me, "stack.enroll", "host "+name, store.ResultOK, fmt.Sprintf("enrolled from stack %s (%s)", st.Name, addr))
+		added = append(added, name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"added": added, "skipped": skipped})
+}
+
+func (s *Server) deleteStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Unmanage bool `json:"unmanage"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack. Wait for it to finish.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	dir := tf.StackWorkspaceDir(s.remote.DataDir(), st.ID)
+	active := tf.CountStateFileResources(dir)
+	if active > 0 && !req.Unmanage {
+		s.failHost(w, r, me, "stack.delete", "stack "+st.Name, http.StatusConflict,
+			fmt.Sprintf("This stack still manages %d active resource(s) in state. Run Destroy first or confirm Unmanage.", active))
+		return
+	}
+	if err := store.DeleteStack(s.db, st.ID); err != nil {
+		serverError(w, "delete Terraform stack", err)
+		return
+	}
+	rt.clearPlan()
+	_ = os.RemoveAll(dir)
+	s.record(r, me, "stack.delete", "stack "+st.Name, store.ResultOK,
+		map[bool]string{true: "unmanaged with active state", false: "deleted"}[active > 0])
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) exportStack(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	var t store.ProxmoxTarget
+	if st.TargetID > 0 {
+		t, _ = store.GetProxmoxTarget(s.db, st.TargetID)
+	}
+	archive, err := tf.ExportStackBundle(st.Name, t.Endpoint, t.TokenID, t.Insecure, st.HCLContent)
+	if err != nil {
+		serverError(w, "pack stack Terraform export", err)
+		return
+	}
+	s.record(r, me, "stack.export", "stack "+st.Name, store.ResultOK, fmt.Sprintf("%d bytes (.zip)", len(archive)))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="terraform-stack-%s.zip"`, st.Name))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(archive)
+}
+
+func (s *Server) listStackBackups(w http.ResponseWriter, r *http.Request, _ store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	list, err := tf.ListBackups(s.runnerForStack(st).Dir)
+	if err != nil {
+		serverError(w, "list stack backups", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stack_id": st.ID, "backups": list})
+}
+
+func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, _ store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	bid := r.PathValue("bid")
+	runner := s.runnerForStack(st)
+	backupPath, err := tf.BackupPath(runner.Dir, bid)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "There is no such state backup.")
+		return
+	}
+	if s.terraformVersion() == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
+		return
+	}
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	if _, err := s.writeStackFiles(st); err != nil {
+		serverError(w, "write stack Terraform files", err)
+		return
+	}
+	plan, planPath, cmds, status, msg, detail := s.runPlanWithRunner(runner, "stack-restore-", "-state="+backupPath)
+	if status != 0 {
+		writePlanError(w, status, msg, detail, cmds)
+		return
+	}
+	_ = os.Remove(planPath)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backup_id":     bid,
+		"plain_summary": tf.PlainSummary(plan),
+		"summary":       plan.Summary,
+		"changes":       toChangeViews(plan.Changes),
+		"commands":      cmds,
+	})
+}
+
+func (s *Server) restoreStackBackup(w http.ResponseWriter, r *http.Request, me store.User) {
+	st, ok := s.loadStack(w, r)
+	if !ok {
+		return
+	}
+	bid := r.PathValue("bid")
+	if err := tf.CheckBackupID(bid); err != nil {
+		s.failHost(w, r, me, "stack.restore", "stack "+st.Name, http.StatusBadRequest, err.Error())
+		return
+	}
+	rt := s.stackState(st.ID)
+	if !rt.tfMu.TryLock() {
+		writeError(w, http.StatusConflict, "Another Terraform job is running on this stack.")
+		return
+	}
+	defer rt.tfMu.Unlock()
+
+	runner := s.runnerForStack(st)
+	err := tf.RestoreBackup(runner.Dir, bid, time.Now())
+	if errors.Is(err, fs.ErrNotExist) {
+		s.failHost(w, r, me, "stack.restore", "stack "+st.Name, http.StatusNotFound, "There is no such state backup.")
+		return
+	}
+	if err != nil {
+		serverError(w, "restore stack state backup", err)
+		return
+	}
+	rt.clearPlan()
+	s.record(r, me, "stack.restore", "stack "+st.Name, store.ResultOK, "restored backup "+bid)
+	w.WriteHeader(http.StatusNoContent)
+}

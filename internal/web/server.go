@@ -52,12 +52,15 @@ type Server struct {
 	// rebootSeq lets one "Reboot one by one" go at a time.
 	rebootSeq sync.Mutex
 
-	// Proxmox and Terraform (IM7, OD-46 Stage 6). Each Proxmox target has its own
-	// isolated workspace, lock, pending plan, and drift report.
+	// Proxmox and Terraform (IM7, OD-46 Stage 6, OD-47 Stage 9). Each Proxmox
+	// target and each Custom Terraform Stack has its own isolated workspace,
+	// lock, pending plan, and drift report.
 	tf             tf.Runner
 	tfVersion      versionCache
 	targetsMu      sync.Mutex
 	targetRuntimes map[int64]*targetRuntime
+	stacksMu       sync.Mutex
+	stackRuntimes  map[int64]*targetRuntime
 	provision      provisionTiming
 	hostTarget     func(m store.Machine, ip string) remote.Target
 
@@ -101,6 +104,7 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		ansible:    ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
 		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
 		targetRuntimes: map[int64]*targetRuntime{},
+		stackRuntimes:  map[int64]*targetRuntime{},
 		provision: provisionTiming{
 			sshWait:  60 * time.Second,
 			sshPoll:  3 * time.Second,
@@ -265,6 +269,20 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/machine-requests/{id}/reject", action: ActionManageMachines, handle: s.rejectMachineRequest},
 		{pattern: "GET /api/machines/policy-scan", action: ActionManageMachines, handle: s.policyScan},
 		{pattern: "POST /api/machines/policy-remediate", action: ActionManageMachines, handle: s.policyRemediate},
+
+		// Stage 9 (OD-47): Custom Terraform Stacks (raw HCL workspaces).
+		{pattern: "GET /api/stacks", action: ActionView, handle: s.listStacks},
+		{pattern: "GET /api/stacks/{id}", action: ActionManageMachines, handle: s.getStack},
+		{pattern: "POST /api/stacks", action: ActionManageMachines, handle: s.createStack},
+		{pattern: "POST /api/stacks/{id}", action: ActionManageMachines, handle: s.updateStack},
+		{pattern: "POST /api/stacks/{id}/plan", action: ActionManageMachines, handle: s.planStack},
+		{pattern: "POST /api/stacks/{id}/apply", action: ActionManageMachines, handle: s.applyStack},
+		{pattern: "POST /api/stacks/{id}/enroll", action: ActionManageMachines, handle: s.enrollStackHosts},
+		{pattern: "POST /api/stacks/{id}/delete", action: ActionManageMachines, handle: s.deleteStack},
+		{pattern: "GET /api/stacks/{id}/export", action: ActionManageMachines, handle: s.exportStack},
+		{pattern: "GET /api/stacks/{id}/backups", action: ActionManageMachines, handle: s.listStackBackups},
+		{pattern: "POST /api/stacks/{id}/backups/{bid}/preview", action: ActionManageMachines, handle: s.previewStackRestore},
+		{pattern: "POST /api/stacks/{id}/backups/{bid}/restore", action: ActionManageMachines, handle: s.restoreStackBackup},
 
 		{pattern: "GET /api/terraform/export", action: ActionManageMachines, handle: s.exportTerraformBundle},
 		{pattern: "POST /api/terraform/plan", action: ActionManageMachines, handle: s.terraformPlan},

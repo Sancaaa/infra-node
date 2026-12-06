@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), and Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8) are implemented (awaiting owner verification of Stages 6–8).**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), and Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9) are implemented (awaiting owner verification of Stages 6–9).**
 
 ---
 
@@ -429,6 +429,34 @@ Adapts the highest-value self-service patterns from Resourcely (Guided Blueprint
 **Done when:**
 - An admin can author a Custom Blueprint (e.g. *"Lab LXC"*) with locked `pool_id` and storage, preview the resulting form and HCL, and let users deploy from it with real-time guardrail enforcement.
 - Changing a Guardrail rule or Global Default flags existing non-compliant machines in a Policy Campaign view and generates a clean Terraform plan to remediate them.
+
+---
+
+## Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47)
+
+Keeps the sidebar scalable as `infra-node` grows beyond Proxmox (no 1-tab-per-provider sprawl) by organizing all Terraform provisioning around **three provider-agnostic abstractions**, and gives Terraform the same 100%-capability escape hatch that **Custom Playbooks** already provide for Ansible.
+
+### Stage 9 — 3-Abstraction Provisioning Sub-Tabs & Custom Terraform Stacks (Raw HCL)
+- [x] **3-Abstraction Provisioning UI (Zero New Sidebar Items):**
+  Reorganize **Machines** (`#/machines`, expandable later to `#/resources`) with in-page sub-tabs so future providers (Proxmox VE, Cloudflare DNS, Cloud VPS, Object Storage) all live under one roof without adding vendor tabs to the sidebar:
+  1. **`Targets / Providers`:** move Proxmox Targets, Discovery, and Global Defaults out of the crowded **Settings** page into a dedicated sub-tab (later extensible to non-Proxmox provider connections/credentials).
+  2. **`Blueprints`:** unified template catalog holding built-in blueprints (`LXC`, `QEMU VM`), Custom Blueprints (Mini Foundry), and future provider blueprints.
+  3. **`Machines` (Deployed Resources) + `Stacks` + `Topology`:** keep the guided compute table (with Target/Type filters, Start/Stop, Snapshots, Drift, and auto-enroll to **Hosts**) alongside a **`Stacks`** sub-tab for custom HCL and the read-only **Topology** view.
+- [x] **Custom Terraform Stacks (`tf_stacks` table + isolated per-stack workspaces):**
+  - Store stack metadata and HCL body (`name`, `target_id`, `hcl_content`, `last_applied_at`) in SQLite; run each stack in its own isolated directory (`<data>/terraform/stacks/<id>/`) with its own `terraform.tfstate` and 30-deep state backups so custom HCL can never corrupt managed `Machines` state.
+  - Keep `versions.tf` and `provider.tf` generated and locked by `infra-node` from the chosen Target (injecting `secrets/proxmox-<target>.tfvars.json` `0600` and `var.ssh_public_key`), and use a shared local Terraform plugin cache (`<data>/terraform/.plugin-cache`) so `terraform init` + `terraform validate -json` on save stays fast.
+- [x] **Static HCL Guardrails (`CheckTerraformContent`) & Generic Lifecycle:**
+  - Validate custom HCL before saving/planning (lexical scanner in Go, zero new dependencies) to forbid control-plane execution and file/secret exfiltration: `provisioner` blocks (`local-exec`, `remote-exec`), `local`/`external` providers, host-reading functions (`file(`, `filebase64(`, `fileset(`, `templatefile(`), `terraform { backend ... }`, manual `provider` overrides, and direct references to `var.proxmox_token_secret`.
+  - Support the full Terraform loop via `plan.go` generic JSON parsing: `Validate` on save, `Plan` (`show -json` + Guardrails) → `Apply` (single-use 15-minute plan, SSE log, secret scrubber) → `Drift check` (`-refresh-only`) → `Destroy`.
+  - Guard deletion: refuse deleting a Stack while its `terraform.tfstate` still holds active resources (must `Destroy` first or explicitly *Unmanage*).
+- [x] **Blueprint → Stack Escape Hatch & Optional `Hosts` Enrollment Bridge:**
+  - Add **"Clone to Custom Stack…"** on Blueprint/Machine previews (mirroring Ansible Task Builder's *Switch to raw YAML*) to seed a Stack with the generated HCL for advanced `bpg/proxmox` features (SDN, Firewall, Pool, HA, ACME, PCI/USB passthrough).
+  - Support an optional `output "enroll_hosts"` contract (`[{ name, address, ssh_user }]`) on Stacks so compute resources provisioned via raw HCL can be enrolled into **Hosts** (using the dashboard's SSH key + TOFU verification) with one click.
+
+**Done when:**
+- Proxmox Targets, Discovery, and Global Defaults live cleanly under **Machines → Targets** without inflating **Settings** or adding a vendor-specific `Proxmox` tab to the sidebar.
+- An admin can write a Custom Terraform Stack (e.g. a Proxmox pool, firewall rule, or SDN/passthrough resource), get instant static guardrail rejection on `local-exec`/`file()`/`provider` overrides, and run `Plan → Apply → Drift check → Destroy` in an isolated workspace without touching any managed `Machines` state.
+- Deleting a Stack with live resources in state is blocked until destroyed, and **Clone to Custom Stack…** exports valid HCL ready for customization.
 
 ---
 

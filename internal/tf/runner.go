@@ -17,10 +17,11 @@ import (
 // Runner builds the terraform commands that run inside Dir, with arguments
 // passed separately (never through a shell).
 type Runner struct {
-	Bin          string // "terraform" by default
-	Dir          string // <data>/terraform/targets/<id>
-	SecretFile   string // <data>/secrets/proxmox-<id>.tfvars.json (0600)
-	PasswordFile string // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
+	Bin            string // "terraform" by default
+	Dir            string // <data>/terraform/targets/<id> or stacks/<id>
+	SecretFile     string // <data>/secrets/proxmox-<id>.tfvars.json (0600)
+	PasswordFile   string // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
+	PluginCacheDir string // <data>/terraform/.plugin-cache (optional)
 }
 
 func NewRunner(dir, secretFile string) Runner {
@@ -42,7 +43,16 @@ func (r Runner) IsInitialized() bool {
 }
 
 func (r Runner) InitCmd() run.Command {
-	return run.New(r.Dir, r.Bin, "init", run.Extra("-input=false"), run.Extra("-no-color"))
+	cmd := run.New(r.Dir, r.Bin, "init", run.Extra("-input=false"), run.Extra("-no-color"))
+	if r.PluginCacheDir != "" {
+		_ = os.MkdirAll(r.PluginCacheDir, 0o700)
+		cmd.Env = append(cmd.Env, "TF_PLUGIN_CACHE_DIR="+r.PluginCacheDir)
+	}
+	return cmd
+}
+
+func (r Runner) ValidateCmd() run.Command {
+	return run.New(r.Dir, r.Bin, "validate", run.Extra("-json"), run.Extra("-no-color"))
 }
 
 // PlanCmd builds "terraform plan [extra...] -var-file=<secret> [-var-file=<passwords>] -out=<outPath>".

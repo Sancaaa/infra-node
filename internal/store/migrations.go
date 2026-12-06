@@ -340,6 +340,20 @@ var migrations = []string{
 		decided_at    INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX idx_machine_requests_status ON machine_requests (status, created_at);`,
+
+	// 36 (OD-47 Stage 9): Custom Terraform Stacks (raw HCL workspaces
+	// completely isolated from Blueprint-managed Machines).
+	`CREATE TABLE tf_stacks (
+		id              INTEGER PRIMARY KEY,
+		name            TEXT    NOT NULL UNIQUE,
+		title           TEXT    NOT NULL DEFAULT '',
+		description     TEXT    NOT NULL DEFAULT '',
+		target_id       INTEGER NOT NULL DEFAULT 0,
+		hcl_content     TEXT    NOT NULL DEFAULT '',
+		last_applied_at INTEGER NOT NULL DEFAULT 0,
+		updated_at      INTEGER NOT NULL,
+		created_at      INTEGER NOT NULL
+	);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard
