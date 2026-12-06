@@ -541,3 +541,50 @@ func TestForgetOnlyRemovesThatAddress(t *testing.T) {
 		t.Errorf("known_hosts: %q", kh)
 	}
 }
+
+func TestParseAptUpgrades(t *testing.T) {
+	out := strings.Join([]string{
+		"NOTE: This is only a simulation!",
+		"Inst curl [7.88.1-10+deb12u6] (7.88.1-10+deb12u8 Debian-Security:12/stable-security [amd64])",
+		"Inst bind9-dnsutils [1:9.18.28-1~deb12u2] (1:9.18.30-1~deb12u1 Debian:12/stable [amd64])",
+		"Inst linux-image-6.1.0-28-amd64 (6.1.119-1 Debian-Security:12/stable-security [amd64])",
+		"Inst curl [7.88.1-10+deb12u6] (7.88.1-10+deb12u8 Debian-Security:12/stable-security [amd64])", // duplicate ignored
+		"Conf curl (7.88.1-10+deb12u8 Debian-Security:12/stable-security [amd64])",
+	}, "\n")
+	got := ParseAptUpgrades(out)
+	if len(got) != 3 {
+		t.Fatalf("got %d upgrades: %+v", len(got), got)
+	}
+	if got[0].Name != "bind9-dnsutils" || got[0].Summary != "bind9-dnsutils: 1:9.18.28-1~deb12u2 → 1:9.18.30-1~deb12u1" {
+		t.Errorf("first upgrade: %+v", got[0])
+	}
+	if got[1].Name != "curl" || got[1].From != "7.88.1-10+deb12u6" || got[1].To != "7.88.1-10+deb12u8" {
+		t.Errorf("second upgrade: %+v", got[1])
+	}
+	if got[2].Name != "linux-image-6.1.0-28-amd64" || got[2].Summary != "linux-image-6.1.0-28-amd64: new 6.1.119-1" {
+		t.Errorf("third upgrade: %+v", got[2])
+	}
+}
+
+func TestPendingUpgradesOverSSH(t *testing.T) {
+	r, _ := newRemote(t)
+	aptStub := `#!/bin/sh
+if [ "$1" = "-s" ] && [ "$2" = "upgrade" ]; then
+  echo "Inst openssl [3.0.11-1] (3.0.15-1 Debian:12/stable [amd64])"
+  exit 0
+fi
+exit 1
+`
+	s := remotetest.Start(t, t.TempDir(), remotetest.Options{Stubs: map[string]string{"apt-get": aptStub}})
+	target := targetOf(s)
+	if _, err := r.Enroll(EnrollRequest{Target: target, Password: s.Password}, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.PendingUpgrades(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "openssl" || got[0].Summary != "openssl: 3.0.11-1 → 3.0.15-1" {
+		t.Fatalf("pending upgrades: %+v", got)
+	}
+}

@@ -1691,7 +1691,7 @@ async function runComplianceCheck() {
 // the question) and onApply (what the "Apply these changes" button does).
 function previewDialog(label, target, role, opts = {}) {
   const path = opts.path || '/api/configure';
-  const result = h('div', {}, h('div', { class: 'sub' }, 'Asking Ansible for a dry run. This takes a moment: it logs in to each host and checks every task…'));
+  const result = h('div', {}, h('div', { class: 'sub' }, opts.loadingText || 'Asking Ansible for a dry run. This takes a moment: it logs in to each host and checks every task…'));
   const dlg = openDialog({ title: 'Preview: ' + label, submitLabel: '', wide: true, body: [result] });
   api('POST', path, { mode: 'preview', ...(role ? { role } : {}), ...target, ...(opts.request || {}) }).then((r) => {
     if (!r.ok) {
@@ -1702,12 +1702,14 @@ function previewDialog(label, target, role, opts = {}) {
       return;
     }
     const withChanges = r.data.hosts.filter((x) => x.changes.length > 0).length;
-    const applyButton = withChanges > 0 && canOperate()
-      ? button('Apply these changes…', 'btn btn-primary', () => { dlg.close(); (opts.onApply || (() => applyDialog(label, target, role)))(); })
+    const anyReady = r.data.hosts.some((x) => !x.down && x.errors.length === 0);
+    const canApply = canOperate() && (withChanges > 0 || (opts.allowApplyWhenEmpty && anyReady));
+    const applyButton = canApply
+      ? button(opts.applyLabel || 'Apply these changes…', 'btn btn-primary', () => { dlg.close(); (opts.onApply || (() => applyDialog(label, target, role)))(); })
       : null;
     setContent(result,
-      h('p', { class: 'sub' }, 'Nothing was changed. This is what applying would do right now.'),
-      r.data.hosts.map(hostPreviewBlock),
+      h('p', { class: 'sub' }, opts.note || 'Nothing was changed. This is what applying would do right now.'),
+      r.data.hosts.map((host) => hostPreviewBlock(host, opts)),
       leftOut(r.data.skipped, r.data.notes),
       ranBlock(r.data.commands),
       applyButton ? h('div', { class: 'toolbar' }, applyButton) : null);
@@ -1720,7 +1722,7 @@ function leftOut(skipped, notes) {
   return items.length ? h('div', { class: 'notice' }, h('div', {}, 'Left out:'), h('ul', {}, items.map((i) => h('li', {}, i)))) : null;
 }
 
-function hostPreviewBlock(host) {
+function hostPreviewBlock(host, opts = {}) {
   const byRole = new Map();
   for (const c of host.changes) {
     const key = c.role || 'other';
@@ -1733,11 +1735,11 @@ function hostPreviewBlock(host) {
     host.errors.map((e) => h('div', { class: 'notice danger-box' },
       h('strong', {}, e.task), ': ', e.hint || e.message, e.hint && e.message ? h('details', { class: 'raw' }, h('summary', {}, 'What Ansible said'), h('pre', { class: 'log log-short' }, e.message)) : null)),
     host.changes.length === 0 && !host.down && host.errors.length === 0
-      ? h('p', {}, h('span', { class: 'st-ok' }, '✓ '), 'Nothing to change: it is already as configured.')
+      ? h('p', {}, h('span', { class: 'st-ok' }, '✓ '), opts.emptyText || 'Nothing to change: it is already as configured.')
       : [...byRole.entries()].map(([role, changes]) => h('div', { class: 'preview-role' },
         h('div', { class: 'cmd-label-plain' }, role),
         h('ul', {}, changes.map((c) => h('li', {}, c.title,
-          c.diff ? h('details', { class: 'raw' }, h('summary', {}, 'Show the file changes'), h('pre', { class: 'file' }, c.diff)) : null))))));
+          c.diff ? h('details', { class: 'raw' }, h('summary', {}, c.diff_label || 'Show the file changes'), h('pre', { class: 'file' }, c.diff)) : null))))));
 }
 
 // Rolling: how many hosts are done at a time. A run that is rolling stops at the
@@ -1823,7 +1825,18 @@ function patchDialog(label, target) {
     runTitle: 'Updating the packages of ' + label,
     // The dry run is one click away from the confirmation, as for the profiles.
     extra: (close) => h('div', { class: 'toolbar' },
-      button('Preview first…', 'btn', () => { close(); previewDialog(label, target, '', { path: '/api/patch', onApply: () => patchDialog(label, target) }); })),
+      button('Preview first…', 'btn', () => {
+        close();
+        previewDialog(label, target, '', {
+          path: '/api/patch',
+          loadingText: 'Checking pending package upgrades on each host (read-only)…',
+          note: 'Simulated from each host\'s current package list (Update packages runs apt update first, so newer upgrades may appear).',
+          emptyText: 'No pending package upgrades in the host\'s current package list.',
+          applyLabel: 'Update packages…',
+          allowApplyWhenEmpty: true,
+          onApply: () => patchDialog(label, target),
+        });
+      })),
   });
 }
 

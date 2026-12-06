@@ -6,10 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"infra-node/internal/ansible"
 	"infra-node/internal/remote"
+	"infra-node/internal/run"
 	"infra-node/internal/store"
 )
 
@@ -95,7 +98,79 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
 		}
 		return map[string]any{"reboot_needed": need}
 	}
+	if req.Mode == "preview" {
+		s.patchPreview(w, ts)
+		return
+	}
 	s.execute(w, r, me, ts, req.Mode)
+}
+
+const patchPreviewInlineLimit = 15
+
+// patchPreview simulates pending package upgrades directly via `apt-get -s upgrade`
+// over SSH instead of running Ansible --check (whose apt module emits no package list).
+func (s *Server) patchPreview(w http.ResponseWriter, ts targetSet) {
+	if len(ts.Hosts) == 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "There is nothing to configure.", "skipped": ts.Skipped, "notes": ts.Notes,
+		})
+		return
+	}
+
+	hosts := make([]hostPreview, len(ts.Hosts))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, h := range ts.Hosts {
+		wg.Add(1)
+		go func(idx int, host store.Host) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			hp := hostPreview{
+				Name:    host.Name,
+				Roles:   ts.Roles[host.Name],
+				Changes: []change{},
+				Errors:  []problem{},
+			}
+			upgrades, err := s.remote.PendingUpgrades(targetOf(host))
+			if err != nil {
+				var aptErr *remote.AptError
+				if errors.As(err, &aptErr) {
+					hp.Errors = []problem{{Task: "Check pending packages", Message: aptErr.Msg, Hint: ansible.Explain(aptErr.Msg)}}
+				} else {
+					hp.Down = remote.Classify(err).Message
+				}
+				hosts[idx] = hp
+				return
+			}
+			switch {
+			case len(upgrades) == 0:
+			case len(upgrades) <= patchPreviewInlineLimit:
+				for _, u := range upgrades {
+					hp.Changes = append(hp.Changes, change{Role: "packages", Title: u.Summary})
+				}
+			default:
+				lines := make([]string, len(upgrades))
+				for j, u := range upgrades {
+					lines[j] = u.Summary
+				}
+				hp.Changes = []change{{
+					Role:      "packages",
+					Title:     fmt.Sprintf("%d packages will be upgraded", len(upgrades)),
+					Diff:      strings.Join(lines, "\n"),
+					DiffLabel: fmt.Sprintf("Show all %d packages", len(upgrades)),
+				}}
+			}
+			hosts[idx] = hp
+		}(i, h)
+	}
+	wg.Wait()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes,
+		"commands": []run.Shown{{Command: "LC_ALL=C apt-get -s upgrade"}},
+	})
 }
 
 // ------------------------------------------------------------ reboot one by one

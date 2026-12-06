@@ -2,6 +2,7 @@ package remote
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -251,4 +252,72 @@ func (r *Remote) Details(t Target, useSudo bool) (Details, error) {
 		return nil
 	})
 	return d, err
+}
+
+// PackageUpgrade is one pending upgrade reported by `apt-get -s upgrade`.
+type PackageUpgrade struct {
+	Name    string `json:"name"`
+	From    string `json:"from,omitempty"`
+	To      string `json:"to"`
+	Summary string `json:"summary"`
+}
+
+// AptError marks a failure reported by apt-get itself (rather than SSH/network).
+type AptError struct {
+	Msg string
+}
+
+func (e *AptError) Error() string { return e.Msg }
+
+var aptInstRe = regexp.MustCompile(`^Inst\s+(\S+)(?:\s+\[([^\]]+)\])?\s+\(([^\s)]+)`)
+
+// ParseAptUpgrades extracts pending package upgrades from `apt-get -s upgrade` output.
+func ParseAptUpgrades(output string) []PackageUpgrade {
+	upgrades := []PackageUpgrade{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		m := aptInstRe.FindStringSubmatch(line)
+		if m == nil || seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
+		u := PackageUpgrade{Name: m[1], From: m[2], To: m[3]}
+		if u.From != "" {
+			u.Summary = fmt.Sprintf("%s: %s → %s", u.Name, u.From, u.To)
+		} else {
+			u.Summary = fmt.Sprintf("%s: new %s", u.Name, u.To)
+		}
+		upgrades = append(upgrades, u)
+	}
+	sort.Slice(upgrades, func(i, j int) bool { return upgrades[i].Name < upgrades[j].Name })
+	return upgrades
+}
+
+const pendingUpgradesScript = `if ! command -v apt-get >/dev/null 2>&1; then
+  echo "apt-get is not installed on this host." >&2
+  exit 127
+fi
+LC_ALL=C apt-get -s upgrade
+`
+
+// PendingUpgrades simulates `apt-get -s upgrade` over SSH without making any changes.
+func (r *Remote) PendingUpgrades(t Target) ([]PackageUpgrade, error) {
+	var upgrades []PackageUpgrade
+	err := r.withConn(t, func(c *conn) error {
+		out, err := c.run(pendingUpgradesScript, nil, "")
+		if err != nil {
+			return err
+		}
+		if out.exit != 0 {
+			msg := firstLine(out.stderr)
+			if msg == "it gave no reason" {
+				msg = firstLine(out.stdout)
+			}
+			return &AptError{Msg: msg}
+		}
+		upgrades = ParseAptUpgrades(out.stdout)
+		return nil
+	})
+	return upgrades, err
 }

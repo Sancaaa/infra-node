@@ -180,7 +180,20 @@ func TestPatchPreviewChangesNothing(t *testing.T) {
 	a.withPlaybook()
 	_, operator := a.user("otto", store.RoleOperator)
 	_, admin := a.user("ada", store.RoleAdmin)
-	gid, _, _ := a.fleet(admin, "fleet", remotetest.Options{}, "app-1", "app-2")
+
+	aptWithUpdates := `#!/bin/sh
+if [ "$1" = "-s" ] && [ "$2" = "upgrade" ]; then
+  echo "Inst curl [7.88.1-10+deb12u6] (7.88.1-10+deb12u8 Debian-Security:12/stable-security [amd64])"
+  echo "Inst openssl [3.0.11-1] (3.0.15-1 Debian:12/stable [amd64])"
+  exit 0
+fi
+echo "unexpected non-simulation apt-get call" >&2
+exit 1
+`
+	gid, _, _ := a.fleet(admin, "fleet", remotetest.Options{Stubs: map[string]string{"apt-get": aptWithUpdates}}, "app-1")
+	s2 := remotetest.Start(t, t.TempDir(), remotetest.Options{})
+	id2 := a.addHost(admin, s2, "app-2")
+	want(t, a.do("POST", "/api/groups/"+itoa(gid)+"/hosts", admin, map[string]any{"add": []int64{mustID(t, id2)}}), http.StatusNoContent)
 
 	rec := a.do("POST", "/api/patch", operator, map[string]any{"mode": "preview", "group_id": gid, "serial": 2})
 	want(t, rec, http.StatusOK)
@@ -188,19 +201,28 @@ func TestPatchPreviewChangesNothing(t *testing.T) {
 		Hosts []struct {
 			Name    string `json:"name"`
 			Changes []struct {
+				Role  string `json:"role"`
 				Title string `json:"title"`
-				Diff  string `json:"diff"`
 			} `json:"changes"`
 		} `json:"hosts"`
+		Commands []struct {
+			Command string `json:"command"`
+		} `json:"commands"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Hosts) != 2 || len(out.Hosts[0].Changes) != 1 || out.Hosts[0].Changes[0].Title != "Install the pending package upgrades" || out.Hosts[0].Changes[0].Diff == "" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Hosts) != 2 {
 		t.Fatalf("preview: %v %s", err, rec.Body.String())
+	}
+	if len(out.Hosts[0].Changes) != 2 || out.Hosts[0].Changes[0].Role != "packages" || out.Hosts[0].Changes[0].Title != "curl: 7.88.1-10+deb12u6 → 7.88.1-10+deb12u8" {
+		t.Fatalf("host 1 changes: %+v", out.Hosts[0].Changes)
+	}
+	if len(out.Hosts[1].Changes) != 0 {
+		t.Fatalf("host 2 expected empty changes, got: %+v", out.Hosts[1].Changes)
 	}
 	if a.exists(".patched-app-1") {
 		t.Error("a preview updated a host")
 	}
-	if log := a.stubLog(); !strings.Contains(log, "args: patch.yml --limit app-1,app-2 --check --diff\n") || !strings.Contains(a.generated("patch.yml"), "  serial: 2\n") {
-		t.Errorf("stub log:\n%s", log)
+	if len(out.Commands) == 0 || !strings.Contains(out.Commands[0].Command, "apt-get -s upgrade") {
+		t.Errorf("commands: %+v", out.Commands)
 	}
 }
 

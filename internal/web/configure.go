@@ -196,9 +196,10 @@ func (s *Server) planAnswer(w http.ResponseWriter, ts targetSet) {
 // ------------------------------------------------------------------ preview
 
 type change struct {
-	Role  string `json:"role"`
-	Title string `json:"title"`
-	Diff  string `json:"diff,omitempty"`
+	Role      string `json:"role"`
+	Title     string `json:"title"`
+	Diff      string `json:"diff,omitempty"`
+	DiffLabel string `json:"diff_label,omitempty"`
 }
 
 type problem struct {
