@@ -260,7 +260,7 @@ func migrate(db *sql.DB) error {
 	}
 	if applied > len(migrations) {
 		// Going back would run old code against tables it does not know.
-		return fmt.Errorf("the database is at schema version %d, but this infra-manager only knows %d: it was made by a newer version", applied, len(migrations))
+		return fmt.Errorf("the database is at schema version %d, but this infra-node only knows %d: it was made by a newer version", applied, len(migrations))
 	}
 
 	for i := applied; i < len(migrations); i++ {

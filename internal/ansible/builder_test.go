@@ -240,7 +240,7 @@ func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
 		t.Errorf("all.yml.example missing placeholders:\n%s", files["group_vars/all.yml.example"])
 	}
 	for name, body := range files {
-		for _, forbidden := range []string{"$ANSIBLE_VAULT", "!vault", "secrets/vault_password", "/var/lib/infra-manager", "im_access"} {
+		for _, forbidden := range []string{"$ANSIBLE_VAULT", "!vault", "secrets/vault_password", "/var/lib/infra-node", "im_access"} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("exported file %s contains forbidden %q", name, forbidden)
 			}

@@ -33,7 +33,7 @@
 - name: Write the sshd hardening settings
   ansible.builtin.template:
     src: hardening.conf.j2
-    dest: /etc/ssh/sshd_config.d/10-infra-manager.conf
+    dest: /etc/ssh/sshd_config.d/10-infra-node.conf
     owner: root
     group: root
     mode: "0644"
@@ -43,7 +43,7 @@
 
 - name: Remove the sshd hardening settings
   ansible.builtin.file:
-    path: /etc/ssh/sshd_config.d/10-infra-manager.conf
+    path: /etc/ssh/sshd_config.d/10-infra-node.conf
     state: absent
   when: not ((ssh_disable_root | bool) or (ssh_disable_password | bool))
   notify: Reload sshd

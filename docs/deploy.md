@@ -1,6 +1,6 @@
-# Deploying infra manager on a VPS
+# Deploying infra-node on a VPS
 
-infra manager runs on a small Linux VPS (Debian or Ubuntu, with systemd) as a service, behind Caddy for HTTPS. It listens on `127.0.0.1` only, so Caddy is the one door in from the internet.
+infra-node runs on a small Linux VPS (Debian or Ubuntu, with systemd) as a service, behind Caddy for HTTPS. It listens on `127.0.0.1` only, so Caddy is the one door in from the internet.
 
 You need: a VPS you can log into as root (or with `sudo`), a domain name whose DNS record points at it (`infra.example.com` below), and ports 80 and 443 open. If headnode already runs on that VPS, its Caddy is the one to use: see the note in step 4.
 
@@ -8,17 +8,17 @@ Everything behind the page needs a login (step 3). The session cookie is marked 
 
 ## 1. Get the program onto the VPS
 
-On your computer, in `otherDashboard/infra-manager`, build it for Linux. It is one file with the web page inside:
+On your computer, in `otherDashboard/infra-node`, build it for Linux. It is one file with the web page inside:
 
 ```powershell
 $env:CGO_ENABLED = "0"; $env:GOOS = "linux"; $env:GOARCH = "amd64"
-go build -o bin/infra-manager-linux-amd64 ./cmd/infra-manager
+go build -o bin/infra-node-linux-amd64 ./cmd/infra-node
 ```
 
 (`./scripts/build.sh` does the same for amd64 and arm64 where bash is available.) Then copy it over:
 
 ```powershell
-scp bin/infra-manager-linux-amd64 you@<vps>:/tmp/infra-manager
+scp bin/infra-node-linux-amd64 you@<vps>:/tmp/infra-node
 ```
 
 ## 2. Install the service
@@ -26,46 +26,46 @@ scp bin/infra-manager-linux-amd64 you@<vps>:/tmp/infra-manager
 On the VPS:
 
 ```sh
-chmod +x /tmp/infra-manager
-sudo /tmp/infra-manager service install
+chmod +x /tmp/infra-node
+sudo /tmp/infra-node service install
 ```
 
 It says what it does, in this order:
 
-1. creates the system user `infra-manager` (no login shell, no password),
-2. creates `/var/lib/infra-manager`, mode `0700`, owned by that user,
-3. copies the program to `/usr/local/bin/infra-manager`,
-4. writes `/etc/systemd/system/infra-manager.service` (it runs as `infra-manager`, **not root**) and starts it.
+1. creates the system user `infra-node` (no login shell, no password),
+2. creates `/var/lib/infra-node`, mode `0700`, owned by that user,
+3. copies the program to `/usr/local/bin/infra-node`,
+4. writes `/etc/systemd/system/infra-node.service` (it runs as `infra-node`, **not root**) and starts it.
 
-When it ends it says "infra manager is running as a service". The service listens on `127.0.0.1:8095`. Another port: `sudo /tmp/infra-manager service install -listen 127.0.0.1:9000` (and change the Caddy line below to match).
+When it ends it says "infra-node is running as a service". The service listens on `127.0.0.1:8095`. Another port: `sudo /tmp/infra-node service install -listen 127.0.0.1:9000` (and change the Caddy line below to match).
 
 Check it:
 
 ```sh
-systemctl status infra-manager
-ls -ld /var/lib/infra-manager          # drwx------ ... infra-manager infra-manager
+systemctl status infra-node
+ls -ld /var/lib/infra-node          # drwx------ ... infra-node infra-node
 ss -ltn | grep 8095                    # 127.0.0.1:8095, not 0.0.0.0
 curl -s http://127.0.0.1:8095/ | head -3
 ```
 
 ### Updating
 
-Build and copy the new program as in step 1, then run `sudo /tmp/infra-manager service install` again. It replaces the program and restarts the service. The data is not touched, and database changes are applied when the service starts.
+Build and copy the new program as in step 1, then run `sudo /tmp/infra-node service install` again. It replaces the program and restarts the service. The data is not touched, and database changes are applied when the service starts.
 
 ### Removing
 
 ```sh
-sudo infra-manager service uninstall
+sudo infra-node service uninstall
 ```
 
-It stops and removes the service, and leaves the program, the user and `/var/lib/infra-manager` where they are (that folder will hold the keys and secrets, so deleting it is your decision). It prints the one command that removes them too.
+It stops and removes the service, and leaves the program, the user and `/var/lib/infra-node` where they are (that folder will hold the keys and secrets, so deleting it is your decision). It prints the one command that removes them too.
 
 ## 3. Create the first admin
 
 Nobody can log in until there is a user. Create the first admin with the service's own user (not root: the database files would end up owned by root, and the service could not write them). It asks for the password, and shows nothing while you type:
 
 ```sh
-sudo -u infra-manager infra-manager user create --admin ada
+sudo -u infra-node infra-node user create --admin ada
 ```
 
 A password is 10 to 72 characters. Everyone after the first admin is created on the **Users** page.
@@ -133,8 +133,8 @@ terraform version
 Check that the service user can run both (they are on its `PATH`):
 
 ```sh
-sudo -u infra-manager ansible --version
-sudo -u infra-manager terraform version
+sudo -u infra-node ansible --version
+sudo -u infra-node terraform version
 ```
 
 The VPS must also be able to reach the Proxmox API (port 8006) and your hosts over SSH (port 22). That is for IM2 and IM7: a firewall or a VPN between the VPS and your lab is something to sort out before them.
@@ -148,7 +148,7 @@ The VPS must be able to reach the host's SSH port (22 by default). On the host y
 
 If you would rather not give the dashboard a password at all, choose **I added the key myself**: the dialog shows one line to run on the host (the same line is on **Settings**), then press Add host.
 
-The first time a host is added, the dashboard saves its SSH host key (trust on first use), in `/var/lib/infra-manager/keys/known_hosts`. If the host is reinstalled, its key changes, and the dashboard refuses to connect until an admin has looked at the new key and chosen **Trust the new key** (row menu ⋯). A reinstalled host has also lost the dashboard's login key: after trusting, **Edit** the host and give its password to install the key again.
+The first time a host is added, the dashboard saves its SSH host key (trust on first use), in `/var/lib/infra-node/keys/known_hosts`. If the host is reinstalled, its key changes, and the dashboard refuses to connect until an admin has looked at the new key and chosen **Trust the new key** (row menu ⋯). A reinstalled host has also lost the dashboard's login key: after trusting, **Edit** the host and give its password to install the key again.
 
 **Remove** forgets the host, and (ticked by default) takes the dashboard's key, and the sudo rule it wrote if any, off the host.
 
@@ -169,7 +169,7 @@ The **Overview** page counts hosts online, with failed services, with updates wa
 As the service user, you can run the same thing by hand, which is how to learn Ansible:
 
 ```sh
-sudo -u infra-manager env ANSIBLE_CONFIG=/var/lib/infra-manager/ansible/ansible.cfg ansible web -m ping
+sudo -u infra-node env ANSIBLE_CONFIG=/var/lib/infra-node/ansible/ansible.cfg ansible web -m ping
 ```
 
 ## 9. Configure hosts with profiles
@@ -184,11 +184,11 @@ Then, from the same menu:
 
 The Hosts page shows each host's state: *never applied*, *applied*, *failed*, or *changes waiting* (its profile changed since it was applied). The Overview counts the failing and the waiting.
 
-The roles need the Ansible collection `community.general` (for ufw). The Debian and Ubuntu package `ansible` includes it; with only `ansible-core`, run `sudo -u infra-manager ansible-galaxy collection install community.general`. To check the generated playbook by hand:
+The roles need the Ansible collection `community.general` (for ufw). The Debian and Ubuntu package `ansible` includes it; with only `ansible-core`, run `sudo -u infra-node ansible-galaxy collection install community.general`. To check the generated playbook by hand:
 
 ```sh
-cd /var/lib/infra-manager/ansible
-sudo -u infra-manager env ANSIBLE_CONFIG=$PWD/ansible.cfg ansible-playbook site.yml --syntax-check
+cd /var/lib/infra-node/ansible
+sudo -u infra-node env ANSIBLE_CONFIG=$PWD/ansible.cfg ansible-playbook site.yml --syntax-check
 ```
 
 **SSH hardening** turns off root login and password login. It is applied only to a host the dashboard has just logged in to with its key, and never turns off root login on a host the dashboard logs in to as root: to harden such a host, first apply the **users** role (a user with your key and sudo), then **Edit** the host to log in as that user. Keep a second way in (a console) the first time you try it on a machine you care about.
@@ -199,8 +199,8 @@ On a **Proxmox LXC container**, ufw may not start (it needs iptables), and Docke
 
 - **Rolling:** the Apply dialog has **Rolling** (all at once, one at a time, 2, 3, 5, 10). A rolling run stops after the batch in which a host fails; the hosts after it show *Not reached* and are left exactly as they were.
 - **Update packages…** (row ⋯ of a group or a host): `apt update`, then a safe upgrade, one host at a time by default. **Preview first…** is a dry run. Afterwards the recap lists the hosts that need a reboot, with **Reboot one by one…**: each host must answer again before the next is touched, and it stops at the first one that does not come back.
-- **Access** (admin): **Add a key** (name + the public key line), **Where it may log in…** (groups and single hosts), then **Preview…** and **Apply…**. Granting changes no host until Apply. **Revoke everywhere…** takes one key off every host it was put on. The playbook uses `ansible.posix.authorized_key` (in the Debian and Ubuntu `ansible` package; with only `ansible-core`: `sudo -u infra-manager ansible-galaxy collection install ansible.posix`).
-- **Secrets** (admin) need `ansible-vault` (part of the `ansible` package). A value is typed once and can never be shown again. Use one in a role's setting (the nginx proxy token) or write `secret:name` as a variable's value. The vault password is made in `/var/lib/infra-manager/secrets/vault_password` (`0600`): back it up with the data folder, because without it the stored secrets cannot be read.
+- **Access** (admin): **Add a key** (name + the public key line), **Where it may log in…** (groups and single hosts), then **Preview…** and **Apply…**. Granting changes no host until Apply. **Revoke everywhere…** takes one key off every host it was put on. The playbook uses `ansible.posix.authorized_key` (in the Debian and Ubuntu `ansible` package; with only `ansible-core`: `sudo -u infra-node ansible-galaxy collection install ansible.posix`).
+- **Secrets** (admin) need `ansible-vault` (part of the `ansible` package). A value is typed once and can never be shown again. Use one in a role's setting (the nginx proxy token) or write `secret:name` as a variable's value. The vault password is made in `/var/lib/infra-node/secrets/vault_password` (`0600`): back it up with the data folder, because without it the stored secrets cannot be read.
 - **Playbooks** (admin): compose ordered idempotent tasks with **New playbook (Builder)** (7 curated task blocks with live YAML preview, automatic `no_log: true` when using secrets, and guardrail warnings) or write raw YAML with **New raw YAML**. Every playbook is checked with `ansible-playbook --syntax-check` before saving, **Run on…** gives a Preview first, and **Export .zip** downloads a portable bundle (`README.md`, `ansible.cfg`, `inventory.ini`, `playbooks/<name>.yml`, and secret placeholders).
 
 ## 11. Proxmox and Terraform (Machines)
@@ -219,40 +219,40 @@ On a **Proxmox LXC container**, ufw may not start (it needs iptables), and Docke
 To inspect the generated Terraform files by hand (never edit them, the dashboard overwrites them on the next plan):
 
 ```sh
-ls -la /var/lib/infra-manager/terraform
-ls -l /var/lib/infra-manager/secrets/proxmox.tfvars.json   # -rw------- infra-manager
+ls -la /var/lib/infra-node/terraform
+ls -l /var/lib/infra-node/secrets/proxmox.tfvars.json   # -rw------- infra-node
 ```
 
 ## Checklist
 
-- [ ] `systemctl status infra-manager` says `active (running)`, and the process runs as `infra-manager`: `ps -o user= -p $(systemctl show -p MainPID --value infra-manager)`.
-- [ ] `ls -ld /var/lib/infra-manager` shows `drwx------ ... infra-manager infra-manager`.
+- [ ] `systemctl status infra-node` says `active (running)`, and the process runs as `infra-node`: `ps -o user= -p $(systemctl show -p MainPID --value infra-node)`.
+- [ ] `ls -ld /var/lib/infra-node` shows `drwx------ ... infra-node infra-node`.
 - [ ] `ss -ltn` shows port 8095 on `127.0.0.1` only. The firewall allows only 22, 80 and 443.
 - [ ] `https://infra.example.com` shows the login page, and `http://` redirects to it.
 - [ ] Without logging in, `curl -s -o /dev/null -w '%{http_code}\n' https://infra.example.com/api/users` prints `401`.
 - [ ] You can log in as the admin, and **Audit log** shows the login.
 - [ ] `ansible --version` and `terraform version` work for the service user.
-- [ ] `ls -l /var/lib/infra-manager/keys` shows `id_ed25519` as `-rw-------`, owned by `infra-manager`, and **Settings** shows the public key.
-- [ ] After adding a host with a password: `sudo grep -r 'THE PASSWORD' /var/lib/infra-manager` finds nothing (use a space before the command, or `HISTCONTROL=ignorespace`, so the password does not land in your shell history).
-- [ ] On the host, `grep -c infra-manager ~/.ssh/authorized_keys` prints `1`, also after adding it a second time.
+- [ ] `ls -l /var/lib/infra-node/keys` shows `id_ed25519` as `-rw-------`, owned by `infra-node`, and **Settings** shows the public key.
+- [ ] After adding a host with a password: `sudo grep -r 'THE PASSWORD' /var/lib/infra-node` finds nothing (use a space before the command, or `HISTCONTROL=ignorespace`, so the password does not land in your shell history).
+- [ ] On the host, `grep -c infra-node ~/.ssh/authorized_keys` prints `1`, also after adding it a second time.
 - [ ] Two hosts in the group `web` both answer **Ping with Ansible**, green. **Groups → Preview code…** shows the inventory with both under `[web]`, and changing a group variable changes `group_vars/web.yml`.
 - [ ] Group `web` with the profile base + nginx + firewall: **Preview** lists the changes, **Apply** succeeds, `curl http://web-1` answers, **Check again** says *Idempotent ✓*.
 - [ ] SSH hardening on a host: afterwards the dashboard still shows it *Online* and **Ping with Ansible** is green.
 - [ ] Update packages on group `web` with one host made to fail (for example `sudo chmod 000 /var/lib/dpkg/lock-frontend` on the second): the first host is updated, the failing one is *Failed*, the rest say *Not reached* and were not touched.
 - [ ] Access: add your own second key, give it group `web`, Apply: `grep -c 'that key' ~/.ssh/authorized_keys` prints `1` on every `web` host and you can log in with it. **Revoke everywhere**: it prints `0` on all of them, and the dashboard still logs in.
-- [ ] Secrets: add one, use it in nginx's proxy token, Apply; then `sudo grep -r 'THE VALUE' /var/lib/infra-manager` finds nothing, and the History page does not show it.
-- [ ] Proxmox: after saving the API token secret, `sudo grep -r 'THE TOKEN SECRET' /var/lib/infra-manager/infra-manager.db /var/lib/infra-manager/terraform /var/lib/infra-manager/ansible` finds nothing; only `/var/lib/infra-manager/secrets/proxmox.tfvars.json` (`-rw-------`) holds it.
+- [ ] Secrets: add one, use it in nginx's proxy token, Apply; then `sudo grep -r 'THE VALUE' /var/lib/infra-node` finds nothing, and the History page does not show it.
+- [ ] Proxmox: after saving the API token secret, `sudo grep -r 'THE TOKEN SECRET' /var/lib/infra-node/infra-node.db /var/lib/infra-node/terraform /var/lib/infra-node/ansible` finds nothing; only `/var/lib/infra-node/secrets/proxmox.tfvars.json` (`-rw-------`) holds it.
 - [ ] Machines: create `web-1` and `web-2` in group `web` (with `base` + `nginx`), Review and Apply -> both become *Online* hosts, configured, with nginx answering. Resize `web-1`'s RAM -> Review says "will be changed in place". Remove `web-2` -> destroys only `web-2` and removes its host.
 - [ ] Shut a host down: its row says *Offline* within two minutes. Start it: *Online* again.
 - [ ] A viewer sees no action buttons on Hosts, and `fetch('/api/hosts/1/restart', {method: 'POST'})` in their browser console answers 403.
-- [ ] Backups: the whole `/var/lib/infra-manager` folder is the data. The database is in WAL mode, so stop the service for a moment before copying it (`systemctl stop infra-manager`).
+- [ ] Backups: the whole `/var/lib/infra-node` folder is the data. The database is in WAL mode, so stop the service for a moment before copying it (`systemctl stop infra-node`).
 
 ## If something does not work
 
 - **"this needs root"**: put `sudo` in front.
-- **"the service did not stay up"**: `journalctl -u infra-manager -n 30` says why. A common cause is another program already using the port: change it with `-listen`.
-- **`status=217/USER`** in the log: the user `infra-manager` does not exist. Run `service install` again.
-- **"unable to open database file"**: the data folder belongs to someone else (a test run of `serve` as root, say). `service install` fixes the owner; so does `sudo chown -R infra-manager:infra-manager /var/lib/infra-manager`.
+- **"the service did not stay up"**: `journalctl -u infra-node -n 30` says why. A common cause is another program already using the port: change it with `-listen`.
+- **`status=217/USER`** in the log: the user `infra-node` does not exist. Run `service install` again.
+- **"unable to open database file"**: the data folder belongs to someone else (a test run of `serve` as root, say). `service install` fixes the owner; so does `sudo chown -R infra-node:infra-node /var/lib/infra-node`.
 - **Logging in works but you are logged out at once, or the page never leaves the login**: the browser dropped the session cookie because it is `Secure` and the page was opened over plain `http://`. Use the `https://` address. Only `http://127.0.0.1` and `http://localhost` are exempt (Chrome and Firefox).
 - **"Too many failed attempts"**: the limit is per address. The wait grows with each wrong password and is forgotten after an hour without any, or after a right one. A restart of the service also clears it.
 - **Add host says "Nothing answers" or "did not answer in time"**: the VPS cannot reach that address and port. Try `ssh user@address` from the VPS (as yourself).
@@ -263,7 +263,7 @@ ls -l /var/lib/infra-manager/secrets/proxmox.tfvars.json   # -rw------- infra-ma
 - **A host shows "Key refused" or "Host key changed" and is not checked every minute**: broken hosts are looked at every ten minutes on purpose. **Check now** looks at once.
 - **Updates show "Not known"**: the host has no `apt-get` (not Debian or Ubuntu), or has not been counted yet (the first count comes with the first check).
 - **Ansible ping says "Python is missing"**: install `python3` on the host. **"Host key verification failed"**: the host's key is not in the dashboard's known_hosts (it was removed by hand, or the host was added another way): remove the host and add it again.
-- **Ansible ping says "Permission denied (publickey)"** for a host that shows *Online*: the dashboard's own check logs in, and Ansible does not. Look at `ansible.cfg` in **Groups → Preview code…**: `private_key_file` must be the dashboard's key, readable by the service user (`ls -l /var/lib/infra-manager/keys`).
+- **Ansible ping says "Permission denied (publickey)"** for a host that shows *Online*: the dashboard's own check logs in, and Ansible does not. Look at `ansible.cfg` in **Groups → Preview code…**: `private_key_file` must be the dashboard's key, readable by the service user (`ls -l /var/lib/infra-node/keys`).
 - **"Ansible is not installed"**: the sentence shows the install command; the rest of the dashboard works without it.
 - **Preview or Apply says "A role needs an Ansible collection"**: install `community.general` (section 9).
 - **A host is "left out" of an Apply**: the answer lists why (no profile, no sudo, SSH hardening refused). Fix that and apply again.

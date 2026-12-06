@@ -16,7 +16,7 @@ func TestRenderWriteAndReadNeverIncludesSecretsOrState(t *testing.T) {
 		Endpoint:     "https://192.168.5.131:8006",
 		TokenID:      "terraform@pve!infra",
 		Insecure:     true,
-		SSHPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest infra-manager",
+		SSHPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest infra-node",
 		Machines: map[string]MachineSpec{
 			"web-1": {
 				Node: "pve", Cores: 2, Memory: 2048, DiskGB: 16,
@@ -172,7 +172,7 @@ func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
 		Endpoint:     "https://192.168.5.131:8006",
 		TokenID:      "terraform@pve!infra",
 		Insecure:     true,
-		SSHPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest infra-manager",
+		SSHPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest infra-node",
 		Machines: map[string]MachineSpec{
 			"web-ct": {
 				Node: "pve", Cores: 1, Memory: 512, DiskGB: 8,

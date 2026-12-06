@@ -20,8 +20,8 @@ func sampleInput() Input {
 			{Name: "web", Hosts: []string{"web-2", "web-1"}, Vars: []Var{{"nginx_port", "80"}, {"domain", "app.example.com"}}},
 			{Name: "empty"},
 		},
-		KeyPath:        "/var/lib/infra-manager/keys/id_ed25519",
-		KnownHostsPath: "/var/lib/infra-manager/keys/known_hosts",
+		KeyPath:        "/var/lib/infra-node/keys/id_ed25519",
+		KnownHostsPath: "/var/lib/infra-node/keys/known_hosts",
 	}
 }
 
@@ -62,9 +62,9 @@ web-2
 
 	cfg := files["ansible.cfg"]
 	for _, want := range []string{
-		"private_key_file = /var/lib/infra-manager/keys/id_ed25519\n",
+		"private_key_file = /var/lib/infra-node/keys/id_ed25519\n",
 		"host_key_checking = True\n",
-		"-o UserKnownHostsFile=/var/lib/infra-manager/keys/known_hosts ",
+		"-o UserKnownHostsFile=/var/lib/infra-node/keys/known_hosts ",
 		"-o StrictHostKeyChecking=yes",
 		"inventory = inventory.ini\n",
 	} {
@@ -323,7 +323,7 @@ func TestReadListsTheFilesInTheOrderOfReading(t *testing.T) {
 }
 
 func TestRunnerCommands(t *testing.T) {
-	r := NewRunner("/var/lib/infra-manager/ansible")
+	r := NewRunner("/var/lib/infra-node/ansible")
 	c, err := r.PingCmd("web")
 	if err != nil {
 		t.Fatal(err)

@@ -99,7 +99,7 @@ func TestAccessIsInTheHostVarsAndTheAccessPlaybook(t *testing.T) {
 
 func TestSecretsAreWrittenAsVaultValuesAndTheirNamesAreChecked(t *testing.T) {
 	in := sampleInput()
-	in.VaultPasswordPath = "/var/lib/infra-manager/secrets/vault_password"
+	in.VaultPasswordPath = "/var/lib/infra-node/secrets/vault_password"
 	in.Secrets = map[string]string{
 		"db_pass":   "$ANSIBLE_VAULT;1.1;AES256\n6162\n6364",
 		"api_token": "$ANSIBLE_VAULT;1.1;AES256\n6566",
@@ -108,7 +108,7 @@ func TestSecretsAreWrittenAsVaultValuesAndTheirNamesAreChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(files["ansible.cfg"], "vault_password_file = /var/lib/infra-manager/secrets/vault_password\n") {
+	if !strings.Contains(files["ansible.cfg"], "vault_password_file = /var/lib/infra-node/secrets/vault_password\n") {
 		t.Errorf("ansible.cfg:\n%s", files["ansible.cfg"])
 	}
 	all := files["group_vars/all.yml"]
@@ -203,9 +203,9 @@ func TestTheVaultPasswordIsMadeOnceAndPrivate(t *testing.T) {
 }
 
 func TestTheValueOfASecretIsNeverOnACommandLine(t *testing.T) {
-	r := NewRunner("/var/lib/infra-manager/ansible")
+	r := NewRunner("/var/lib/infra-node/ansible")
 	const value = "s3cr3t-Value"
-	c, err := r.EncryptCmd("/var/lib/infra-manager/secrets/vault_password", "db_pass", value)
+	c, err := r.EncryptCmd("/var/lib/infra-node/secrets/vault_password", "db_pass", value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestTheValueOfASecretIsNeverOnACommandLine(t *testing.T) {
 	if strings.Contains(shown.Command, value) || strings.Contains(c.Line(), value) {
 		t.Errorf("the value is on the command line: %s", c.Line())
 	}
-	if shown.Command != "ansible-vault encrypt_string --vault-password-file /var/lib/infra-manager/secrets/vault_password --stdin-name secret_db_pass" {
+	if shown.Command != "ansible-vault encrypt_string --vault-password-file /var/lib/infra-node/secrets/vault_password --stdin-name secret_db_pass" {
 		t.Errorf("command: %s", shown.Command)
 	}
 	if c.Stdin != value {
@@ -244,7 +244,7 @@ func TestEncryptDoesNotPassTheValueOnInAnError(t *testing.T) {
 }
 
 func TestPlaybooksTheDashboardMayRun(t *testing.T) {
-	r := NewRunner("/var/lib/infra-manager/ansible")
+	r := NewRunner("/var/lib/infra-node/ansible")
 	for _, ok := range []string{"site.yml", "patch.yml", "access.yml", "custom/tune.yml", "custom/a-b_1.yml"} {
 		c, err := r.PlaybookRun(ok, []string{"web-1"}, "", false)
 		if err != nil || c.Shown().Command != "ansible-playbook "+ok+" --limit web-1" {

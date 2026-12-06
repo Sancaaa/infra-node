@@ -27,19 +27,19 @@ var Version = "0.1.0"
 const (
 	// Where the dashboard keeps everything, and where it listens. They are the
 	// values the systemd unit uses, so `serve` with no flags is the installed one.
-	defaultData   = "/var/lib/infra-manager"
+	defaultData   = "/var/lib/infra-node"
 	defaultListen = "127.0.0.1:8095"
 )
 
-const usage = `infra manager: manage hosts, Ansible and Terraform from a web page.
+const usage = `infra-node: manage hosts, Ansible and Terraform from a web page.
 
 Usage:
-  infra-manager serve [-data DIR] [-listen ADDR]   run the dashboard
-  infra-manager service install [-listen ADDR]     install and start the systemd service (Linux, root)
-  infra-manager service uninstall                  stop and remove the service
-  infra-manager user create --admin [-data DIR] NAME   create the first admin (asks for the password)
-  infra-manager user totp-reset [-data DIR] NAME       reset a user's authenticator and end their sessions
-  infra-manager version
+  infra-node serve [-data DIR] [-listen ADDR]   run the dashboard
+  infra-node service install [-listen ADDR]     install and start the systemd service (Linux, root)
+  infra-node service uninstall                  stop and remove the service
+  infra-node user create --admin [-data DIR] NAME   create the first admin (asks for the password)
+  infra-node user totp-reset [-data DIR] NAME       reset a user's authenticator and end their sessions
+  infra-node version
 
 Defaults: -data ` + defaultData + `  -listen ` + defaultListen + `
 `
@@ -67,7 +67,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "infra-manager: %v\n", err)
+		fmt.Fprintf(os.Stderr, "infra-node: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -122,7 +122,7 @@ func serve(args []string) error {
 	go app.RunMonitor(monitorCtx)
 
 	if n, err := store.CountUsers(db); err == nil && n == 0 {
-		slog.Warn("there are no users yet, so nobody can log in. Create the first admin with: infra-manager user create --admin NAME")
+		slog.Warn("there are no users yet, so nobody can log in. Create the first admin with: infra-node user create --admin NAME")
 	}
 
 	// Listen before saying so, so "address already in use" is the error, not a
@@ -138,7 +138,7 @@ func serve(args []string) error {
 		// for minutes.
 	}
 
-	slog.Info("infra manager started", "version", Version, "listen", *listen, "data", *dataDir)
+	slog.Info("infra-node started", "version", Version, "listen", *listen, "data", *dataDir)
 	if !loopback {
 		slog.Warn("listening on an address other than this machine's own: the connection is not encrypted, so passwords and sessions would cross the network in clear text, " +
 			"and the session cookie is marked Secure, so a browser will not keep it over plain HTTP. " +

@@ -57,11 +57,15 @@ install -m 0440 -o root -g root "$tmp" "$2"
 // any file in sudoers.d with a dot in its name, so the dots of a user name
 // ("john.doe") become underscores, or the rule would be silently ignored.
 func sudoersPath(user string) string {
+	return "/etc/sudoers.d/infra-node-" + strings.ReplaceAll(user, ".", "_")
+}
+
+func legacySudoersPath(user string) string {
 	return "/etc/sudoers.d/infra-manager-" + strings.ReplaceAll(user, ".", "_")
 }
 
 func sudoersText(user string) string {
-	return "# Written by infra-manager: lets the dashboard run commands as root on this host.\n" +
+	return "# Written by infra-node: lets the dashboard run commands as root on this host.\n" +
 		user + " ALL=(ALL) NOPASSWD:ALL"
 }
 
@@ -273,7 +277,7 @@ func (r *Remote) RemoveKey(t Target, removeSudoers bool) error {
 
 	// The sudo rule first: removing it needs sudo, and the rule is what gives it.
 	if removeSudoers && t.User != "root" {
-		out, err := c.runRaw("sudo -n rm -f -- "+ShellQuote(sudoersPath(t.User)), "")
+		out, err := c.runRaw("sudo -n rm -f -- "+ShellQuote(sudoersPath(t.User))+" "+ShellQuote(legacySudoersPath(t.User)), "")
 		if err != nil {
 			return err
 		}

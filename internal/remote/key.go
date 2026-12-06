@@ -21,7 +21,7 @@ import (
 // keyComment is written after the public key, so a person reading a host's
 // authorized_keys can tell whose key it is. Nothing relies on it: a key is
 // found by its text, and a comment can be edited by anyone.
-const keyComment = "infra-manager"
+const keyComment = "infra-node"
 
 // Remote holds the dashboard's identity: the key that logs in to every host,
 // and the file of host keys it trusts.

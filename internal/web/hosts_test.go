@@ -50,7 +50,7 @@ func hostID(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return strconv.FormatInt(out.Host.ID, 10)
 }
 
-// "grep -r <that password> /var/lib/infra-manager finds nothing", and the logs,
+// "grep -r <that password> /var/lib/infra-node finds nothing", and the logs,
 // History and every answer are as clean.
 func TestThePasswordOfAddHostIsNowhere(t *testing.T) {
 	logs := capturedLogs(t)

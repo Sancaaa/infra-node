@@ -232,7 +232,7 @@ function codeBlock(text) {
 // bottom of the sidebar is off by default, and when it is on, an action's result
 // shows the command that ran. A per-browser preference, so localStorage (which
 // may be unavailable, hence the try).
-const COMMANDS_KEY = 'infra-manager-commands';
+const COMMANDS_KEY = 'infra-node-commands';
 let showCommands = false;
 try { showCommands = localStorage.getItem(COMMANDS_KEY) === 'on'; } catch (err) { /* keep the default */ }
 
@@ -834,7 +834,7 @@ function sudoOption() {
     node: [
       check(box, 'Let the dashboard use sudo without a password'),
       h('p', { class: 'hint' }, 'Needed to configure the host later. Only done when sudo asks for a password: the dashboard writes ' +
-        '/etc/sudoers.d/infra-manager-<user>, checked with visudo before it is put in place.'),
+        '/etc/sudoers.d/infra-node-<user>, checked with visudo before it is put in place.'),
     ],
   };
 }

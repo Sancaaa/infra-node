@@ -15,7 +15,7 @@ import (
 // (`user totp-reset NAME`).
 func userCommand(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage:\n  infra-manager user create --admin [-data DIR] NAME\n  infra-manager user totp-reset [-data DIR] NAME")
+		return errors.New("usage:\n  infra-node user create --admin [-data DIR] NAME\n  infra-node user totp-reset [-data DIR] NAME")
 	}
 	switch args[0] {
 	case "create":
@@ -23,7 +23,7 @@ func userCommand(args []string) error {
 	case "totp-reset":
 		return userTOTPReset(args[1:])
 	default:
-		return errors.New("usage:\n  infra-manager user create --admin [-data DIR] NAME\n  infra-manager user totp-reset [-data DIR] NAME")
+		return errors.New("usage:\n  infra-node user create --admin [-data DIR] NAME\n  infra-node user totp-reset [-data DIR] NAME")
 	}
 }
 
@@ -34,7 +34,7 @@ func userCreate(args []string) error {
 	flags.Parse(args) // ExitOnError: a bad flag prints the usage and stops
 
 	if flags.NArg() != 1 {
-		return errors.New("give the user name once, after the flags: infra-manager user create --admin NAME")
+		return errors.New("give the user name once, after the flags: infra-node user create --admin NAME")
 	}
 	if !*admin {
 		return errors.New("--admin is required: this command only makes the first admin, and the Users page makes everybody else")
@@ -44,7 +44,7 @@ func userCreate(args []string) error {
 	// service (its own user) cannot write: SQLite creates the -wal and -shm files
 	// with the owner of the process that opens it first.
 	if os.Geteuid() == 0 {
-		return errors.New("do not run this as root. Run it as the service's user:\n  sudo -u infra-manager infra-manager user create --admin " + flags.Arg(0))
+		return errors.New("do not run this as root. Run it as the service's user:\n  sudo -u infra-node infra-node user create --admin " + flags.Arg(0))
 	}
 
 	warning, err := store.PrepareDir(*dataDir)
@@ -79,13 +79,13 @@ func userTOTPReset(args []string) error {
 		return err
 	}
 	if flags.NArg() != 1 {
-		return errors.New("give the user name once, after the flags: infra-manager user totp-reset [-data DIR] NAME")
+		return errors.New("give the user name once, after the flags: infra-node user totp-reset [-data DIR] NAME")
 	}
 
 	// Same non-root safety check as user create: SQLite -wal/-shm files must stay
 	// owned by the service user.
 	if os.Geteuid() == 0 {
-		return errors.New("do not run this as root. Run it as the service's user:\n  sudo -u infra-manager infra-manager user totp-reset " + flags.Arg(0))
+		return errors.New("do not run this as root. Run it as the service's user:\n  sudo -u infra-node infra-node user totp-reset " + flags.Arg(0))
 	}
 
 	dbPath := filepath.Join(*dataDir, store.DBFile)

@@ -118,11 +118,14 @@ func TestChecks(t *testing.T) {
 // sudo ignores a sudoers.d file with a dot in its name, so a rule for "john.doe"
 // would silently do nothing.
 func TestSudoersFileHasNoDot(t *testing.T) {
-	if got := sudoersPath("john.doe"); got != "/etc/sudoers.d/infra-manager-john_doe" {
+	if got := sudoersPath("john.doe"); got != "/etc/sudoers.d/infra-node-john_doe" {
 		t.Errorf("got %s", got)
 	}
-	if got := sudoersPath("deploy"); got != "/etc/sudoers.d/infra-manager-deploy" {
+	if got := sudoersPath("deploy"); got != "/etc/sudoers.d/infra-node-deploy" {
 		t.Errorf("got %s", got)
+	}
+	if got := legacySudoersPath("john.doe"); got != "/etc/sudoers.d/infra-manager-john_doe" {
+		t.Errorf("legacy got %s", got)
 	}
 	if text := sudoersText("john.doe"); !strings.HasSuffix(text, "\njohn.doe ALL=(ALL) NOPASSWD:ALL") {
 		t.Errorf("rule: %q", text)
@@ -209,7 +212,7 @@ func TestOpenMakesTheKeyOnceAndKeepsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(r1.PublicKey(), "ssh-ed25519 ") || !strings.HasSuffix(r1.PublicKey(), " infra-manager") {
+	if !strings.HasPrefix(r1.PublicKey(), "ssh-ed25519 ") || !strings.HasSuffix(r1.PublicKey(), " infra-node") {
 		t.Errorf("public key line: %q", r1.PublicKey())
 	}
 	if !strings.HasPrefix(r1.Fingerprint(), "SHA256:") {

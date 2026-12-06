@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets up (and updates) infra manager on a Linux machine from a git clone.
+# Sets up (and updates) infra-node on a Linux machine from a git clone.
 #
 #   sudo sh start.sh                  build, install and (re)start the service
 #   sudo sh start.sh admin [NAME]     create the first administrator (asks for a password)
@@ -11,16 +11,16 @@
 # To update later:  git pull && sudo sh start.sh
 #
 # What it puts where (the data folder is the only thing to keep):
-#   /usr/local/bin/infra-manager          the server program (with the web UI inside)
-#   /var/lib/infra-manager/               the database, SSH keys, secrets, Ansible & Terraform files
-#   /etc/systemd/system/infra-manager.service
+#   /usr/local/bin/infra-node             the server program (with the web UI inside)
+#   /var/lib/infra-node/                  the database, SSH keys, secrets, Ansible & Terraform files
+#   /etc/systemd/system/infra-node.service
 #
 # It is safe to run again: it rebuilds, replaces the program and restarts. It never
 # touches the database or keys.
 
-BIN=/usr/local/bin/infra-manager
-DATA_DIR=/var/lib/infra-manager
-SERVICE_USER=infra-manager
+BIN=/usr/local/bin/infra-node
+DATA_DIR=/var/lib/infra-node
+SERVICE_USER=infra-node
 LISTEN=127.0.0.1:8095
 # Only needed to start building: Go downloads the exact version go.mod asks for.
 GO_BOOTSTRAP=1.23.4
@@ -40,7 +40,7 @@ export HOME
 # was in when they ran it.
 cd "$(dirname "$0")" || die "cannot enter the project folder"
 ROOT=$(pwd)
-[ -f go.mod ] && [ -d cmd/infra-manager ] || die "$ROOT is not the infra-manager project (no go.mod or cmd/infra-manager)"
+[ -f go.mod ] && [ -d cmd/infra-node ] || die "$ROOT is not the infra-node project (no go.mod or cmd/infra-node)"
 
 # ---------------------------------------------------------------- go
 
@@ -92,18 +92,18 @@ install_all() {
     export CGO_ENABLED
 
     tmp=$(mktemp -d) || die "cannot make a temporary folder"
-    say "Building infra-manager..."
-    if ! go build -trimpath -ldflags "-s -w" -o "$tmp/infra-manager" ./cmd/infra-manager; then
+    say "Building infra-node..."
+    if ! go build -trimpath -ldflags "-s -w" -o "$tmp/infra-node" ./cmd/infra-node; then
         rm -rf "$tmp"
         die "the build failed"
     fi
 
-    # service install creates the system user, /var/lib/infra-manager (0700),
-    # copies the binary atomically to /usr/local/bin/infra-manager, writes the
+    # service install creates the system user, /var/lib/infra-node (0700),
+    # copies the binary atomically to /usr/local/bin/infra-node, writes the
     # systemd unit, and restarts the service.
-    if ! "$tmp/infra-manager" service install -listen "$LISTEN"; then
+    if ! "$tmp/infra-node" service install -listen "$LISTEN"; then
         rm -rf "$tmp"
-        journalctl -u infra-manager -n 20 --no-pager
+        journalctl -u infra-node -n 20 --no-pager
         die "service install failed (the log is above)"
     fi
     rm -rf "$tmp"
@@ -245,7 +245,7 @@ case "${1:-install}" in
     tools)          install_tools ;;
     caddy)          shift; setup_caddy "$@" ;;
     status)
-        systemctl status infra-manager --no-pager || true
+        systemctl status infra-node --no-pager || true
         say ""
         if command -v curl >/dev/null 2>&1; then
             curl -fsS -o /dev/null -w "http://$LISTEN answers with HTTP %{http_code}\n" "http://$LISTEN/" || say "nothing answers on $LISTEN"
@@ -262,7 +262,7 @@ case "${1:-install}" in
             say "terraform : not installed (run: sudo sh start.sh tools)"
         fi
         ;;
-    logs)           exec journalctl -u infra-manager -f ;;
+    logs)           exec journalctl -u infra-node -f ;;
     -h|--help|help) sed -n '2,18p' "$0" ;;
     *)              die "unknown command \"$1\" (try: install, admin, tools, caddy, status, logs)" ;;
 esac

@@ -34,7 +34,7 @@
 - name: Let {{ users_name }} use sudo without a password
   ansible.builtin.copy:
     content: "{{ users_name }} ALL=(ALL) NOPASSWD:ALL\n"
-    dest: "/etc/sudoers.d/90-infra-manager-{{ users_name }}"
+    dest: "/etc/sudoers.d/90-infra-node-{{ users_name }}"
     owner: root
     group: root
     mode: "0440"

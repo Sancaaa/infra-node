@@ -22,7 +22,7 @@
       <!doctype html>
       <title>{{ nginx_domain }}</title>
       <h1>{{ nginx_domain }}</h1>
-      <p>Served by nginx on {{ inventory_hostname }}, set up by infra-manager.</p>
+      <p>Served by nginx on {{ inventory_hostname }}, set up by infra-node.</p>
     dest: "{{ nginx_root }}/index.html"
     mode: "0644"
     force: false

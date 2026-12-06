@@ -36,13 +36,13 @@ func TestCheckListen(t *testing.T) {
 
 // The unit is the part of the installer that decides who the service runs as.
 func TestUnitFileRunsAsItsOwnUser(t *testing.T) {
-	unit := unitFile("/usr/local/bin/infra-manager", "127.0.0.1:8095")
+	unit := unitFile("/usr/local/bin/infra-node", "127.0.0.1:8095")
 
 	for _, want := range []string{
-		"\nUser=infra-manager\n",
-		"\nGroup=infra-manager\n",
-		"\nExecStart=/usr/local/bin/infra-manager serve -data /var/lib/infra-manager -listen 127.0.0.1:8095\n",
-		"\nStateDirectory=infra-manager\n",
+		"\nUser=infra-node\n",
+		"\nGroup=infra-node\n",
+		"\nExecStart=/usr/local/bin/infra-node serve -data /var/lib/infra-node -listen 127.0.0.1:8095\n",
+		"\nStateDirectory=infra-node\n",
 		"\nStateDirectoryMode=0700\n",
 		"\nNoNewPrivileges=true\n",
 	} {

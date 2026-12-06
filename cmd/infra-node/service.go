@@ -19,10 +19,10 @@ import (
 // What `service install` puts on the machine. The data directory name has to
 // match StateDirectory in the unit, which systemd resolves under /var/lib.
 const (
-	serviceName = "infra-manager"
-	serviceUser = "infra-manager"
-	unitPath    = "/etc/systemd/system/infra-manager.service"
-	binaryPath  = "/usr/local/bin/infra-manager"
+	serviceName = "infra-node"
+	serviceUser = "infra-node"
+	unitPath    = "/etc/systemd/system/infra-node.service"
+	binaryPath  = "/usr/local/bin/infra-node"
 	serviceData = "/var/lib/" + serviceName
 )
 
@@ -48,9 +48,9 @@ func service(args []string) error {
 // uses (deploy/headnode.service); later milestones must check that what they
 // add (ssh, ansible, terraform) still works under them.
 func unitFile(binary, listen string) string {
-	return fmt.Sprintf(`# infra manager, as a systemd service. Written by "infra-manager service install".
+	return fmt.Sprintf(`# infra-node, as a systemd service. Written by "infra-node service install".
 [Unit]
-Description=infra manager (web dashboard for hosts, Ansible and Terraform)
+Description=infra-node (web dashboard for hosts, Ansible and Terraform)
 After=network-online.target
 Wants=network-online.target
 
@@ -156,7 +156,7 @@ func installService(listen string) error {
 	}
 
 	fmt.Println()
-	fmt.Println("infra manager is running as a service.")
+	fmt.Println("infra-node is running as a service.")
 	fmt.Printf("  listens on : %s (this machine only)\n", listen)
 	fmt.Printf("  status     : systemctl status %s\n", serviceName)
 	fmt.Printf("  log        : journalctl -u %s -f\n", serviceName)

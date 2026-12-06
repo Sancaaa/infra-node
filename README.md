@@ -3,7 +3,7 @@
 Self-hosted infrastructure management dashboard in Go backed by **Terraform**, **Ansible**, and **Proxmox VE**. Instead of editing inventories or HCL folders by hand, you manage hosts, groups, role profiles, secrets, and Proxmox LXC containers & QEMU VMs through the UI—the server keeps canonical state in SQLite and generates `ansible/` and `terraform/` files atomically before every run.
 
 ```
-Browser ──HTTPS + POST SSE──► Caddy ──HTTP──► infra-manager (SQLite) ──► terraform / ansible / Go SSH ──► Proxmox VE & Debian/Ubuntu Hosts
+Browser ──HTTPS + POST SSE──► Caddy ──HTTP──► infra-node (SQLite) ──► terraform / ansible / Go SSH ──► Proxmox VE & Debian/Ubuntu Hosts
 ```
 
 Ships as a single static `CGO_ENABLED=0` Go binary with an embedded zero-build web UI, running as a hardened non-root systemd service behind Caddy.
@@ -42,7 +42,7 @@ Permissions are enforced centrally in `internal/web/permissions.go` (`can(user, 
   - Proxmox API token secrets live only in `<data>/secrets/proxmox.tfvars.json` (`0600`), endpoints require `https://`, and changing the endpoint requires re-entering the token secret.
   - Streaming SSE output and logs pass through a line-buffered secret scrubber.
 - **SSH & command safety**: Control-plane `id_ed25519` (`0600`) and shared OpenSSH `known_hosts` (`0600`) enforce strict host-key checking for both Go SSH and Ansible. Local CLIs (`terraform`, `ansible*`) always receive discrete argv slices (never `sh -c`), remote SSH arguments are validated and shell-quoted, and custom playbooks reject control-plane execution (`local_action`, `delegate_to: localhost`, `connection: local`, `lookup`/`query` file/env/pipe calls, `vars_files`, `add_host`).
-- **Hardened service**: Runs as dedicated non-root user `infra-manager` (`StateDirectoryMode=0700`, `ProtectSystem=strict`, `NoNewPrivileges=true`, `PrivateTmp=true`).
+- **Hardened service**: Runs as dedicated non-root user `infra-node` (`StateDirectoryMode=0700`, `ProtectSystem=strict`, `NoNewPrivileges=true`, `PrivateTmp=true`).
 
 ## Quick Start
 
@@ -53,8 +53,8 @@ Requirements: Go 1.27+ (`CGO_ENABLED=0` supported). For running Ansible/Terrafor
 ```sh
 go vet ./...
 go test ./...
-go run ./cmd/infra-manager user create --admin -data ./data admin
-go run ./cmd/infra-manager serve -data ./data -listen 127.0.0.1:8095
+go run ./cmd/infra-node user create --admin -data ./data admin
+go run ./cmd/infra-node serve -data ./data -listen 127.0.0.1:8095
 ```
 
 Open `http://127.0.0.1:8095` and sign in (browsers accept `Secure` cookies on `127.0.0.1` and `localhost`).
@@ -62,12 +62,12 @@ Open `http://127.0.0.1:8095` and sign in (browsers accept `Secure` cookies on `1
 ### CLI commands
 
 ```sh
-infra-manager serve [-data DIR] [-listen ADDR]         # defaults: /var/lib/infra-manager, 127.0.0.1:8095
-infra-manager service install [-listen ADDR]           # install and start systemd unit (Linux, root)
-infra-manager service uninstall                        # stop and remove systemd unit
-infra-manager user create --admin [-data DIR] <name>   # create initial admin (run as service user on VPS)
-infra-manager user totp-reset [-data DIR] <name>       # reset a user's TOTP authenticator and revoke sessions
-infra-manager version
+infra-node serve [-data DIR] [-listen ADDR]         # defaults: /var/lib/infra-node, 127.0.0.1:8095
+infra-node service install [-listen ADDR]           # install and start systemd unit (Linux, root)
+infra-node service uninstall                        # stop and remove systemd unit
+infra-node user create --admin [-data DIR] <name>   # create initial admin (run as service user on VPS)
+infra-node user totp-reset [-data DIR] <name>       # reset a user's TOTP authenticator and revoke sessions
+infra-node version
 ```
 
 ### VPS deployment
@@ -77,7 +77,7 @@ Deploy behind Caddy for automatic HTTPS using `start.sh` (`sudo sh start.sh`, `s
 ## Project Layout & Stack
 
 ```
-cmd/infra-manager/   CLI entrypoint, systemd installer, listen validation, tty password reader
+cmd/infra-node/      CLI entrypoint, systemd installer, listen validation, tty password reader
 internal/store/      SQLite DB (16 tables, 32 migrations) for users, sessions, hosts, profiles, playbooks, machines, history
 internal/web/        HTTP handlers, RBAC permissions, auth, rate limiter, POST SSE streaming, background monitor
 internal/remote/     Go SSH client, TOFU known_hosts, enrollment, health probes, quick actions, SSH test server

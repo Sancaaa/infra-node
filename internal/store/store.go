@@ -14,7 +14,7 @@ import (
 )
 
 // DBFile is the database's name inside the data directory.
-const DBFile = "infra-manager.db"
+const DBFile = "infra-node.db"
 
 // PrepareDir makes sure the data directory exists and is private. Later it
 // holds the SSH key that opens every managed host, the Proxmox token and the

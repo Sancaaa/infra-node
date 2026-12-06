@@ -10,7 +10,7 @@ rm -f bin/*
 
 build() {
   echo ">>> $1/$2"
-  CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -ldflags="-s -w" -o "bin/infra-manager-$1-$2" ./cmd/infra-manager
+  CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -ldflags="-s -w" -o "bin/infra-node-$1-$2" ./cmd/infra-node
 }
 
 build linux amd64   # a normal VPS

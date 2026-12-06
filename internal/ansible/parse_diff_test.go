@@ -22,7 +22,7 @@ TASK [nginx : Write the nginx site /etc/nginx/sites-available/app] *************
 --- before
 +++ after: /root/.ansible/tmp/ansible-local-1/tmpabc/site.conf.j2
 @@ -0,0 +1,5 @@
-+# Written by infra-manager.
++# Written by infra-node.
 +server {
 +    listen 80;
 +}
@@ -124,7 +124,7 @@ func TestExplainKnowsTheRolesProblems(t *testing.T) {
 }
 
 func TestPlaybookCommand(t *testing.T) {
-	r := NewRunner("/var/lib/infra-manager/ansible")
+	r := NewRunner("/var/lib/infra-node/ansible")
 	c, err := r.PlaybookCmd([]string{"web-1", "web-2"}, "", true)
 	if err != nil {
 		t.Fatal(err)
