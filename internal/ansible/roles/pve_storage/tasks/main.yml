@@ -62,6 +62,7 @@
   when:
     - pve_storage_id | length > 0
     - pve_st_has_block
-    - ((pve_st_cfg_raw.content | default('') | b64decode) is not search('(?ms)^\\S+: ' + (pve_storage_id | regex_escape) + '\\n(?:\\t.*\\n)*\\tcontent ' + (pve_st_content_csv | regex_escape) + '$'))
+    - >-
+      ((pve_st_cfg_raw.content | default('') | b64decode) is not search('(?ms)^\\S+: ' + (pve_storage_id | regex_escape) + '\\n(?:\\t.*\\n)*\\tcontent ' + (pve_st_content_csv | regex_escape) + '$'))
     - not ansible_check_mode
   changed_when: true
