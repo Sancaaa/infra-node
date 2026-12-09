@@ -354,6 +354,20 @@ var migrations = []string{
 		updated_at      INTEGER NOT NULL,
 		created_at      INTEGER NOT NULL
 	);`,
+
+	// 37 (OD-49 Stage 10): provider-agnostic non-Proxmox targets (Cloudflare, AWS)
+	// and provider_kind binding on Custom Terraform Stacks.
+	`CREATE TABLE provider_targets (
+		id             INTEGER PRIMARY KEY,
+		kind           TEXT    NOT NULL CHECK (kind IN ('cloudflare', 'aws')),
+		name           TEXT    NOT NULL UNIQUE,
+		config_json    TEXT    NOT NULL DEFAULT '',
+		discovery_json TEXT    NOT NULL DEFAULT '',
+		defaults_json  TEXT    NOT NULL DEFAULT '',
+		is_default     INTEGER NOT NULL DEFAULT 0,
+		created_at     INTEGER NOT NULL
+	);
+	ALTER TABLE tf_stacks ADD COLUMN provider_kind TEXT NOT NULL DEFAULT 'proxmox' CHECK (provider_kind IN ('proxmox', 'cloudflare', 'aws'));`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

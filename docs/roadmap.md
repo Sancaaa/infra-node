@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), and Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9) are implemented (awaiting owner verification of Stages 6–9).**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), and AST HCL Guardrails & Multi-Provider Target Foundation (OD-49 Stage 10) are implemented (awaiting owner verification of Stages 6–10). Cloudflare DNS and AWS Provisioning (OD-49 Stages 11–12) are planned next.**
 
 ---
 
@@ -79,11 +79,13 @@ One `can(user, action)` function on the server decides. The browser only hides b
 - A secret (a password typed in Add host, the Proxmox token, vault values) is never written to the database, a log, History or an API answer. Tests check this.
 - Commands are off by default (OD-04's redesign stays): no "Ran" blocks under every table.
 
-## Dependencies (approved by the owner, 2026-11-22 / 2026-12-05)
+## Dependencies (approved by the owner, 2026-11-22 / 2026-12-05 / 2026-12-10)
 
 1. **`golang.org/x/crypto`** for SSH (`ssh`) and password hashing (`bcrypt`). k3s manager (OD-01) and headnode already use it.
 2. **`modernc.org/sqlite`** for storage. It is pure Go, so no cgo is needed, and headnode uses the same one. Users, sessions, hosts, groups, History and writes from several requests at once are what a database is for. JSON files with one mutex were the rejected alternative.
-3. **`gopkg.in/yaml.v3`** (approved 2026-12-05) for AST-based Ansible playbook guardrails (`yaml.Node`), shell/raw module detection, and deterministic YAML rendering (`Task Builder`, `vars`, `!vault`) without regex/string fragility.
+3. **`gopkg.in/yaml.v3`** (approved 2026-12-05, OD-44) for AST-based Ansible playbook guardrails (`yaml.Node`), shell/raw module detection, and deterministic YAML rendering (`Task Builder`, `vars`, `!vault`) without regex/string fragility.
+4. **`github.com/hashicorp/hcl/v2`** (approved 2026-12-10, OD-49) for AST-based Terraform HCL guardrails (`hclsyntax`) and formatting (`hclwrite`) on Custom Terraform Stacks — closing string/heredoc template-interpolation bypasses (`${file(...)}`) and enforcing provider-scoped resource rules across Proxmox, Cloudflare, and AWS.
+5. **`github.com/aws/aws-sdk-go-v2`** — modular sub-packages only (`config`, `credentials`, `service/sts`, `service/ec2`, approved 2026-12-10, OD-49) for AWS SigV4 authentication, EC2 XML API discovery/lifecycle, pagination, and retries. *(Cloudflare DNS remains on stdlib `net/http` JSON without `cloudflare-go`.)*
 
 Nothing else without a new approval.
 
@@ -460,6 +462,70 @@ Keeps the sidebar scalable as `infra-node` grows beyond Proxmox (no 1-tab-per-pr
 
 ---
 
+## Multi-Provider Provisioning: AST HCL Guardrails, Cloudflare DNS & AWS (OD-49)
+
+Extends `infra-node`'s OD-47 3-abstraction provisioning model (`Targets / Providers`, `Blueprints`, `Machines / Resources + Stacks + Topology`) beyond Proxmox VE to **Cloudflare DNS** and **AWS**, while upgrading Custom Stack HCL guardrails from regex scanning to official HashiCorp AST validation (`github.com/hashicorp/hcl/v2`) and using modular `aws-sdk-go-v2` only where SigV4/XML complexity justifies a dependency.
+
+### Stage 10 — AST HCL Guardrails (`hashicorp/hcl/v2`) & Multi-Provider Target Foundation
+- [x] **AST HCL Guardrails (`github.com/hashicorp/hcl/v2`, `internal/tf/stacks.go`):**
+  - Replace `scanHCLLexemes()` and regex rules in `CheckTerraformContent` with `hclsyntax.ParseConfig` + `hclsyntax.VisitAll` AST traversal.
+  - Block across all blocks, attributes, locals, and `${...}` template interpolations (strings & heredocs): `provisioner` (including `dynamic "provisioner"`), `provider`, `terraform` (`backend`, `required_providers`), `module` (prevents pulling external modules carrying `local-exec`), host-reading functions (`file`, `filebase64`, `fileset`, `templatefile`, `fileexists`, `dirname`, `abspath`, `pathexpand`), `local_*` / `external_*` resources/data sources, and direct secret variable references.
+  - Enforce provider-scoped resource/data prefixes matching the stack's bound target (`proxmox_*`, `cloudflare_*`, `aws_*`).
+  - Add `FormatHCL` helper via `hclwrite.Format()` for clean HCL previews/formatting.
+- [x] **Provider-Agnostic Target Model & Env-Based Secret Injection (migration #37):**
+  - Add `provider_targets` table (`id`, `kind IN ('cloudflare', 'aws')`, `name UNIQUE`, `config_json`, `discovery_json`, `defaults_json`, `is_default`, `created_at`) while keeping `proxmox_targets` untouched so existing Proxmox targets, machines, and state require zero migration.
+  - Add `provider_kind` (`'proxmox' | 'cloudflare' | 'aws'`, default `'proxmox'`) to `tf_stacks` so each Custom Stack binds cleanly to a Proxmox, Cloudflare, or AWS target.
+  - Extend `tf.Runner` (`internal/tf/runner.go`) with non-logged subprocess `Env []string` injection (`CLOUDFLARE_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`) so non-Proxmox credentials never live in `.tfvars` or `var.*` and cannot be read or output by custom HCL. Ensure `streamSecrets()` scrubs all active provider secrets from SSE logs, errors, and History.
+  - Update **Targets / Providers** sub-tab (`web/static/stacks.js`) to organize Proxmox VE, Cloudflare, and AWS targets under one screen with zero new sidebar items.
+
+**Done when:**
+- Automated tests prove `CheckTerraformContent` rejects `"${file("/etc/passwd")}"`, heredoc `${file(...)}`, `dynamic "provisioner"`, `module` blocks, and cross-provider resource prefixes while accepting valid Proxmox, Cloudflare, and AWS stack HCL.
+- Existing Proxmox targets, machines, and stacks work identically with zero state or DB breakage, and `go test ./...` passes with `CGO_ENABLED=0`.
+
+### Stage 11 — Cloudflare DNS Provisioning (Stdlib `net/http` + Terraform)
+- [ ] **Cloudflare Target & Discovery (`internal/tf/cloudflare.go`, zero new dependencies):**
+  - Store write-only API token in `<data>/secrets/cloudflare-<id>.secret` (`0600`), scrubbed from all responses, logs, Audit entries, and `.zip` exports, and passed to Terraform exclusively via `CLOUDFLARE_API_TOKEN`.
+  - Implement stdlib `net/http` client for `GET /client/v4/user/tokens/verify`, paginated `GET /client/v4/zones`, and `GET /client/v4/zones/{zone_id}/dns_records` (for discovery cache, conflict detection, and Adopt).
+  - Support per-target defaults (`default_zone_id`, `default_ttl`, `default_proxied`) in **Targets / Providers**.
+- [ ] **Cloudflare Custom Terraform Stacks (pinned `cloudflare/cloudflare` v5.x):**
+  - Generate locked `versions.tf` + `provider.tf` (`provider "cloudflare" {}` using env auth) in isolated `<data>/terraform/stacks/<id>/` workspaces with AST `cloudflare_*` prefix guardrails, starter HCL templates, `Validate → Plan → Apply → Drift → Destroy`, 30-deep state backups, and secret-free `.zip` export.
+- [ ] **Guided DNS Records (`dns_records` table, migration #38 + isolated `<data>/terraform/cloudflare/<target_id>/`):**
+  - Generate managed `main.tf` (`for_each = var.dns_records` over `cloudflare_dns_record`) + `dns.auto.tfvars.json` + per-target mutex + 30-deep state backups.
+  - Support record types `A`, `AAAA`, `CNAME`, `TXT`, `MX` (with priority), `ttl` (`1` Auto or `60–86400`), `proxied` (valid on `A`/`AAAA`/`CNAME` only), and `comment`.
+  - Add **Host/Machine IP Picker** on `A`/`AAAA` records to prefill addresses from existing `infra-node` Hosts/Machines alongside manual entry.
+  - Guardrails: per-type value validation, live-zone conflict check before create, warnings on apex (`@`) / `MX` replacement or destruction, and warning when enabling Cloudflare proxy on SSH/non-HTTP subdomains.
+  - Full lifecycle: Create / Edit / Delete (single-use 15-minute saved Plan → Apply), Drift check (`-refresh-only`), Adopt existing Cloudflare record (`import`), and standalone `.zip` export.
+  - Ship UI in a deferred JS module (`web/static/dns.js`, strict CSP, zero `innerHTML`) integrated under the existing Provisioning sub-tabs (`Targets / Providers`, `Blueprints`, and a **DNS** deployed-resources view — zero new sidebar items).
+
+**Done when:**
+- Admin configures a Cloudflare Target, runs **Test / Refresh discovery**, and sees accessible zones.
+- Admin creates `test.<zone> → A <ip>` via the Guided DNS form (with live HCL preview and `Plan → Apply`), updates TTL/proxied in place, detects an out-of-band edit in Cloudflare via **Drift check**, and removes the record cleanly.
+- A Cloudflare Custom Stack runs `Plan → Apply → Destroy` without touching guided DNS state, and the Cloudflare API token never appears in SQLite, API output, SSE streams, Audit log, or `.zip` exports.
+
+### Stage 12 — AWS Provisioning (`aws-sdk-go-v2`: Discovery, Custom Stacks & Guided EC2)
+- [ ] **AWS Target & Discovery (`internal/tf/aws.go` using modular `aws-sdk-go-v2`):**
+  - Add modular `aws-sdk-go-v2` packages (`config`, `credentials`, `service/sts`, `service/ec2`) to `go.mod`.
+  - Store write-only AWS credentials (`access_key_id`, `secret_access_key`, optional `session_token`) in `<data>/secrets/aws-<id>.json` (`0600`), injected into Terraform exclusively via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` env vars and scrubbed from all logs/outputs.
+  - **Test / Refresh discovery:** verify credentials with `sts:GetCallerIdentity` (caching Account ID & IAM ARN) and discover VPCs, Subnets, Security Groups, Key Pairs, and official Debian/Ubuntu/Amazon Linux 2023 AMIs in the target's region via `service/ec2`.
+  - Support per-target defaults & cost controls (`default_vpc_id`, `default_subnet_id`, `default_sg_id`, `default_instance_type`, `allowed_instance_types`, `max_ebs_gb`, `naming_prefix`, `default_tags`).
+- [ ] **AWS Custom Terraform Stacks (pinned `hashicorp/aws` v5.x):**
+  - Generate locked `versions.tf` + `provider.tf` (`provider "aws" { region = var.aws_region }`, env auth, `var.ssh_public_key` available) in isolated `<data>/terraform/stacks/<id>/` workspaces with AST `aws_*` prefix guardrails.
+  - Reuse shared `TF_PLUGIN_CACHE_DIR` and bump `terraform init` timeout to 10 minutes (with clear UI status note for the ~600 MB `hashicorp/aws` binary on first download).
+  - Include starter HCL templates (*EC2 + Security Group + `output "enroll_hosts"`*, *S3 Bucket*, *RDS PostgreSQL*) with full `Validate → Plan → Apply → Drift → Destroy → Enroll Hosts → Export .zip`.
+- [ ] **Guided EC2 Blueprint (`aws_ec2`, migration #39 + isolated `<data>/terraform/aws/<target_id>/`):**
+  - Generate managed `main.tf` (`for_each = var.ec2_instances` over `aws_instance`, managed `aws_key_pair` for `infra-node`'s `id_ed25519.pub`, optional `aws_security_group` or existing SG IDs, optional Elastic IP) + `aws.auto.tfvars.json` + per-target mutex + 30-deep state backups.
+  - Guided form + Live HCL Preview: Target/Region, VPC, Subnet, Instance Type (preset/allowlist), AMI (discovered official AMI or custom `ami-*`), Root EBS `gp3` size, Security Group ingress rules, Public IP toggle, Tags, and Ansible Groups + Auto-configure.
+  - **Cost & Security Guardrails:** enforce `allowed_instance_types` and `max_ebs_gb` (Warn/Block + `acknowledged_warnings`), display explicit cloud billing warnings on paid resources (`aws_instance`, `aws_eip`, `aws_nat_gateway`), and apply `guardrail.public_port_policy` to Security Group rules opening sensitive ports (`22`, `3306`, `5432`, `6379`) to `0.0.0.0/0`.
+  - **Runtime Lifecycle & Auto-Enroll (`service/ec2`):** Start / Stop / Reboot EC2 instances (`ActionOperate`, audited), EBS volume snapshots (`CreateSnapshot` / `DescribeSnapshots` / `DeleteSnapshot`), and automatic post-create enrollment into **Hosts** via `infra-node`'s SSH key + AMI SSH user (`ubuntu` / `admin` / `ec2-user`) with optional Ansible Template Config apply.
+
+**Done when:**
+- Admin configures an AWS Target, runs **Test / Refresh discovery**, and sees AWS Account ID, VPCs, Subnets, Security Groups, and official Debian/Ubuntu AMIs.
+- Admin deploys a `t3.micro` Ubuntu EC2 instance via Guided Blueprint (`Plan → Apply`), sees it auto-enroll into **Hosts** as *online* with an Ansible Template Config applied, and verifies Start/Stop, Drift check, and Remove.
+- Non-allowlisted instance types and `0.0.0.0/0` sensitive Security Group ports trigger Guardrails (`Warn`/`Block` + audited `acknowledged_warnings`).
+- An AWS Custom Stack runs `Plan → Apply → Destroy` cleanly in isolation, and AWS Secret Access Keys never appear in SQLite, API responses, SSE logs, Audit log, or `.zip` exports.
+
+---
+
 ## After the MVP (not scheduled)
 To be chosen later by the owner:
 - ~~**Proxmox itself as a configuration target**~~ Promoted to Stage 5 above.
@@ -470,7 +536,9 @@ To be chosen later by the owner:
 - [x] Working with headnode (OD-23, OD-41): a headnode URL in Settings (OD-34), **Open in headnode** on a host row and Details dialog, `#/hosts?q=` filter with empty-state actions, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only with lowercase name normalization, checked like typed input, sent only by Add host).
 - ~~Proxmox VMs, not only containers.~~ Promoted to OD-43 Stage 2 above.
 - ~~Proxmox snapshots before risky changes.~~ Promoted to Stage 4 above.
-- Other Terraform providers (Cloudflare DNS, a cloud VPS).
+- ~~Other Terraform providers (Cloudflare DNS, a cloud VPS).~~ Cloudflare DNS and AWS promoted to OD-49 Stages 10–12 above.
+- **GCP Provisioning (optional):** follow OD-49's multi-provider pattern (`provider_targets` `kind = 'gcp'`, `GOOGLE_APPLICATION_CREDENTIALS` `0600` env-injected Service Account JSON, `golang.org/x/oauth2` + stdlib `net/http` JSON for discovery, pinned `hashicorp/google` Custom Stacks first, optional Guided GCE VM later).
+- **Additional AWS Guided Blueprints (RDS, S3, VPC, EKS):** covered today via AWS Custom Terraform Stacks (Stage 12); guided forms only if a specific AWS resource becomes a frequent routine workflow.
 - Community roles from Ansible Galaxy.
 - A web terminal (headnode already does this).
 - Building, testing, releasing and deploying app code (OD-25): that is GitHub Actions, started from `factory-node`. `infra-node` configures the machines that code runs on.

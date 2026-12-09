@@ -17,11 +17,19 @@ import (
 // Runner builds the terraform commands that run inside Dir, with arguments
 // passed separately (never through a shell).
 type Runner struct {
-	Bin            string // "terraform" by default
-	Dir            string // <data>/terraform/targets/<id> or stacks/<id>
-	SecretFile     string // <data>/secrets/proxmox-<id>.tfvars.json (0600)
-	PasswordFile   string // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
-	PluginCacheDir string // <data>/terraform/.plugin-cache (optional)
+	Bin            string   // "terraform" by default
+	Dir            string   // <data>/terraform/targets/<id> or stacks/<id>
+	SecretFile     string   // <data>/secrets/proxmox-<id>.tfvars.json (0600, Proxmox only)
+	PasswordFile   string   // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
+	PluginCacheDir string   // <data>/terraform/.plugin-cache (optional)
+	Env            []string // non-logged subprocess env vars (e.g. CLOUDFLARE_API_TOKEN, AWS_*)
+}
+
+func (r Runner) withEnv(cmd run.Command) run.Command {
+	if len(r.Env) > 0 {
+		cmd.Env = append(cmd.Env, r.Env...)
+	}
+	return cmd
 }
 
 func NewRunner(dir, secretFile string) Runner {
@@ -48,39 +56,41 @@ func (r Runner) InitCmd() run.Command {
 		_ = os.MkdirAll(r.PluginCacheDir, 0o700)
 		cmd.Env = append(cmd.Env, "TF_PLUGIN_CACHE_DIR="+r.PluginCacheDir)
 	}
-	return cmd
+	return r.withEnv(cmd)
 }
 
 func (r Runner) ValidateCmd() run.Command {
-	return run.New(r.Dir, r.Bin, "validate", run.Extra("-json"), run.Extra("-no-color"))
+	return r.withEnv(run.New(r.Dir, r.Bin, "validate", run.Extra("-json"), run.Extra("-no-color")))
 }
 
-// PlanCmd builds "terraform plan [extra...] -var-file=<secret> [-var-file=<passwords>] -out=<outPath>".
+// PlanCmd builds "terraform plan [extra...] [-var-file=<secret>] [-var-file=<passwords>] -out=<outPath>".
 // Extra flags are used for -replace=..., -refresh-only, or -state=<backup>.
 func (r Runner) PlanCmd(outPath string, flags ...string) run.Command {
 	args := []any{"plan"}
 	if len(flags) > 0 {
 		args = append(args, flags)
 	}
-	args = append(args, "-var-file="+r.SecretFile)
+	if r.SecretFile != "" {
+		args = append(args, "-var-file="+r.SecretFile)
+	}
 	if r.PasswordFile != "" && HasLXCPasswordsFile(r.PasswordFile) {
 		args = append(args, "-var-file="+r.PasswordFile)
 	}
 	args = append(args, "-out="+outPath, run.Extra("-input=false"), run.Extra("-no-color"))
-	return run.New(r.Dir, r.Bin, args...)
+	return r.withEnv(run.New(r.Dir, r.Bin, args...))
 }
 
 func (r Runner) ShowPlanCmd(planPath string) run.Command {
-	return run.New(r.Dir, r.Bin, "show", run.Extra("-json"), run.Extra("-no-color"), planPath)
+	return r.withEnv(run.New(r.Dir, r.Bin, "show", run.Extra("-json"), run.Extra("-no-color"), planPath))
 }
 
 func (r Runner) ShowStateCmd() run.Command {
-	return run.New(r.Dir, r.Bin, "show", run.Extra("-json"), run.Extra("-no-color"))
+	return r.withEnv(run.New(r.Dir, r.Bin, "show", run.Extra("-json"), run.Extra("-no-color")))
 }
 
 // ApplyCmd builds "terraform apply -input=false -no-color <planPath>".
 func (r Runner) ApplyCmd(planPath string) run.Command {
-	return run.New(r.Dir, r.Bin, "apply", run.Extra("-input=false"), run.Extra("-no-color"), planPath)
+	return r.withEnv(run.New(r.Dir, r.Bin, "apply", run.Extra("-input=false"), run.Extra("-no-color"), planPath))
 }
 
 // ------------------------------------------------------------ state backups

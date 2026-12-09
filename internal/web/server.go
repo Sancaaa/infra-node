@@ -243,6 +243,13 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/proxmox/targets/{id}/default", action: ActionSettings, handle: s.setDefaultProxmoxTarget},
 		{pattern: "POST /api/proxmox/targets/{id}/delete", action: ActionSettings, handle: s.deleteProxmoxTarget},
 
+		// Stage 10 (OD-49): Non-Proxmox provider targets (Cloudflare, AWS).
+		{pattern: "GET /api/providers/targets", action: ActionSettings, handle: s.listProviderTargets},
+		{pattern: "POST /api/providers/targets", action: ActionSettings, handle: s.createProviderTarget},
+		{pattern: "POST /api/providers/targets/{id}", action: ActionSettings, handle: s.updateProviderTarget},
+		{pattern: "POST /api/providers/targets/{id}/default", action: ActionSettings, handle: s.setDefaultProviderTarget},
+		{pattern: "POST /api/providers/targets/{id}/delete", action: ActionSettings, handle: s.deleteProviderTarget},
+
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},
 		{pattern: "POST /api/machines/preview", action: ActionOperate, handle: s.previewMachine},

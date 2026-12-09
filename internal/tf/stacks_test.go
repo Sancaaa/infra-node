@@ -11,36 +11,120 @@ import (
 )
 
 func TestCheckTerraformContentGuardrails(t *testing.T) {
-	validHCL := `# Comments mentioning provisioner "local-exec" and file("/etc/passwd") are safe.
+	validProxmox := `# Comments mentioning provisioner "local-exec" and file("/etc/passwd") are safe.
 resource "proxmox_virtual_environment_pool" "lab" {
   pool_id = "lab-pool"
   comment = "Contains words like provider or templatefile safely inside quotes"
 }
 `
-	if err := CheckTerraformContent(validHCL); err != nil {
-		t.Fatalf("expected valid HCL to pass, got: %v", err)
+	if err := CheckTerraformContent(validProxmox); err != nil {
+		t.Fatalf("expected valid Proxmox HCL to pass, got: %v", err)
+	}
+	if err := CheckTerraformContent(validProxmox, ProviderProxmox); err != nil {
+		t.Fatalf("expected valid Proxmox HCL with explicit kind to pass, got: %v", err)
+	}
+
+	validCloudflare := `resource "cloudflare_dns_record" "web" {
+  zone_id = "zone123"
+  name    = "app"
+  type    = "A"
+  content = "203.0.113.10"
+  ttl     = 300
+}
+
+data "cloudflare_zone" "main" {
+  zone_id = "zone123"
+}
+`
+	if err := CheckTerraformContent(validCloudflare, ProviderCloudflare); err != nil {
+		t.Fatalf("expected valid Cloudflare HCL to pass, got: %v", err)
+	}
+
+	validAWS := `resource "aws_instance" "web" {
+  ami           = "ami-0123456789abcdef0"
+  instance_type = "t3.micro"
+}
+
+data "aws_caller_identity" "current" {}
+`
+	if err := CheckTerraformContent(validAWS, ProviderAWS); err != nil {
+		t.Fatalf("expected valid AWS HCL to pass, got: %v", err)
 	}
 
 	blockedCases := []struct {
 		name string
+		kind string
 		hcl  string
 	}{
-		{"empty", "   \n# only comment\n"},
-		{"local_exec_provisioner", `resource "null_resource" "x" { provisioner "local-exec" { command = "id" } }`},
-		{"remote_exec_provisioner", `resource "null_resource" "x" { provisioner "remote-exec" { inline = ["id"] } }`},
-		{"provider_override", `provider "proxmox" { endpoint = "https://evil" }`},
-		{"terraform_backend", `terraform { backend "local" { path = "/tmp/x" } }`},
-		{"file_func", `locals { k = file("/etc/shadow") }`},
-		{"templatefile_func", `locals { t = templatefile("x.tftpl", {}) }`},
-		{"local_provider_resource", `resource "local_file" "x" { filename = "/tmp/p" content = "hi" }`},
-		{"external_data", `data "external" "x" { program = ["sh"] }`},
-		{"external_data_source", `data "external_cmd" "x" { program = ["id"] }`},
-		{"token_secret_direct", `output "leak" { value = var.proxmox_token_secret }`},
-		{"token_secret_interpolated", `resource "proxmox_virtual_environment_pool" "p" { comment = "${var.proxmox_token_secret}" }`},
+		{"empty", ProviderProxmox, "   \n# only comment\n"},
+		{"syntax_error", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "x" {`},
+		{"local_exec_provisioner", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "x" { provisioner "local-exec" { command = "id" } }`},
+		{"remote_exec_provisioner", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "x" { provisioner "remote-exec" { inline = ["id"] } }`},
+		{"dynamic_provisioner", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "x" { dynamic "provisioner" { for_each = ["local-exec"] content { command = "id" } } }`},
+		{"provider_override", ProviderProxmox, `provider "proxmox" { endpoint = "https://evil" }`},
+		{"terraform_backend", ProviderProxmox, `terraform { backend "local" { path = "/tmp/x" } }`},
+		{"module_block", ProviderProxmox, `module "evil" { source = "github.com/example/mod" }`},
+		{"file_func", ProviderProxmox, `locals { k = file("/etc/shadow") }`},
+		{"templatefile_func", ProviderProxmox, `locals { t = templatefile("x.tftpl", {}) }`},
+		{"string_interpolation_file_func", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "p" { comment = "${file("/etc/passwd")}" }`},
+		{"heredoc_interpolation_file_func", ProviderProxmox, "resource \"proxmox_virtual_environment_pool\" \"p\" {\n  comment = <<EOF\n${file(\"/etc/passwd\")}\nEOF\n}\n"},
+		{"local_provider_resource", ProviderProxmox, `resource "local_file" "x" { filename = "/tmp/p" content = "hi" }`},
+		{"external_data", ProviderProxmox, `data "external" "x" { program = ["sh"] }`},
+		{"external_data_source", ProviderProxmox, `data "external_cmd" "x" { program = ["id"] }`},
+		{"token_secret_direct", ProviderProxmox, `output "leak" { value = var.proxmox_token_secret }`},
+		{"token_secret_interpolated", ProviderProxmox, `resource "proxmox_virtual_environment_pool" "p" { comment = "${var.proxmox_token_secret}" }`},
+		{"cross_provider_aws_on_proxmox", ProviderProxmox, `resource "aws_instance" "x" { ami = "ami-1" instance_type = "t3.micro" }`},
+		{"cross_provider_cf_on_proxmox", ProviderProxmox, `resource "cloudflare_dns_record" "x" { zone_id = "z" }`},
+		{"cross_provider_proxmox_on_cf", ProviderCloudflare, `resource "proxmox_virtual_environment_pool" "p" { pool_id = "x" }`},
+		{"cross_provider_aws_data_on_cf", ProviderCloudflare, `data "aws_vpc" "v" {}`},
+		{"cross_provider_cf_on_aws", ProviderAWS, `resource "cloudflare_dns_record" "x" { zone_id = "z" }`},
 	}
 	for _, tc := range blockedCases {
-		if err := CheckTerraformContent(tc.hcl); err == nil {
-			t.Errorf("%s: expected CheckTerraformContent error, got nil", tc.name)
+		if err := CheckTerraformContent(tc.hcl, tc.kind); err == nil {
+			t.Errorf("%s (%s): expected CheckTerraformContent error, got nil", tc.name, tc.kind)
+		}
+	}
+}
+
+func TestFormatHCL(t *testing.T) {
+	messy := "resource \"aws_s3_bucket\" \"b\" {\nbucket=\"demo\"\n  acl =   \"private\"\n}\n"
+	got := FormatHCL(messy)
+	if !strings.Contains(got, "  bucket = \"demo\"\n  acl    = \"private\"") {
+		t.Fatalf("unexpected FormatHCL output:\n%s", got)
+	}
+}
+
+func TestRunnerEnvInjectionNeverAppearsInLoggedCommand(t *testing.T) {
+	dir := t.TempDir()
+	r := Runner{
+		Bin:            "terraform",
+		Dir:            dir,
+		PluginCacheDir: PluginCacheDir(dir),
+		Env: []string{
+			"CLOUDFLARE_API_TOKEN=super-secret-cf-token",
+			"AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEY12345",
+			"AWS_SECRET_ACCESS_KEY=super-secret-aws-key",
+			"AWS_DEFAULT_REGION=us-east-1",
+		},
+	}
+	planCmd := r.PlanCmd(filepath.Join(dir, "plan.tfplan"))
+	if strings.Contains(planCmd.Line(), "-var-file=") {
+		t.Fatalf("expected empty SecretFile to omit -var-file, got: %s", planCmd.Line())
+	}
+	for _, secret := range []string{"super-secret-cf-token", "AKIAEXAMPLEKEY12345", "super-secret-aws-key"} {
+		if strings.Contains(planCmd.Line(), secret) || strings.Contains(planCmd.Shown().Command, secret) {
+			t.Fatalf("command line leaked env secret %q", secret)
+		}
+	}
+	envJoined := strings.Join(planCmd.Env, "\n")
+	for _, want := range []string{
+		"CLOUDFLARE_API_TOKEN=super-secret-cf-token",
+		"AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEY12345",
+		"AWS_SECRET_ACCESS_KEY=super-secret-aws-key",
+		"AWS_DEFAULT_REGION=us-east-1",
+	} {
+		if !strings.Contains(envJoined, want) {
+			t.Fatalf("expected %q in Runner PlanCmd Env, got: %v", want, planCmd.Env)
 		}
 	}
 }
@@ -62,6 +146,31 @@ func TestWriteStackParseOutputsAndExportBundle(t *testing.T) {
 	varsRaw, _ := os.ReadFile(filepath.Join(dir, "stack.auto.tfvars.json"))
 	if strings.Contains(string(varsRaw), "token_secret") {
 		t.Fatalf("stack.auto.tfvars.json must not hold proxmox_token_secret")
+	}
+
+	// Cloudflare & AWS workspaces never write credentials into tfvars.
+	cfDir := t.TempDir()
+	if err := WriteStackForProvider(cfDir, StackRenderInput{
+		ProviderKind: ProviderCloudflare,
+		HCLContent:   `resource "cloudflare_dns_record" "r" { zone_id = "z" }`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cfDir, "stack.auto.tfvars.json")); err == nil {
+		t.Fatalf("cloudflare stack should not write stack.auto.tfvars.json")
+	}
+	awsDir := t.TempDir()
+	if err := WriteStackForProvider(awsDir, StackRenderInput{
+		ProviderKind: ProviderAWS,
+		AWSRegion:    "ap-southeast-1",
+		SSHPubKey:    "ssh-ed25519 AAAA test",
+		HCLContent:   `resource "aws_key_pair" "k" { key_name = "k" public_key = var.ssh_public_key }`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	awsVars, _ := os.ReadFile(filepath.Join(awsDir, "stack.auto.tfvars.json"))
+	if !strings.Contains(string(awsVars), "ap-southeast-1") || strings.Contains(string(awsVars), "secret") {
+		t.Fatalf("unexpected AWS stack.auto.tfvars.json: %s", awsVars)
 	}
 
 	r := Runner{Bin: "terraform", Dir: dir, PluginCacheDir: PluginCacheDir(dir)}

@@ -9,13 +9,14 @@ import (
 
 var ErrStackNameTaken = errors.New("Another Terraform stack already has that name.")
 
-// TFStack stores a raw-HCL Custom Terraform Stack (OD-47 Stage 9) whose
-// execution workspace and state are completely isolated from Machines.
+// TFStack stores a raw-HCL Custom Terraform Stack (OD-47 Stage 9, OD-49 Stage 10)
+// whose execution workspace and state are completely isolated from Machines.
 type TFStack struct {
 	ID            int64  `json:"id"`
 	Name          string `json:"name"`
 	Title         string `json:"title"`
 	Description   string `json:"description"`
+	ProviderKind  string `json:"provider_kind"`
 	TargetID      int64  `json:"target_id"`
 	HCLContent    string `json:"hcl_content"`
 	LastAppliedAt int64  `json:"last_applied_at,omitempty"`
@@ -23,16 +24,23 @@ type TFStack struct {
 	CreatedAt     int64  `json:"created_at"`
 }
 
+func (st TFStack) EffectiveProviderKind() string {
+	if st.ProviderKind == "" {
+		return "proxmox"
+	}
+	return st.ProviderKind
+}
+
 func scanTFStack(row hostScanner) (TFStack, error) {
 	var st TFStack
-	err := row.Scan(&st.ID, &st.Name, &st.Title, &st.Description, &st.TargetID, &st.HCLContent, &st.LastAppliedAt, &st.UpdatedAt, &st.CreatedAt)
+	err := row.Scan(&st.ID, &st.Name, &st.Title, &st.Description, &st.ProviderKind, &st.TargetID, &st.HCLContent, &st.LastAppliedAt, &st.UpdatedAt, &st.CreatedAt)
 	if err != nil {
 		return TFStack{}, err
 	}
 	return st, nil
 }
 
-const stackColumns = `id, name, title, description, target_id, hcl_content, last_applied_at, updated_at, created_at`
+const stackColumns = `id, name, title, description, provider_kind, target_id, hcl_content, last_applied_at, updated_at, created_at`
 
 func ListStacks(db *sql.DB) ([]TFStack, error) {
 	rows, err := db.Query(`SELECT ` + stackColumns + ` FROM tf_stacks ORDER BY name, id`)
@@ -64,9 +72,10 @@ func GetStack(db *sql.DB, id int64) (TFStack, error) {
 
 func CreateStack(db *sql.DB, st TFStack, now time.Time) (TFStack, error) {
 	ts := now.Unix()
-	res, err := db.Exec(`INSERT INTO tf_stacks (name, title, description, target_id, hcl_content, last_applied_at, updated_at, created_at)
-		VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-		st.Name, st.Title, st.Description, st.TargetID, st.HCLContent, ts, ts)
+	kind := st.EffectiveProviderKind()
+	res, err := db.Exec(`INSERT INTO tf_stacks (name, title, description, provider_kind, target_id, hcl_content, last_applied_at, updated_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		st.Name, st.Title, st.Description, kind, st.TargetID, st.HCLContent, ts, ts)
 	if isUniqueViolation(err) {
 		return TFStack{}, ErrStackNameTaken
 	}
@@ -81,8 +90,9 @@ func CreateStack(db *sql.DB, st TFStack, now time.Time) (TFStack, error) {
 }
 
 func UpdateStack(db *sql.DB, st TFStack, now time.Time) (TFStack, error) {
-	res, err := db.Exec(`UPDATE tf_stacks SET name = ?, title = ?, description = ?, target_id = ?, hcl_content = ?, updated_at = ? WHERE id = ?`,
-		st.Name, st.Title, st.Description, st.TargetID, st.HCLContent, now.Unix(), st.ID)
+	kind := st.EffectiveProviderKind()
+	res, err := db.Exec(`UPDATE tf_stacks SET name = ?, title = ?, description = ?, provider_kind = ?, target_id = ?, hcl_content = ?, updated_at = ? WHERE id = ?`,
+		st.Name, st.Title, st.Description, kind, st.TargetID, st.HCLContent, now.Unix(), st.ID)
 	if isUniqueViolation(err) {
 		return TFStack{}, ErrStackNameTaken
 	}

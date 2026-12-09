@@ -914,9 +914,9 @@ func scrubSecrets(text string, secrets []string) string {
 	return text
 }
 
-// streamSecrets returns control-plane secrets (all Proxmox target API token
-// secrets and Ansible vault password) that must be scrubbed from live streams,
-// error responses, and History.
+// streamSecrets returns control-plane secrets (all Proxmox, Cloudflare, and
+// AWS target credentials and Ansible vault password) that must be scrubbed from
+// live streams, error responses, and History.
 func (s *Server) streamSecrets() []string {
 	var out []string
 	seen := map[string]bool{}
@@ -945,6 +945,24 @@ func (s *Server) streamSecrets() []string {
 				if pws, err := tf.LoadLXCPasswords(tf.PasswordSecretPathForTarget(s.remote.DataDir(), t.ID)); err == nil {
 					for _, pw := range pws {
 						add(pw)
+					}
+				}
+			}
+		}
+	}
+	if s.remote != nil {
+		if pTargets, err := store.ListProviderTargets(s.db, ""); err == nil {
+			for _, pt := range pTargets {
+				switch pt.Kind {
+				case tf.ProviderCloudflare:
+					if tok, err := tf.LoadCloudflareSecret(tf.CloudflareSecretPath(s.remote.DataDir(), pt.ID)); err == nil {
+						add(tok)
+					}
+				case tf.ProviderAWS:
+					if creds, err := tf.LoadAWSSecrets(tf.AWSSecretPath(s.remote.DataDir(), pt.ID)); err == nil {
+						add(creds.AccessKeyID)
+						add(creds.SecretAccessKey)
+						add(creds.SessionToken)
 					}
 				}
 			}

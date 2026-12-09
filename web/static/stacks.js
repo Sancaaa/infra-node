@@ -19,6 +19,27 @@ resource "proxmox_virtual_environment_pool" "lab_pool" {
 # }
 `;
 
+const CLOUDFLARE_STACK_STARTER_HCL = `# Raw HCL inside this stack runs in its own isolated Terraform state.
+# CLOUDFLARE_API_TOKEN is injected via environment variables (never in .tfvars).
+
+resource "cloudflare_dns_record" "example" {
+  zone_id = "YOUR_ZONE_ID"
+  name    = "app"
+  type    = "A"
+  content = "203.0.113.10"
+  ttl     = 300
+}
+`;
+
+const AWS_STACK_STARTER_HCL = `# Raw HCL inside this stack runs in its own isolated Terraform state.
+# AWS credentials are injected via environment variables; var.aws_region and var.ssh_public_key are provided.
+
+resource "aws_key_pair" "infra_node" {
+  key_name   = "infra-node-key"
+  public_key = var.ssh_public_key
+}
+`;
+
 function provisionSubTabs(activeTab) {
   const items = [
     { id: 'machines', label: 'Machines', show: true },
@@ -39,27 +60,29 @@ function provisionSubTabs(activeTab) {
 }
 
 async function renderTargetsSubTab(container) {
-  const px = await api('GET', '/api/proxmox');
+  const [px, prov] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/providers/targets')]);
   if (!px.ok) {
     container.replaceChildren(
-      pageHead('Provisioning', 'Manage Proxmox targets, discovery, global defaults, blueprints, machines, and custom Terraform stacks.'),
+      pageHead('Targets / Providers', 'Connect Proxmox VE, Cloudflare, and AWS providers with isolated credentials and Terraform workspaces.'),
       provisionSubTabs('targets'),
       notice(px.data.error));
     return;
   }
   const p = px.data || {};
   const targets = p.targets || [];
+  const provTargets = prov.ok ? (prov.data.targets || []) : [];
+  const cfTargets = provTargets.filter((t) => t.kind === 'cloudflare');
+  const awsTargets = provTargets.filter((t) => t.kind === 'aws');
   const tfInfo = p.terraform;
   const reloadTargets = () => route();
 
-  const addTargetBtn = button('Add Proxmox target', 'btn btn-primary', () => proxmoxTargetDialog(null, reloadTargets));
+  const addProxmoxBtn = button('Add Proxmox target', 'btn btn-primary', () => proxmoxTargetDialog(null, reloadTargets));
+  const addCFBtn = button('Add Cloudflare target', 'btn', () => providerTargetDialog('cloudflare', null, reloadTargets));
+  const addAWSBtn = button('Add AWS target', 'btn', () => providerTargetDialog('aws', null, reloadTargets));
   const backupsBtn = targets.length > 0 ? button('State backups…', 'btn', () => stateBackupsDialog(targets)) : null;
 
   const targetsSection = targets.length === 0
-    ? h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No Proxmox targets configured yet'),
-      h('div', {}, 'Add one or more standalone Proxmox VE servers so Terraform can create, resize, and drift-check machines independently.'),
-      addTargetBtn)
+    ? emptyText('No Proxmox VE targets yet. Add a standalone Proxmox VE server for LXC, QEMU VM, and custom stack provisioning.')
     : h('table', {},
       h('thead', {}, h('tr', {}, th('Target'), th('Endpoint', 'col-hide'), th('Discovery'), th('Global defaults', 'col-hide'), th('Machines'), th('', 'col-act'))),
       h('tbody', {}, targets.map((t) => {
@@ -139,13 +162,173 @@ async function renderTargetsSubTab(container) {
           ], 'Actions for ' + t.name)));
       })));
 
+  const renderProviderSection = (kind, list) => {
+    const isAWS = kind === 'aws';
+    if (list.length === 0) {
+      return emptyText(isAWS
+        ? 'No AWS targets yet. Add IAM credentials (stored 0600 and injected via AWS_* env vars) to run AWS Custom Stacks.'
+        : 'No Cloudflare targets yet. Add an API token (stored 0600 and injected via CLOUDFLARE_API_TOKEN) to run Cloudflare Custom Stacks.');
+    }
+    return h('table', {},
+      h('thead', {}, h('tr', {},
+        th('Target'),
+        th(isAWS ? 'Region' : 'Account ID', 'col-hide'),
+        th('Credentials'),
+        th('Stacks'),
+        th('', 'col-act'))),
+      h('tbody', {}, list.map((t) => {
+        const cfg = t.config || {};
+        const meta = isAWS ? (cfg.region || '—') : (cfg.account_id || '—');
+        return h('tr', {},
+          h('td', { class: 'name' }, t.name, t.is_default ? h('span', { class: 'tag' }, 'Default') : null),
+          h('td', { class: 'col-hide mono' }, meta),
+          h('td', {}, dot(t.configured ? 'ok' : 'bad'), t.configured ? 'Configured' : 'Missing secret'),
+          h('td', { class: 'num' }, String(t.stack_count || 0)),
+          h('td', { class: 'col-act' }, rowMenu([
+            { label: 'Edit target…', run: () => providerTargetDialog(kind, t, reloadTargets) },
+            !t.is_default && {
+              label: 'Set as default',
+              run: async () => {
+                const res = await api('POST', '/api/providers/targets/' + t.id + '/default', {});
+                if (!res.ok) { infoDialog('Set default target', notice(res.data.error)); return; }
+                reloadTargets();
+              },
+            },
+            {
+              label: 'Remove target…',
+              danger: true,
+              run: () => {
+                if (t.stack_count > 0) {
+                  infoDialog('Cannot remove ' + t.name, notice('This target is still used by ' + t.stack_count + ' custom Terraform stack(s). Delete those stacks first.'));
+                  return;
+                }
+                openDialog({
+                  title: 'Remove ' + (isAWS ? 'AWS' : 'Cloudflare') + ' target ' + t.name + '?',
+                  submitLabel: 'Remove target',
+                  danger: true,
+                  body: [h('p', {}, 'Deletes target "' + t.name + '" and its 0600 credentials file.')],
+                  onSubmit: async () => {
+                    const msg = await submitting('POST', '/api/providers/targets/' + t.id + '/delete', {});
+                    if (msg) return msg;
+                    reloadTargets();
+                    return null;
+                  },
+                });
+              },
+            },
+          ], 'Actions for ' + t.name)));
+      })));
+  };
+
   container.replaceChildren(...[
-    pageHead('Targets / Providers', 'Connect Proxmox VE servers with isolated token secrets, Terraform workspaces, discovery, and global defaults.', backupsBtn, targets.length > 0 ? addTargetBtn : null),
+    pageHead('Targets / Providers', 'Manage Proxmox VE, Cloudflare, and AWS connections with isolated credentials and Terraform workspaces.', backupsBtn),
     provisionSubTabs('targets'),
     tfInfo && !tfInfo.installed ? notice(tfInfo.hint) : null,
     tfInfo && tfInfo.installed ? h('p', { class: 'sub' }, tfInfo.version) : null,
+    !prov.ok ? notice(prov.data.error) : null,
+    sectionHead('Proxmox VE', 'Hypervisor targets for LXC containers, QEMU VMs, discovery, and custom stacks.', addProxmoxBtn),
     targetsSection,
+    sectionHead('Cloudflare', 'API token targets injected via CLOUDFLARE_API_TOKEN for custom Terraform stacks.', addCFBtn),
+    renderProviderSection('cloudflare', cfTargets),
+    sectionHead('AWS', 'IAM credential targets injected via AWS_* environment variables for custom Terraform stacks.', addAWSBtn),
+    renderProviderSection('aws', awsTargets),
   ].filter(Boolean));
+}
+
+function providerTargetDialog(kind, existing, onSaved) {
+  const isEdit = Boolean(existing && existing.id);
+  const isAWS = kind === 'aws';
+  const cfg = (existing && existing.config) || {};
+  const name = input({
+    type: 'text',
+    value: (existing && existing.name) || '',
+    placeholder: isAWS ? 'aws-prod' : 'cf-main',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+    required: '',
+  });
+  const accountID = !isAWS ? input({
+    type: 'text',
+    value: cfg.account_id || '',
+    placeholder: 'Optional 32-char Cloudflare account ID',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+  }) : null;
+  const apiToken = !isAWS ? input({
+    type: 'password',
+    autocomplete: 'new-password',
+    placeholder: isEdit && existing.has_secret ? 'Leave blank to keep existing token' : 'Cloudflare API token',
+    required: isEdit && existing.has_secret ? null : '',
+  }) : null;
+
+  const region = isAWS ? input({
+    type: 'text',
+    value: cfg.region || 'us-east-1',
+    placeholder: 'us-east-1',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+    required: '',
+  }) : null;
+  const accessKeyID = isAWS ? input({
+    type: 'password',
+    autocomplete: 'off',
+    placeholder: isEdit && existing.has_secret ? 'Leave blank to keep existing Access Key ID' : 'AKIA...',
+    required: isEdit && existing.has_secret ? null : '',
+  }) : null;
+  const secretKey = isAWS ? input({
+    type: 'password',
+    autocomplete: 'new-password',
+    placeholder: isEdit && existing.has_secret ? 'Leave blank to keep existing Secret Key' : 'AWS Secret Access Key',
+    required: isEdit && existing.has_secret ? null : '',
+  }) : null;
+  const sessionToken = isAWS ? input({
+    type: 'password',
+    autocomplete: 'off',
+    placeholder: 'Optional STS session token',
+  }) : null;
+
+  openDialog({
+    title: (isEdit ? 'Edit ' : 'Add ') + (isAWS ? 'AWS' : 'Cloudflare') + ' target',
+    submitLabel: isEdit ? 'Save target' : 'Add target',
+    body: isAWS
+      ? [
+        h('p', { class: 'sub' }, 'Credentials are stored in a 0600 file and injected exclusively via AWS_* subprocess environment variables.'),
+        field('Target slug name', name),
+        field('AWS region', region),
+        field('Access Key ID', accessKeyID),
+        field('Secret Access Key', secretKey),
+        field('Session Token (optional)', sessionToken),
+      ]
+      : [
+        h('p', { class: 'sub' }, 'API tokens are stored in a 0600 file and injected exclusively via CLOUDFLARE_API_TOKEN.'),
+        field('Target slug name', name),
+        field('Account ID (optional)', accountID),
+        field('API Token', apiToken),
+      ],
+    onSubmit: async () => {
+      const payload = isAWS
+        ? {
+          kind: 'aws',
+          name: name.value.trim(),
+          region: region.value.trim(),
+          access_key_id: accessKeyID.value.trim(),
+          secret_access_key: secretKey.value.trim(),
+          session_token: sessionToken.value.trim(),
+        }
+        : {
+          kind: 'cloudflare',
+          name: name.value.trim(),
+          account_id: accountID.value.trim(),
+          api_token: apiToken.value.trim(),
+        };
+      const path = isEdit ? '/api/providers/targets/' + existing.id : '/api/providers/targets';
+      const msg = await submitting('POST', path, payload);
+      if (msg) return msg;
+      if (onSaved) onSaved();
+      else route();
+      return null;
+    },
+  });
 }
 
 async function renderBlueprintsSubTab(container) {
@@ -222,35 +405,46 @@ async function renderTopologySubTab(container) {
 }
 
 async function renderStacksSubTab(container) {
-  const [stRes, pxRes] = await Promise.all([api('GET', '/api/stacks'), api('GET', '/api/proxmox/targets')]);
+  const [stRes, pxRes, provRes] = await Promise.all([
+    api('GET', '/api/stacks'),
+    api('GET', '/api/proxmox/targets'),
+    api('GET', '/api/providers/targets'),
+  ]);
   if (!stRes.ok) {
     container.replaceChildren(pageHead('Custom Terraform Stacks'), provisionSubTabs('stacks'), notice(stRes.data.error));
     return;
   }
   const { stacks = [], terraform } = stRes.data;
-  const targets = pxRes && pxRes.ok ? (pxRes.data.targets || []) : [];
-  const configuredTargets = targets.filter((t) => t.configured);
+  const pxTargets = pxRes && pxRes.ok ? (pxRes.data.targets || []) : [];
+  const provTargets = provRes && provRes.ok ? (provRes.data.targets || []) : [];
+  const allTargets = {
+    proxmox: pxTargets,
+    cloudflare: provTargets.filter((t) => t.kind === 'cloudflare'),
+    aws: provTargets.filter((t) => t.kind === 'aws'),
+  };
+  const anyConfigured = pxTargets.some((t) => t.configured) || provTargets.some((t) => t.configured);
 
-  const newBtn = configuredTargets.length > 0
-    ? button('New custom stack', 'btn btn-primary', () => stackEditorDialog(null, targets, route))
+  const newBtn = anyConfigured
+    ? button('New custom stack', 'btn btn-primary', () => stackEditorDialog(null, allTargets, route))
     : null;
 
   const body = stacks.length === 0
     ? h('div', { class: 'empty' },
       h('div', { class: 'name' }, 'No custom Terraform stacks yet'),
-      h('div', {}, configuredTargets.length > 0
-        ? 'Write raw HCL in isolated workspaces for Proxmox pools, SDN, firewall rules, or advanced VM/LXC options — guarded by static HCL checks.'
-        : 'Configure a Proxmox target in Targets / Providers first before creating a Terraform stack.'),
+      h('div', {}, anyConfigured
+        ? 'Write raw HCL in isolated workspaces for Proxmox, Cloudflare, or AWS — guarded by AST HCL checks.'
+        : 'Configure a Proxmox, Cloudflare, or AWS target in Targets / Providers first before creating a Terraform stack.'),
       newBtn)
     : h('table', {},
-      h('thead', {}, h('tr', {}, th('Stack'), th('Target', 'col-hide'), th('Resources'), th('Last applied', 'col-hide'), th('', 'col-act'))),
+      h('thead', {}, h('tr', {}, th('Stack'), th('Provider'), th('Target', 'col-hide'), th('Resources'), th('Last applied', 'col-hide'), th('', 'col-act'))),
       h('tbody', {}, stacks.map((st) => h('tr', {},
         h('td', { class: 'name' }, st.title || st.name, h('div', { class: 'sub mono' }, st.name)),
+        h('td', {}, h('span', { class: 'tag' }, (st.provider_kind || 'proxmox').toUpperCase())),
         h('td', { class: 'col-hide' }, st.target_name || ('Target #' + st.target_id)),
         h('td', { class: 'num' }, st.active_resources ? String(st.active_resources) + ' active' : h('span', { class: 'sub' }, '0')),
         h('td', { class: 'col-hide' }, st.last_applied_at ? when(st.last_applied_at) : h('span', { class: 'sub' }, 'Never')),
         h('td', { class: 'col-act' }, rowMenu([
-          { label: 'Edit HCL…', run: () => stackEditorDialog(st, targets, route) },
+          { label: 'Edit HCL…', run: () => stackEditorDialog(st, allTargets, route) },
           st.configured && { label: 'Plan & Apply…', run: () => stackPlanDialog(st, 'plan') },
           st.configured && st.active_resources > 0 && { label: 'Check drift', run: () => runStackDriftCheck(st) },
           st.configured && st.active_resources > 0 && { label: 'Enroll outputs to Hosts…', run: () => enrollStackDialog(st) },
@@ -268,22 +462,34 @@ async function renderStacksSubTab(container) {
   ].filter(Boolean));
 }
 
+function starterHCLForProvider(kind) {
+  if (kind === 'cloudflare') return CLOUDFLARE_STACK_STARTER_HCL;
+  if (kind === 'aws') return AWS_STACK_STARTER_HCL;
+  return STACK_STARTER_HCL;
+}
+
 async function stackEditorDialog(existing, targetsInput, onSaved) {
   const isEdit = Boolean(existing && existing.id);
-  let targets = targetsInput;
-  if (!targets) {
-    const px = await api('GET', '/api/proxmox/targets');
-    targets = px && px.ok ? (px.data.targets || []) : [];
+  let byProvider = targetsInput;
+  if (!byProvider || Array.isArray(byProvider)) {
+    const [px, prov] = await Promise.all([api('GET', '/api/proxmox/targets'), api('GET', '/api/providers/targets')]);
+    const pxTargets = px && px.ok ? (px.data.targets || []) : [];
+    const provTargets = prov && prov.ok ? (prov.data.targets || []) : [];
+    byProvider = {
+      proxmox: pxTargets,
+      cloudflare: provTargets.filter((t) => t.kind === 'cloudflare'),
+      aws: provTargets.filter((t) => t.kind === 'aws'),
+    };
   }
-  const configuredTargets = targets.filter((t) => t.configured);
-  const availTargets = configuredTargets.length > 0 ? configuredTargets : targets;
-  if (availTargets.length === 0) {
-    infoDialog('Custom Terraform Stack', notice('Add and configure a Proxmox target under Machines → Targets / Providers first.'));
+  const availableProviders = ['proxmox', 'cloudflare', 'aws'].filter((k) => (byProvider[k] || []).length > 0);
+  if (availableProviders.length === 0) {
+    infoDialog('Custom Terraform Stack', notice('Add and configure a Proxmox, Cloudflare, or AWS target under Machines → Targets / Providers first.'));
     return;
   }
 
-  const defaultTarget = (existing && existing.target_id && availTargets.find((t) => t.id === existing.target_id))
-    || availTargets.find((t) => t.is_default) || availTargets[0];
+  const initKind = (existing && existing.provider_kind && availableProviders.includes(existing.provider_kind))
+    ? existing.provider_kind
+    : availableProviders[0];
 
   const name = input({
     type: 'text',
@@ -296,22 +502,48 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
   const title = input({
     type: 'text',
     value: (existing && existing.title) || '',
-    placeholder: 'Lab Proxmox Pool & Firewall',
+    placeholder: 'Optional friendly title',
   });
   const desc = input({
     type: 'text',
     value: (existing && existing.description) || '',
     placeholder: 'Optional description',
   });
-  const targetSel = h('select', { class: 'input' },
-    availTargets.map((t) => h('option', { value: String(t.id), selected: defaultTarget && t.id === defaultTarget.id }, t.name)));
+  const providerLabels = { proxmox: 'Proxmox VE', cloudflare: 'Cloudflare', aws: 'AWS' };
+  const providerSel = h('select', { class: 'input' },
+    availableProviders.map((k) => h('option', { value: k, selected: k === initKind }, providerLabels[k])));
+  if (isEdit && existing.active_resources > 0) {
+    providerSel.disabled = true;
+  }
+  const targetSel = h('select', { class: 'input' });
   const hclBox = h('textarea', {
     class: 'input editor',
     rows: '16',
     spellcheck: 'false',
     required: '',
-  }, (existing && (existing.hcl_content || existing.prefillHCL)) || STACK_STARTER_HCL);
+  }, (existing && (existing.hcl_content || existing.prefillHCL)) || starterHCLForProvider(initKind));
   const valOut = h('div');
+
+  const syncTargetsForProvider = () => {
+    const kind = providerSel.value;
+    const list = byProvider[kind] || [];
+    const configured = list.filter((t) => t.configured);
+    const pool = configured.length > 0 ? configured : list;
+    const picked = (existing && existing.provider_kind === kind && existing.target_id && pool.find((t) => t.id === existing.target_id))
+      || pool.find((t) => t.is_default) || pool[0];
+    targetSel.replaceChildren(...pool.map((t) => h('option', { value: String(t.id), selected: picked && t.id === picked.id }, t.name)));
+  };
+  syncTargetsForProvider();
+
+  providerSel.addEventListener('change', () => {
+    syncTargetsForProvider();
+    if (!isEdit && !(existing && existing.prefillHCL)) {
+      const cur = hclBox.value.trim();
+      if (cur === STACK_STARTER_HCL.trim() || cur === CLOUDFLARE_STACK_STARTER_HCL.trim() || cur === AWS_STACK_STARTER_HCL.trim()) {
+        hclBox.value = starterHCLForProvider(providerSel.value);
+      }
+    }
+  });
 
   openDialog({
     title: isEdit ? 'Edit stack: ' + existing.name : 'New custom Terraform stack',
@@ -319,12 +551,14 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
     busyLabel: 'Validating HCL…',
     wide: true,
     body: [
-      h('p', { class: 'sub' }, 'infra-node manages versions.tf and provider.tf for your chosen Target automatically. Provisioners, manual provider blocks, local/external providers, and host file functions are blocked.'),
+      h('p', { class: 'sub' }, 'infra-node manages versions.tf and provider.tf for your chosen Target automatically. Provisioners, module blocks, manual provider blocks, local/external providers, host file functions, and cross-provider resources are blocked by AST checks.'),
       h('div', { class: 'row three' },
         field('Stack slug name', name),
+        field('Provider', providerSel),
+        field('Target', targetSel)),
+      h('div', { class: 'row' },
         field('Title (optional)', title),
-        field('Proxmox target', targetSel)),
-      field('Description (optional)', desc),
+        field('Description (optional)', desc)),
       field('main.tf (HCL)', hclBox),
       valOut,
     ],
@@ -335,6 +569,7 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
         name: name.value.trim(),
         title: title.value.trim(),
         description: desc.value.trim(),
+        provider_kind: providerSel.value,
         target_id: Number(targetSel.value),
         hcl_content: hclBox.value,
       });

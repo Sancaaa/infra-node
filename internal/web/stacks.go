@@ -40,44 +40,106 @@ func (s *Server) stackState(stackID int64) *targetRuntime {
 	return rt
 }
 
-func (s *Server) runnerForStack(st store.TFStack) tf.Runner {
-	return tf.Runner{
+func (s *Server) runnerForStackDir(dir, providerKind string, targetID int64) tf.Runner {
+	r := tf.Runner{
 		Bin:            s.tf.Bin,
-		Dir:            tf.StackWorkspaceDir(s.remote.DataDir(), st.ID),
-		SecretFile:     s.secretPathForTarget(st.TargetID),
+		Dir:            dir,
 		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
 	}
+	switch providerKind {
+	case tf.ProviderCloudflare:
+		if s.remote != nil && targetID > 0 {
+			if tok, err := tf.LoadCloudflareSecret(tf.CloudflareSecretPath(s.remote.DataDir(), targetID)); err == nil {
+				r.Env = tf.CloudflareEnv(tok)
+			}
+		}
+	case tf.ProviderAWS:
+		if s.remote != nil && targetID > 0 {
+			var region string
+			if pt, err := store.GetProviderTarget(s.db, targetID); err == nil {
+				var cfg tf.AWSTargetConfig
+				_ = json.Unmarshal([]byte(pt.ConfigJSON), &cfg)
+				region = cfg.Region
+			}
+			if creds, err := tf.LoadAWSSecrets(tf.AWSSecretPath(s.remote.DataDir(), targetID)); err == nil {
+				r.Env = tf.AWSEnv(creds, region)
+			}
+		}
+	default:
+		r.SecretFile = s.secretPathForTarget(targetID)
+	}
+	return r
 }
 
-func (s *Server) stackSnapshot(st store.TFStack, t store.ProxmoxTarget) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s:%t\n%s", st.TargetID, t.Endpoint, t.TokenID, t.Insecure, st.HCLContent)))
+func (s *Server) runnerForStack(st store.TFStack) tf.Runner {
+	return s.runnerForStackDir(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID), st.EffectiveProviderKind(), st.TargetID)
+}
+
+func (s *Server) stackRenderInput(providerKind string, targetID int64, hclContent string) (tf.StackRenderInput, error) {
+	kind := providerKind
+	if kind == "" {
+		kind = tf.ProviderProxmox
+	}
+	in := tf.StackRenderInput{
+		ProviderKind: kind,
+		SSHPubKey:    s.remote.PublicKey(),
+		HCLContent:   hclContent,
+	}
+	switch kind {
+	case tf.ProviderCloudflare:
+		// No non-secret vars required in stack.auto.tfvars.json.
+	case tf.ProviderAWS:
+		if targetID > 0 {
+			pt, err := store.GetProviderTarget(s.db, targetID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return tf.StackRenderInput{}, err
+			}
+			var cfg tf.AWSTargetConfig
+			if pt.ConfigJSON != "" {
+				_ = json.Unmarshal([]byte(pt.ConfigJSON), &cfg)
+			}
+			in.AWSRegion = cfg.Region
+		}
+	default:
+		var t store.ProxmoxTarget
+		var err error
+		if targetID > 0 {
+			t, err = store.GetProxmoxTarget(s.db, targetID)
+		} else {
+			t, err = store.GetDefaultProxmoxTarget(s.db)
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return tf.StackRenderInput{}, err
+		}
+		in.Endpoint, in.TokenID, in.Insecure = t.Endpoint, t.TokenID, t.Insecure
+	}
+	return in, nil
+}
+
+func (s *Server) stackSnapshot(st store.TFStack, in tf.StackRenderInput) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s:%s:%t:%s\n%s",
+		in.ProviderKind, st.TargetID, in.Endpoint, in.TokenID, in.Insecure, in.AWSRegion, st.HCLContent)))
 	return hex.EncodeToString(h[:])
 }
 
-func (s *Server) writeStackFilesToDir(dir string, targetID int64, hclContent string) (store.ProxmoxTarget, error) {
-	var t store.ProxmoxTarget
-	var err error
-	if targetID > 0 {
-		t, err = store.GetProxmoxTarget(s.db, targetID)
-	} else {
-		t, err = store.GetDefaultProxmoxTarget(s.db)
+func (s *Server) writeStackFilesToDir(dir, providerKind string, targetID int64, hclContent string) (tf.StackRenderInput, error) {
+	in, err := s.stackRenderInput(providerKind, targetID, hclContent)
+	if err != nil {
+		return tf.StackRenderInput{}, err
 	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return store.ProxmoxTarget{}, err
+	if err := tf.WriteStackForProvider(dir, in); err != nil {
+		return in, err
 	}
-	if err := tf.WriteStack(dir, t.Endpoint, t.TokenID, t.Insecure, s.remote.PublicKey(), hclContent); err != nil {
-		return t, err
-	}
-	return t, nil
+	return in, nil
 }
 
 func (s *Server) writeStackFiles(st store.TFStack) (string, error) {
 	runner := s.runnerForStack(st)
-	t, err := s.writeStackFilesToDir(runner.Dir, st.TargetID, st.HCLContent)
+	in, err := s.writeStackFilesToDir(runner.Dir, st.EffectiveProviderKind(), st.TargetID, st.HCLContent)
 	if err != nil {
 		return "", err
 	}
-	return s.stackSnapshot(st, t), nil
+	return s.stackSnapshot(st, in), nil
 }
 
 func (s *Server) loadStack(w http.ResponseWriter, r *http.Request) (store.TFStack, bool) {
@@ -105,24 +167,54 @@ type stackView struct {
 	ActiveResources int    `json:"active_resources"`
 }
 
+func (s *Server) stackTargetConfigured(kind string, targetID int64) (bool, error) {
+	if kind == "" || kind == tf.ProviderProxmox {
+		_, _, configured, err := s.proxmoxClientForTarget(targetID)
+		return configured, err
+	}
+	if targetID <= 0 {
+		return false, nil
+	}
+	pt, err := store.GetProviderTarget(s.db, targetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, configured := s.providerTargetConfigured(pt)
+	return configured, nil
+}
+
 func (s *Server) listStacks(w http.ResponseWriter, _ *http.Request, _ store.User) {
 	stacks, err := store.ListStacks(s.db)
 	if err != nil {
 		serverError(w, "list Terraform stacks", err)
 		return
 	}
-	targets, _ := store.ListProxmoxTargets(s.db)
-	targetNames := map[int64]string{}
-	for _, t := range targets {
-		targetNames[t.ID] = t.Name
+	pxTargets, _ := store.ListProxmoxTargets(s.db)
+	pxNames := map[int64]string{}
+	for _, t := range pxTargets {
+		pxNames[t.ID] = t.Name
+	}
+	provTargets, _ := store.ListProviderTargets(s.db, "")
+	provNames := map[int64]string{}
+	for _, pt := range provTargets {
+		provNames[pt.ID] = pt.Name
 	}
 	views := make([]stackView, len(stacks))
 	for i, st := range stacks {
-		_, _, configured, _ := s.proxmoxClientForTarget(st.TargetID)
+		kind := st.EffectiveProviderKind()
+		configured, _ := s.stackTargetConfigured(kind, st.TargetID)
+		targetName := pxNames[st.TargetID]
+		if kind != tf.ProviderProxmox {
+			targetName = provNames[st.TargetID]
+		}
 		resCount := tf.CountStateFileResources(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID))
+		st.ProviderKind = kind
 		views[i] = stackView{
 			TFStack:         st,
-			TargetName:      targetNames[st.TargetID],
+			TargetName:      targetName,
 			Configured:      configured,
 			ActiveResources: resCount,
 		}
@@ -152,11 +244,36 @@ func (s *Server) getStack(w http.ResponseWriter, r *http.Request, _ store.User) 
 }
 
 type stackInputReq struct {
-	Name        string `json:"name"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	TargetID    int64  `json:"target_id"`
-	HCLContent  string `json:"hcl_content"`
+	Name         string `json:"name"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	ProviderKind string `json:"provider_kind"`
+	TargetID     int64  `json:"target_id"`
+	HCLContent   string `json:"hcl_content"`
+}
+
+func (s *Server) resolveProviderTargetForStack(kind string, reqTargetID int64) (int64, bool, error) {
+	if reqTargetID > 0 {
+		t, err := store.GetProviderTarget(s.db, reqTargetID)
+		if errors.Is(err, store.ErrNotFound) {
+			return 0, false, tf.CheckError("The selected provider target does not exist.")
+		}
+		if err != nil {
+			return 0, false, err
+		}
+		if t.Kind != kind {
+			return 0, false, tf.CheckError("The selected target does not match the stack provider kind.")
+		}
+		return t.ID, true, nil
+	}
+	t, err := store.GetDefaultProviderTarget(s.db, kind)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return t.ID, true, nil
 }
 
 func (s *Server) parseAndCheckStackInput(req stackInputReq) (store.TFStack, error) {
@@ -175,29 +292,41 @@ func (s *Server) parseAndCheckStackInput(req stackInputReq) (store.TFStack, erro
 	if len(desc) > 300 {
 		return store.TFStack{}, tf.CheckError("Stack description must be at most 300 characters.")
 	}
-	if err := tf.CheckTerraformContent(req.HCLContent); err != nil {
+	kind, err := tf.CheckProviderKind(req.ProviderKind)
+	if err != nil {
 		return store.TFStack{}, err
 	}
-	targetID, _, hasTarget, err := s.resolveTargetForMachineInput(req.TargetID)
+	if err := tf.CheckTerraformContent(req.HCLContent, kind); err != nil {
+		return store.TFStack{}, err
+	}
+
+	var targetID int64
+	var hasTarget bool
+	if kind == tf.ProviderProxmox {
+		targetID, _, hasTarget, err = s.resolveTargetForMachineInput(req.TargetID)
+	} else {
+		targetID, hasTarget, err = s.resolveProviderTargetForStack(kind, req.TargetID)
+	}
 	if err != nil {
 		return store.TFStack{}, err
 	}
 	if !hasTarget {
-		return store.TFStack{}, tf.CheckError("Configure a Proxmox target first before saving a Terraform stack.")
+		return store.TFStack{}, tf.CheckError(fmt.Sprintf("Configure a %s target first before saving a Terraform stack.", kind))
 	}
 	return store.TFStack{
-		Name:        name,
-		Title:       title,
-		Description: desc,
-		TargetID:    targetID,
-		HCLContent:  req.HCLContent,
+		Name:         name,
+		Title:        title,
+		Description:  desc,
+		ProviderKind: kind,
+		TargetID:     targetID,
+		HCLContent:   req.HCLContent,
 	}, nil
 }
 
-// validateStackDir runs `terraform init` (if uninitialized) and `terraform validate -json`
+// validateStackHCL runs `terraform init` (if uninitialized) and `terraform validate -json`
 // inside dir cleanly using the shared plugin cache.
-func (s *Server) validateStackHCL(runner tf.Runner, targetID int64, hclContent string) ([]run.Shown, int, string, string) {
-	if _, err := s.writeStackFilesToDir(runner.Dir, targetID, hclContent); err != nil {
+func (s *Server) validateStackHCL(runner tf.Runner, providerKind string, targetID int64, hclContent string) ([]run.Shown, int, string, string) {
+	if _, err := s.writeStackFilesToDir(runner.Dir, providerKind, targetID, hclContent); err != nil {
 		return nil, http.StatusInternalServerError, "Could not write stack Terraform files.", ""
 	}
 	secrets := s.streamSecrets()
@@ -253,13 +382,8 @@ func (s *Server) createStack(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 	defer os.RemoveAll(tmpDir)
-	tmpRunner := tf.Runner{
-		Bin:            s.tf.Bin,
-		Dir:            tmpDir,
-		SecretFile:     s.secretPathForTarget(in.TargetID),
-		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
-	}
-	cmds, status, msg, detail := s.validateStackHCL(tmpRunner, in.TargetID, in.HCLContent)
+	tmpRunner := s.runnerForStackDir(tmpDir, in.EffectiveProviderKind(), in.TargetID)
+	cmds, status, msg, detail := s.validateStackHCL(tmpRunner, in.EffectiveProviderKind(), in.TargetID, in.HCLContent)
 	if status != 0 {
 		if status == http.StatusBadRequest {
 			s.record(r, me, "stack.save", "stack "+in.Name, store.ResultFailed, firstLine(detail))
@@ -311,8 +435,16 @@ func (s *Server) updateStack(w http.ResponseWriter, r *http.Request, me store.Us
 	}
 	defer rt.tfMu.Unlock()
 
-	runner := s.runnerForStack(st)
-	cmds, status, msg, detail := s.validateStackHCL(runner, in.TargetID, in.HCLContent)
+	runner := s.runnerForStackDir(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID), in.EffectiveProviderKind(), in.TargetID)
+	if in.EffectiveProviderKind() != st.EffectiveProviderKind() {
+		if tf.CountStateFileResources(runner.Dir) > 0 {
+			s.failHost(w, r, me, "stack.save", "stack "+st.Name, http.StatusConflict, "Cannot change stack provider while active resources exist in state. Destroy resources first.")
+			return
+		}
+		_ = os.RemoveAll(runner.Dir + "/.terraform")
+		_ = os.Remove(runner.Dir + "/.terraform.lock.hcl")
+	}
+	cmds, status, msg, detail := s.validateStackHCL(runner, in.EffectiveProviderKind(), in.TargetID, in.HCLContent)
 	if status != 0 {
 		// Restore previously valid files on disk.
 		_, _ = s.writeStackFiles(st)
@@ -361,13 +493,13 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
-	_, _, configured, err := s.proxmoxClientForTarget(st.TargetID)
+	configured, err := s.stackTargetConfigured(st.EffectiveProviderKind(), st.TargetID)
 	if err != nil {
-		serverError(w, "read Proxmox target", err)
+		serverError(w, "read provider target", err)
 		return
 	}
 	if !configured {
-		writeError(w, http.StatusBadRequest, "Configure this stack's Proxmox target first.")
+		writeError(w, http.StatusBadRequest, "Configure this stack's provider target first.")
 		return
 	}
 
@@ -683,11 +815,12 @@ func (s *Server) exportStack(w http.ResponseWriter, r *http.Request, me store.Us
 	if !ok {
 		return
 	}
-	var t store.ProxmoxTarget
-	if st.TargetID > 0 {
-		t, _ = store.GetProxmoxTarget(s.db, st.TargetID)
+	in, err := s.stackRenderInput(st.EffectiveProviderKind(), st.TargetID, st.HCLContent)
+	if err != nil {
+		serverError(w, "read stack target", err)
+		return
 	}
-	archive, err := tf.ExportStackBundle(st.Name, t.Endpoint, t.TokenID, t.Insecure, st.HCLContent)
+	archive, err := tf.ExportStackBundleForProvider(st.Name, in)
 	if err != nil {
 		serverError(w, "pack stack Terraform export", err)
 		return
