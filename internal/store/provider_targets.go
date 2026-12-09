@@ -226,6 +226,24 @@ func CountDNSRecordsByTarget(db *sql.DB) (map[int64]int, error) {
 	return out, rows.Err()
 }
 
+func CountAWSEC2ByTarget(db *sql.DB) (map[int64]int, error) {
+	rows, err := db.Query(`SELECT target_id, COUNT(*) FROM aws_ec2 GROUP BY target_id`)
+	if err != nil {
+		return nil, fmt.Errorf("count EC2 instances by target: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]int{}
+	for rows.Next() {
+		var tid int64
+		var n int
+		if err := rows.Scan(&tid, &n); err != nil {
+			return nil, fmt.Errorf("read EC2 count: %w", err)
+		}
+		out[tid] = n
+	}
+	return out, rows.Err()
+}
+
 func DeleteProviderTarget(db *sql.DB, id int64) (string, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -255,6 +273,15 @@ func DeleteProviderTarget(db *sql.DB, id int64) (string, error) {
 			return "", fmt.Errorf("count dns records for provider target: %w", err)
 		}
 		if dnsCount > 0 {
+			return "", ErrProviderTargetInUse
+		}
+	}
+	if kind == "aws" {
+		var ec2Count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM aws_ec2 WHERE target_id = ?`, id).Scan(&ec2Count); err != nil {
+			return "", fmt.Errorf("count ec2 instances for provider target: %w", err)
+		}
+		if ec2Count > 0 {
 			return "", ErrProviderTargetInUse
 		}
 	}

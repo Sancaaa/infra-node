@@ -34,16 +34,93 @@ resource "cloudflare_dns_record" "example" {
 const AWS_STACK_STARTER_HCL = `# Raw HCL inside this stack runs in its own isolated Terraform state.
 # AWS credentials are injected via environment variables; var.aws_region and var.ssh_public_key are provided.
 
+data "aws_ami" "ubuntu" {
+  most_recent = true
+  owners      = ["099720109477"]
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"]
+  }
+}
+
 resource "aws_key_pair" "infra_node" {
-  key_name   = "infra-node-key"
-  public_key = var.ssh_public_key
+  key_name_prefix = "infra-node-"
+  public_key      = var.ssh_public_key
+}
+
+resource "aws_security_group" "web" {
+  name_prefix = "infra-node-web-"
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_instance" "app" {
+  ami                    = data.aws_ami.ubuntu.id
+  instance_type          = "t3.micro"
+  key_name               = aws_key_pair.infra_node.key_name
+  vpc_security_group_ids = [aws_security_group.web.id]
+  tags = {
+    Name = "aws-stack-app"
+  }
+}
+
+output "enroll_hosts" {
+  value = [{
+    name     = "aws-stack-app"
+    address  = aws_instance.app.public_ip
+    ssh_user = "ubuntu"
+  }]
 }
 `;
+
+const AWS_STACK_STARTER_S3_HCL = `# S3 Bucket starter (isolated state; credentials injected via AWS_* env vars).
+resource "aws_s3_bucket" "data" {
+  bucket_prefix = "infra-node-"
+}
+
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+`;
+
+const AWS_STACK_STARTER_RDS_HCL = `# RDS PostgreSQL starter (isolated state; replace password/subnet settings before applying).
+resource "aws_db_instance" "pg" {
+  identifier          = "infra-node-pg"
+  engine              = "postgres"
+  engine_version      = "16"
+  instance_class      = "db.t4g.micro"
+  allocated_storage   = 20
+  db_name             = "app"
+  username            = "postgres"
+  manage_master_user_password = true
+  skip_final_snapshot = true
+}
+`;
+
+const AWS_STACK_TEMPLATES = [
+  { id: 'ec2', label: 'EC2 + Security Group + enroll_hosts', hcl: AWS_STACK_STARTER_HCL },
+  { id: 's3', label: 'S3 Bucket (encrypted & versioned)', hcl: AWS_STACK_STARTER_S3_HCL },
+  { id: 'rds', label: 'RDS PostgreSQL', hcl: AWS_STACK_STARTER_RDS_HCL },
+];
 
 function provisionSubTabs(activeTab) {
   const items = [
     { id: 'machines', label: 'Machines', show: true },
     { id: 'dns', label: 'DNS', show: true },
+    { id: 'aws', label: 'AWS EC2', show: true },
     { id: 'stacks', label: 'Stacks (Raw HCL)', show: isAdmin() },
     { id: 'blueprints', label: 'Blueprints', show: canOperate() },
     { id: 'targets', label: 'Targets / Providers', show: isAdmin() },
@@ -167,7 +244,7 @@ async function renderTargetsSubTab(container) {
     const isAWS = kind === 'aws';
     if (list.length === 0) {
       return emptyText(isAWS
-        ? 'No AWS targets yet. Add IAM credentials (stored 0600 and injected via AWS_* env vars) to run AWS Custom Stacks.'
+        ? 'No AWS targets yet. Add IAM credentials (stored 0600 and injected via AWS_* env vars) to launch Guided EC2 instances or run AWS Custom Stacks.'
         : 'No Cloudflare targets yet. Add an API token (stored 0600 and injected via CLOUDFLARE_API_TOKEN) to manage DNS records or Cloudflare Custom Stacks.');
     }
     return h('table', {},
@@ -175,46 +252,58 @@ async function renderTargetsSubTab(container) {
         th('Target'),
         th(isAWS ? 'Region' : 'Account ID', 'col-hide'),
         th('Credentials'),
-        !isAWS ? th('Discovery', 'col-hide') : null,
-        !isAWS ? th('Defaults', 'col-hide') : null,
-        th(isAWS ? 'Stacks' : 'Stacks / DNS'),
+        th('Discovery', 'col-hide'),
+        th('Defaults', 'col-hide'),
+        th(isAWS ? 'Stacks / EC2' : 'Stacks / DNS'),
         th('', 'col-act'))),
       h('tbody', {}, list.map((t) => {
         const cfg = t.config || {};
         const meta = isAWS ? (cfg.region || '—') : (cfg.account_id || '—');
         const zones = (!isAWS && t.discovery && Array.isArray(t.discovery.zones)) ? t.discovery.zones : [];
-        const defParts = !isAWS && typeof summarizeCloudflareDefaults === 'function'
-          ? summarizeCloudflareDefaults(t.defaults)
-          : [];
-        const usedCount = (t.stack_count || 0) + (isAWS ? 0 : (t.dns_count || 0));
+        const vpcs = (isAWS && t.discovery && Array.isArray(t.discovery.vpcs)) ? t.discovery.vpcs : [];
+        const defParts = isAWS
+          ? (typeof summarizeAWSDefaults === 'function' ? summarizeAWSDefaults(t.defaults) : [])
+          : (typeof summarizeCloudflareDefaults === 'function' ? summarizeCloudflareDefaults(t.defaults) : []);
+        const usedCount = (t.stack_count || 0) + (isAWS ? (t.ec2_count || 0) : (t.dns_count || 0));
         return h('tr', {},
           h('td', { class: 'name' }, t.name, t.is_default ? h('span', { class: 'tag' }, 'Default') : null),
           h('td', { class: 'col-hide mono' }, meta),
           h('td', {}, dot(t.configured ? 'ok' : 'bad'), t.configured ? 'Configured' : 'Missing secret'),
-          !isAWS ? h('td', { class: 'col-hide' }, t.discovery
-            ? [h('span', {}, zones.length + ' zone' + (zones.length === 1 ? '' : 's')),
-              t.discovery.checked_at ? h('div', { class: 'sub' }, ago(t.discovery.checked_at)) : null]
-            : h('span', { class: 'sub' }, 'Not tested')) : null,
-          !isAWS ? h('td', { class: 'col-hide sub' }, defParts.length ? defParts.join(' · ') : '—') : null,
-          h('td', { class: 'num' }, isAWS ? String(t.stack_count || 0) : ((t.stack_count || 0) + ' / ' + (t.dns_count || 0))),
+          h('td', { class: 'col-hide' }, t.discovery
+            ? [
+              h('span', {}, isAWS
+                ? ('Acct ' + (t.discovery.account_id || '—') + ' · ' + vpcs.length + ' VPC' + (vpcs.length === 1 ? '' : 's'))
+                : (zones.length + ' zone' + (zones.length === 1 ? '' : 's'))),
+              t.discovery.checked_at ? h('div', { class: 'sub' }, ago(t.discovery.checked_at)) : null,
+            ]
+            : h('span', { class: 'sub' }, 'Not tested')),
+          h('td', { class: 'col-hide sub' }, defParts.length ? defParts.join(' · ') : '—'),
+          h('td', { class: 'num' }, isAWS ? ((t.stack_count || 0) + ' / ' + (t.ec2_count || 0)) : ((t.stack_count || 0) + ' / ' + (t.dns_count || 0))),
           h('td', { class: 'col-act' }, rowMenu([
-            !isAWS && {
+            {
               label: 'Test / Refresh discovery',
               run: async () => {
                 const res = await api('POST', '/api/providers/targets/' + t.id + '/test', {});
-                if (!res.ok) { infoDialog('Cloudflare test failed', notice(res.data.error)); return; }
-                const zCount = (res.data.discovery && res.data.discovery.zones) ? res.data.discovery.zones.length : 0;
-                toast('Token active · ' + zCount + ' zone' + (zCount === 1 ? '' : 's') + ' discovered');
+                if (!res.ok) { infoDialog((isAWS ? 'AWS' : 'Cloudflare') + ' test failed', notice(res.data.error)); return; }
+                if (isAWS) {
+                  const d = res.data.discovery || {};
+                  toast('Account ' + (d.account_id || 'verified') + ' · ' + ((d.vpcs || []).length) + ' VPC(s)');
+                } else {
+                  const zCount = (res.data.discovery && res.data.discovery.zones) ? res.data.discovery.zones.length : 0;
+                  toast('Token active · ' + zCount + ' zone' + (zCount === 1 ? '' : 's') + ' discovered');
+                }
                 reloadTargets();
               },
             },
-            !isAWS && t.discovery && {
+            t.discovery && {
               label: 'Discovery details…',
-              run: () => infoDialog('Cloudflare discovery — ' + t.name, renderCloudflareDiscovery(t.discovery)),
+              run: () => infoDialog(
+                (isAWS ? 'AWS discovery — ' : 'Cloudflare discovery — ') + t.name,
+                isAWS ? renderAWSDiscovery(t.discovery) : renderCloudflareDiscovery(t.discovery)),
             },
-            !isAWS && {
+            {
               label: 'Defaults…',
-              run: () => cloudflareDefaultsDialog(t, reloadTargets),
+              run: () => (isAWS ? awsDefaultsDialog(t, reloadTargets) : cloudflareDefaultsDialog(t, reloadTargets)),
             },
             { label: 'Edit target…', run: () => providerTargetDialog(kind, t, reloadTargets) },
             !t.is_default && {
@@ -230,7 +319,9 @@ async function renderTargetsSubTab(container) {
               danger: true,
               run: () => {
                 if (usedCount > 0) {
-                  infoDialog('Cannot remove ' + t.name, notice('This target is still used by ' + (t.stack_count || 0) + ' stack(s) and ' + (t.dns_count || 0) + ' DNS record(s). Remove those first.'));
+                  infoDialog('Cannot remove ' + t.name, notice(isAWS
+                    ? ('This target is still used by ' + (t.stack_count || 0) + ' stack(s) and ' + (t.ec2_count || 0) + ' EC2 instance(s). Remove those first.')
+                    : ('This target is still used by ' + (t.stack_count || 0) + ' stack(s) and ' + (t.dns_count || 0) + ' DNS record(s). Remove those first.')));
                   return;
                 }
                 openDialog({
@@ -363,10 +454,11 @@ function providerTargetDialog(kind, existing, onSaved) {
 }
 
 async function renderBlueprintsSubTab(container) {
-  const [bpRes, pxRes, dnsRes] = await Promise.all([
+  const [bpRes, pxRes, dnsRes, awsRes] = await Promise.all([
     api('GET', '/api/blueprints'),
     api('GET', '/api/proxmox/targets'),
     api('GET', '/api/dns'),
+    api('GET', '/api/aws/ec2'),
   ]);
   if (!bpRes.ok) {
     container.replaceChildren(pageHead('Blueprints'), provisionSubTabs('blueprints'), notice(bpRes.data.error));
@@ -378,6 +470,8 @@ async function renderBlueprintsSubTab(container) {
   const hasConfigured = targets.some((t) => t.configured);
   const dnsData = dnsRes && dnsRes.ok ? dnsRes.data : null;
   const hasCFConfigured = Boolean(dnsData && dnsData.configured);
+  const awsData = awsRes && awsRes.ok ? awsRes.data : null;
+  const hasAWSConfigured = Boolean(awsData && awsData.configured);
 
   const newBtn = isAdmin()
     ? button('+ New custom blueprint', 'btn btn-primary', () => customBlueprintEditorDialog(null, targets, route))
@@ -391,6 +485,9 @@ async function renderBlueprintsSubTab(container) {
   const cfDeployBtn = isAdmin() && hasCFConfigured && typeof dnsRecordDialog === 'function'
     ? button('Deploy…', 'btn btn-small btn-primary', () => dnsRecordDialog(null, dnsData, () => { location.hash = '#/machines?tab=dns'; }))
     : (isAdmin() ? button('Configure Cloudflare…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
+  const awsDeployBtn = isAdmin() && hasAWSConfigured && typeof ec2Dialog === 'function'
+    ? button('Deploy…', 'btn btn-small btn-primary', () => ec2Dialog(null, awsData, () => { location.hash = '#/machines?tab=aws'; }))
+    : (isAdmin() ? button('Configure AWS…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
 
   const customSection = blueprints.length === 0
     ? h('div', { class: 'empty' },
@@ -431,7 +528,13 @@ async function renderBlueprintsSubTab(container) {
           h('span', { class: 'bp-card-title' }, 'Cloudflare DNS Record'),
           h('span', { class: 'tag' }, 'DNS')),
         h('div', { class: 'sub bp-card-desc' }, 'Guided A, AAAA, CNAME, TXT, or MX record with Host/Machine IP picker, zone conflict checks, and live HCL preview.'),
-        h('div', { class: 'toolbar' }, cfDeployBtn))),
+        h('div', { class: 'toolbar' }, cfDeployBtn)),
+      h('div', { class: 'bp-card' },
+        h('div', { class: 'bp-card-head' },
+          h('span', { class: 'bp-card-title' }, 'AWS EC2 Instance'),
+          h('span', { class: 'tag' }, 'AWS')),
+        h('div', { class: 'sub bp-card-desc' }, 'Guided EC2 VM with VPC/Subnet/AMI discovery, Security Group rules, cost guardrails, and automatic Host enrollment.'),
+        h('div', { class: 'toolbar' }, awsDeployBtn))),
     sectionHead('Custom Blueprints (Mini Foundry)', 'Constrained organization templates with locked fields and size caps.'),
     customSection,
   ].filter(Boolean));
@@ -581,11 +684,30 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
   };
   syncTargetsForProvider();
 
+  const isKnownStarter = (raw) => {
+    const s = raw.trim();
+    return s === STACK_STARTER_HCL.trim() ||
+      s === CLOUDFLARE_STACK_STARTER_HCL.trim() ||
+      AWS_STACK_TEMPLATES.some((tpl) => s === tpl.hcl.trim());
+  };
+
+  const awsTmplSel = h('select', { class: 'input' },
+    AWS_STACK_TEMPLATES.map((tpl) => h('option', { value: tpl.id }, tpl.label)));
+  const awsTmplRow = field('AWS starter template', awsTmplSel);
+  const syncAWSTemplateRow = () => {
+    awsTmplRow.hidden = isEdit || providerSel.value !== 'aws';
+  };
+  syncAWSTemplateRow();
+  awsTmplSel.addEventListener('change', () => {
+    const tpl = AWS_STACK_TEMPLATES.find((x) => x.id === awsTmplSel.value);
+    if (tpl) hclBox.value = tpl.hcl;
+  });
+
   providerSel.addEventListener('change', () => {
     syncTargetsForProvider();
+    syncAWSTemplateRow();
     if (!isEdit && !(existing && existing.prefillHCL)) {
-      const cur = hclBox.value.trim();
-      if (cur === STACK_STARTER_HCL.trim() || cur === CLOUDFLARE_STACK_STARTER_HCL.trim() || cur === AWS_STACK_STARTER_HCL.trim()) {
+      if (isKnownStarter(hclBox.value)) {
         hclBox.value = starterHCLForProvider(providerSel.value);
       }
     }
@@ -594,7 +716,7 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
   openDialog({
     title: isEdit ? 'Edit stack: ' + existing.name : 'New custom Terraform stack',
     submitLabel: 'Validate & save',
-    busyLabel: 'Validating HCL…',
+    busyLabel: 'Validating HCL… (first AWS init may take several minutes)',
     wide: true,
     body: [
       h('p', { class: 'sub' }, 'infra-node manages versions.tf and provider.tf for your chosen Target automatically. Provisioners, module blocks, manual provider blocks, local/external providers, host file functions, and cross-provider resources are blocked by AST checks.'),
@@ -605,6 +727,7 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
       h('div', { class: 'row' },
         field('Title (optional)', title),
         field('Description (optional)', desc)),
+      awsTmplRow,
       field('main.tf (HCL)', hclBox),
       valOut,
     ],
@@ -636,7 +759,10 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
 
 function stackPlanDialog(st, mode) {
   const isDestroy = mode === 'destroy';
-  const box = h('div', {}, h('p', { class: 'sub' }, 'Running terraform plan for stack ' + st.name + '…'));
+  const initHint = st.provider_kind === 'aws'
+    ? ' (first AWS init downloads ~600 MB hashicorp/aws provider binary and may take up to 10 minutes)'
+    : '';
+  const box = h('div', {}, h('p', { class: 'sub' }, 'Running terraform plan for stack ' + st.name + initHint + '…'));
   let dlg = null;
 
   dlg = openDialog({

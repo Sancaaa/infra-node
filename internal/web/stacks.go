@@ -334,7 +334,7 @@ func (s *Server) validateStackHCL(runner tf.Runner, providerKind string, targetI
 	if !runner.IsInitialized() {
 		initCmd := runner.InitCmd()
 		cmds = append(cmds, initCmd.Shown())
-		res, err := run.Output(initCmd, 5*time.Minute)
+		res, err := run.Output(initCmd, 10*time.Minute)
 		if err != nil {
 			return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
 		}
@@ -547,10 +547,23 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 	}
 
 	var warnings []string
+	var billedAWS []string
 	for _, c := range plan.Changes {
 		if c.Action == "replace" || c.Action == "destroy" {
 			warnings = append(warnings, fmt.Sprintf("%s will be %sed.", c.Address, c.Action))
+			continue
 		}
+		if strings.HasPrefix(c.Address, "aws_instance.") ||
+			strings.HasPrefix(c.Address, "aws_eip.") ||
+			strings.HasPrefix(c.Address, "aws_nat_gateway.") ||
+			strings.HasPrefix(c.Address, "aws_db_instance.") ||
+			strings.HasPrefix(c.Address, "aws_lb.") ||
+			strings.HasPrefix(c.Address, "aws_rds_cluster.") {
+			billedAWS = append(billedAWS, c.Address)
+		}
+	}
+	if len(billedAWS) > 0 {
+		warnings = append(warnings, fmt.Sprintf("AWS billing applies while paid resources run (%s).", strings.Join(billedAWS, ", ")))
 	}
 	gr := GuardrailCheck{Status: guardrailStatusPass, Items: []string{}}
 	if len(warnings) > 0 {

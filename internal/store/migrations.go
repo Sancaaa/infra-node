@@ -393,6 +393,31 @@ var migrations = []string{
 		UNIQUE(target_id, tf_key)
 	);
 	CREATE INDEX idx_dns_records_target ON dns_records (target_id, zone_id);`,
+
+	// 39 (OD-49 Stage 12): Guided AWS EC2 instances managed via Terraform
+	// in isolated <data>/terraform/aws/<target_id>/ workspaces.
+	`CREATE TABLE aws_ec2 (
+		id             INTEGER PRIMARY KEY,
+		target_id      INTEGER NOT NULL,
+		name           TEXT    NOT NULL,
+		instance_type  TEXT    NOT NULL,
+		ami            TEXT    NOT NULL,
+		ssh_user       TEXT    NOT NULL DEFAULT 'ubuntu',
+		vpc_id         TEXT    NOT NULL DEFAULT '',
+		subnet_id      TEXT    NOT NULL,
+		extra_json     TEXT    NOT NULL DEFAULT '{}',
+		instance_id    TEXT    NOT NULL DEFAULT '',
+		volume_id      TEXT    NOT NULL DEFAULT '',
+		ip_resolved    TEXT    NOT NULL DEFAULT '',
+		host_id        INTEGER,
+		applied_spec   TEXT    NOT NULL DEFAULT '',
+		applied_at     INTEGER NOT NULL DEFAULT 0,
+		pending_delete INTEGER NOT NULL DEFAULT 0,
+		created_at     INTEGER NOT NULL,
+		updated_at     INTEGER NOT NULL,
+		UNIQUE(target_id, name)
+	);
+	CREATE INDEX idx_aws_ec2_target ON aws_ec2 (target_id);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

@@ -1617,7 +1617,7 @@ func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...str
 	if !runner.IsInitialized() {
 		initCmd := runner.InitCmd()
 		cmds = append(cmds, initCmd.Shown())
-		res, err := run.Output(initCmd, 5*time.Minute)
+		res, err := run.Output(initCmd, 10*time.Minute)
 		if err != nil {
 			return nil, "", cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
 		}

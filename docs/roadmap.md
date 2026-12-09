@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), AST HCL Guardrails & Multi-Provider Target Foundation (OD-49 Stage 10), and Cloudflare DNS Provisioning (OD-49 Stage 11) are implemented (awaiting owner verification of Stages 6–11). AWS Provisioning (OD-49 Stage 12) is planned next.**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), and Multi-Provider Expansion (`hcl/v2`, Cloudflare DNS & AWS EC2 — OD-49 Stages 10–12) are implemented (awaiting owner verification of Stages 6–12).**
 
 ---
 
@@ -503,16 +503,16 @@ Extends `infra-node`'s OD-47 3-abstraction provisioning model (`Targets / Provid
 - A Cloudflare Custom Stack runs `Plan → Apply → Destroy` without touching guided DNS state, and the Cloudflare API token never appears in SQLite, API output, SSE streams, Audit log, or `.zip` exports.
 
 ### Stage 12 — AWS Provisioning (`aws-sdk-go-v2`: Discovery, Custom Stacks & Guided EC2)
-- [ ] **AWS Target & Discovery (`internal/tf/aws.go` using modular `aws-sdk-go-v2`):**
+- [x] **AWS Target & Discovery (`internal/tf/aws.go` using modular `aws-sdk-go-v2`):**
   - Add modular `aws-sdk-go-v2` packages (`config`, `credentials`, `service/sts`, `service/ec2`) to `go.mod`.
   - Store write-only AWS credentials (`access_key_id`, `secret_access_key`, optional `session_token`) in `<data>/secrets/aws-<id>.json` (`0600`), injected into Terraform exclusively via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` env vars and scrubbed from all logs/outputs.
   - **Test / Refresh discovery:** verify credentials with `sts:GetCallerIdentity` (caching Account ID & IAM ARN) and discover VPCs, Subnets, Security Groups, Key Pairs, and official Debian/Ubuntu/Amazon Linux 2023 AMIs in the target's region via `service/ec2`.
   - Support per-target defaults & cost controls (`default_vpc_id`, `default_subnet_id`, `default_sg_id`, `default_instance_type`, `allowed_instance_types`, `max_ebs_gb`, `naming_prefix`, `default_tags`).
-- [ ] **AWS Custom Terraform Stacks (pinned `hashicorp/aws` v5.x):**
+- [x] **AWS Custom Terraform Stacks (pinned `hashicorp/aws` v5.x):**
   - Generate locked `versions.tf` + `provider.tf` (`provider "aws" { region = var.aws_region }`, env auth, `var.ssh_public_key` available) in isolated `<data>/terraform/stacks/<id>/` workspaces with AST `aws_*` prefix guardrails.
   - Reuse shared `TF_PLUGIN_CACHE_DIR` and bump `terraform init` timeout to 10 minutes (with clear UI status note for the ~600 MB `hashicorp/aws` binary on first download).
   - Include starter HCL templates (*EC2 + Security Group + `output "enroll_hosts"`*, *S3 Bucket*, *RDS PostgreSQL*) with full `Validate → Plan → Apply → Drift → Destroy → Enroll Hosts → Export .zip`.
-- [ ] **Guided EC2 Blueprint (`aws_ec2`, migration #39 + isolated `<data>/terraform/aws/<target_id>/`):**
+- [x] **Guided EC2 Blueprint (`aws_ec2`, migration #39 + isolated `<data>/terraform/aws/<target_id>/`):**
   - Generate managed `main.tf` (`for_each = var.ec2_instances` over `aws_instance`, managed `aws_key_pair` for `infra-node`'s `id_ed25519.pub`, optional `aws_security_group` or existing SG IDs, optional Elastic IP) + `aws.auto.tfvars.json` + per-target mutex + 30-deep state backups.
   - Guided form + Live HCL Preview: Target/Region, VPC, Subnet, Instance Type (preset/allowlist), AMI (discovered official AMI or custom `ami-*`), Root EBS `gp3` size, Security Group ingress rules, Public IP toggle, Tags, and Ansible Groups + Auto-configure.
   - **Cost & Security Guardrails:** enforce `allowed_instance_types` and `max_ebs_gb` (Warn/Block + `acknowledged_warnings`), display explicit cloud billing warnings on paid resources (`aws_instance`, `aws_eip`, `aws_nat_gateway`), and apply `guardrail.public_port_policy` to Security Group rules opening sensitive ports (`22`, `3306`, `5432`, `6379`) to `0.0.0.0/0`.

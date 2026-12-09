@@ -60,11 +60,14 @@ type Server struct {
 	targetRuntimes    map[int64]*targetRuntime
 	dnsMu             sync.Mutex
 	dnsRuntimes       map[int64]*targetRuntime
+	awsMu             sync.Mutex
+	awsRuntimes       map[int64]*targetRuntime
 	stacksMu          sync.Mutex
 	stackRuntimes     map[int64]*targetRuntime
 	provision         provisionTiming
 	hostTarget        func(m store.Machine, ip string) remote.Target
 	cloudflareAPIBase string
+	awsClientFn       func(creds tf.AWSCredentials, region string) (*tf.AWSClient, error)
 
 	// Compliance checks and scheduler (IM9).
 	schedMu        sync.Mutex
@@ -107,6 +110,7 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
 		targetRuntimes: map[int64]*targetRuntime{},
 		dnsRuntimes:    map[int64]*targetRuntime{},
+		awsRuntimes:    map[int64]*targetRuntime{},
 		stackRuntimes:  map[int64]*targetRuntime{},
 		provision: provisionTiming{
 			sshWait:  60 * time.Second,
@@ -270,6 +274,27 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/dns/backups", action: ActionManageMachines, handle: s.listDNSBackups},
 		{pattern: "POST /api/dns/backups/{id}/preview", action: ActionManageMachines, handle: s.previewDNSRestore},
 		{pattern: "POST /api/dns/backups/{id}/restore", action: ActionManageMachines, handle: s.restoreDNSBackup},
+
+		// Stage 12 (OD-49): Guided AWS EC2 provisioning, runtime lifecycle, and EBS snapshots.
+		{pattern: "GET /api/aws/ec2", action: ActionView, handle: s.listAWSEC2},
+		{pattern: "POST /api/aws/ec2/preview", action: ActionOperate, handle: s.previewAWSEC2},
+		{pattern: "POST /api/aws/ec2", action: ActionManageMachines, handle: s.createAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/edit", action: ActionManageMachines, handle: s.editAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/remove", action: ActionManageMachines, handle: s.removeAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/cancel", action: ActionManageMachines, handle: s.cancelAWSEC2},
+		{pattern: "POST /api/aws/ec2/plan", action: ActionManageMachines, handle: s.planAWSEC2},
+		{pattern: "POST /api/aws/ec2/apply", action: ActionManageMachines, handle: s.applyAWSEC2},
+		{pattern: "POST /api/aws/ec2/drift", action: ActionOperate, handle: s.driftAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/start", action: ActionOperate, handle: s.startAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/stop", action: ActionOperate, handle: s.stopAWSEC2},
+		{pattern: "POST /api/aws/ec2/{id}/reboot", action: ActionOperate, handle: s.rebootAWSEC2},
+		{pattern: "GET /api/aws/ec2/{id}/snapshots", action: ActionView, handle: s.listAWSEC2Snapshots},
+		{pattern: "POST /api/aws/ec2/{id}/snapshots", action: ActionOperate, handle: s.createAWSEC2Snapshot},
+		{pattern: "POST /api/aws/ec2/{id}/snapshots/{snap}/delete", action: ActionManageMachines, handle: s.deleteAWSEC2Snapshot},
+		{pattern: "GET /api/aws/ec2/export", action: ActionManageMachines, handle: s.exportAWSEC2Bundle},
+		{pattern: "GET /api/aws/ec2/backups", action: ActionManageMachines, handle: s.listAWSEC2Backups},
+		{pattern: "POST /api/aws/ec2/backups/{id}/preview", action: ActionManageMachines, handle: s.previewAWSEC2Restore},
+		{pattern: "POST /api/aws/ec2/backups/{id}/restore", action: ActionManageMachines, handle: s.restoreAWSEC2Backup},
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},

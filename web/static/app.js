@@ -1652,6 +1652,8 @@ async function codePage(container) {
   const tfFiles = (r.data.terraform || []).slice().sort((a, b) => a.path.localeCompare(b.path));
   const tfTargets = (r.data.terraform_targets || []).slice();
   const tfStacks = (r.data.terraform_stacks || []).slice();
+  const tfDNS = (r.data.terraform_dns || []).slice();
+  const tfAWS = (r.data.terraform_aws || []).slice();
 
   const sections = [];
   const makeSection = (title, items, defaultOpen) => {
@@ -1711,8 +1713,28 @@ async function codePage(container) {
       false,
     ))
     : [];
-  const tfSection = (tfTargetSections.length || tfStackSections.length)
-    ? [...tfTargetSections, ...tfStackSections]
+  const tfDNSSections = tfDNS.length
+    ? tfDNS.map((dt) => makeSection(
+      'Cloudflare DNS — ' + dt.target_name,
+      (dt.files || []).slice().sort((a, b) => a.path.localeCompare(b.path)).map((f) => ({
+        ...f,
+        displayPath: 'terraform/cloudflare/' + dt.target_id + '/' + f.path,
+      })),
+      false,
+    ))
+    : [];
+  const tfAWSSections = tfAWS.length
+    ? tfAWS.map((at) => makeSection(
+      'AWS EC2 — ' + at.target_name,
+      (at.files || []).slice().sort((a, b) => a.path.localeCompare(b.path)).map((f) => ({
+        ...f,
+        displayPath: 'terraform/aws/' + at.target_id + '/' + f.path,
+      })),
+      false,
+    ))
+    : [];
+  const tfSection = (tfTargetSections.length || tfStackSections.length || tfDNSSections.length || tfAWSSections.length)
+    ? [...tfTargetSections, ...tfStackSections, ...tfDNSSections, ...tfAWSSections]
     : (tfFiles.length
       ? [makeSection('Terraform Configuration', tfFiles.map((f) => ({ ...f, displayPath: 'terraform/' + f.path })), true)]
       : []);
@@ -2838,6 +2860,18 @@ const ACTION_TEXT = {
   'dns.adopt': 'Adopt Cloudflare DNS record',
   'dns.export': 'Export Cloudflare DNS Terraform',
   'dns.restore': 'Restore Cloudflare DNS state backup',
+  'aws.ec2.create': 'Create AWS EC2 instance',
+  'aws.ec2.edit': 'Edit AWS EC2 instance',
+  'aws.ec2.remove': 'Remove AWS EC2 instance',
+  'aws.ec2.cancel': 'Revert AWS EC2 changes',
+  'aws.ec2.apply': 'Apply AWS EC2 plan',
+  'aws.ec2.start': 'Start AWS EC2 instance',
+  'aws.ec2.stop': 'Stop AWS EC2 instance',
+  'aws.ec2.reboot': 'Reboot AWS EC2 instance',
+  'aws.ec2.export': 'Export AWS EC2 Terraform',
+  'aws.ec2.restore': 'Restore AWS EC2 state backup',
+  'aws.snapshot.create': 'Create EBS snapshot',
+  'aws.snapshot.delete': 'Delete EBS snapshot',
   'machines.manage': 'Manage machines',
   'machine.create': 'Create machine',
   'machine.edit': 'Edit machine',
@@ -3679,6 +3713,10 @@ async function machinesPage(container, parsed) {
   const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
   if (tab === 'dns') {
     await renderDNSSubTab(container);
+    return;
+  }
+  if (tab === 'aws') {
+    await renderAWSSubTab(container);
     return;
   }
   if (tab === 'targets' && isAdmin()) {

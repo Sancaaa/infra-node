@@ -275,12 +275,35 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 			})
 		}
 	}
+	tfAWS := []tfTargetCode{}
+	if awsTargets, aerr := store.ListProviderTargets(s.db, tf.ProviderAWS); aerr == nil && len(awsTargets) > 0 {
+		for _, at := range awsTargets {
+			if _, err := s.generateAWSForTarget(at.ID); err != nil {
+				continue
+			}
+			runner := s.awsRunnerForTarget(at.ID)
+			aFiles, err := tf.ReadAWS(runner.Dir)
+			if err != nil {
+				continue
+			}
+			items := make([]file, len(aFiles))
+			for i, f := range aFiles {
+				items[i] = file{Path: f[0], Content: f[1]}
+			}
+			tfAWS = append(tfAWS, tfTargetCode{
+				TargetID:   at.ID,
+				TargetName: at.Name,
+				Files:      items,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"files":             out,
 		"terraform":         tfOut,
 		"terraform_targets": tfTargets,
 		"terraform_stacks":  tfStacks,
 		"terraform_dns":     tfDNS,
+		"terraform_aws":     tfAWS,
 	})
 }
 
