@@ -302,16 +302,20 @@ func PlainSummary(p *Plan) string {
 		return "No changes: everything matches."
 	}
 	singular, plural := "container", "containers"
-	hasLXC, hasVM := false, false
+	hasLXC, hasVM, hasDNS := false, false, false
 	for _, c := range p.Changes {
 		switch {
 		case strings.HasPrefix(c.Address, "proxmox_virtual_environment_vm."):
 			hasVM = true
 		case strings.HasPrefix(c.Address, "proxmox_virtual_environment_container."):
 			hasLXC = true
+		case strings.HasPrefix(c.Address, "cloudflare_dns_record."):
+			hasDNS = true
 		}
 	}
 	switch {
+	case hasDNS && !hasVM && !hasLXC:
+		singular, plural = "DNS record", "DNS records"
 	case hasVM && hasLXC:
 		singular, plural = "machine", "machines"
 	case hasVM:

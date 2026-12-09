@@ -1,18 +1,21 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"infra-node/internal/store"
 	"infra-node/internal/tf"
 )
 
-// Provider-agnostic non-Proxmox targets (Cloudflare, AWS) for OD-49 Stage 10.
+// Provider-agnostic non-Proxmox targets (Cloudflare, AWS) for OD-49 Stages 10-11.
 // Write-only credentials live in 0600 files under <data>/secrets/ and are
 // injected exclusively via subprocess Env, never returned in API responses.
 
@@ -21,10 +24,13 @@ type providerTargetView struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	Config     any    `json:"config"`
+	Discovery  any    `json:"discovery,omitempty"`
+	Defaults   any    `json:"defaults,omitempty"`
 	HasSecret  bool   `json:"has_secret"`
 	Configured bool   `json:"configured"`
 	IsDefault  bool   `json:"is_default"`
 	StackCount int    `json:"stack_count"`
+	DNSCount   int    `json:"dns_count,omitempty"`
 	CreatedAt  int64  `json:"created_at"`
 }
 
@@ -65,17 +71,41 @@ func (s *Server) providerTargetConfigured(t store.ProviderTarget) (hasSecret, co
 	}
 }
 
-func (s *Server) providerTargetViewOf(t store.ProviderTarget, stackCounts map[string]int) providerTargetView {
+func decodeProviderTargetDiscovery(kind, discoveryJSON string) any {
+	if kind == tf.ProviderCloudflare && discoveryJSON != "" {
+		var d tf.CloudflareDiscovery
+		if json.Unmarshal([]byte(discoveryJSON), &d) == nil {
+			return &d
+		}
+	}
+	return nil
+}
+
+func decodeProviderTargetDefaults(kind, defaultsJSON string) any {
+	if kind == tf.ProviderCloudflare {
+		var d tf.CloudflareDefaults
+		if defaultsJSON != "" {
+			_ = json.Unmarshal([]byte(defaultsJSON), &d)
+		}
+		return d
+	}
+	return nil
+}
+
+func (s *Server) providerTargetViewOf(t store.ProviderTarget, stackCounts map[string]int, dnsCounts map[int64]int) providerTargetView {
 	hasSecret, configured := s.providerTargetConfigured(t)
 	return providerTargetView{
 		ID:         t.ID,
 		Kind:       t.Kind,
 		Name:       t.Name,
 		Config:     decodeProviderTargetConfig(t.Kind, t.ConfigJSON),
+		Discovery:  decodeProviderTargetDiscovery(t.Kind, t.DiscoveryJSON),
+		Defaults:   decodeProviderTargetDefaults(t.Kind, t.DefaultsJSON),
 		HasSecret:  hasSecret,
 		Configured: configured,
 		IsDefault:  t.IsDefault,
 		StackCount: stackCounts[t.Kind+":"+strconv.FormatInt(t.ID, 10)],
+		DNSCount:   dnsCounts[t.ID],
 		CreatedAt:  t.CreatedAt,
 	}
 }
@@ -89,9 +119,13 @@ func (s *Server) listProviderTargetViews(kind string) ([]providerTargetView, err
 	if err != nil {
 		return nil, err
 	}
+	dnsCounts, err := store.CountDNSRecordsByTarget(s.db)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]providerTargetView, len(targets))
 	for i, t := range targets {
-		out[i] = s.providerTargetViewOf(t, counts)
+		out[i] = s.providerTargetViewOf(t, counts, dnsCounts)
 	}
 	return out, nil
 }
@@ -242,7 +276,7 @@ func (s *Server) createProviderTarget(w http.ResponseWriter, r *http.Request, me
 	}
 
 	s.record(r, me, "provider.target.create", targetLabel, store.ResultOK, detail)
-	writeJSON(w, http.StatusCreated, map[string]any{"target": s.providerTargetViewOf(created, map[string]int{})})
+	writeJSON(w, http.StatusCreated, map[string]any{"target": s.providerTargetViewOf(created, map[string]int{}, map[int64]int{})})
 }
 
 func (s *Server) updateProviderTarget(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -372,7 +406,122 @@ func (s *Server) updateProviderTarget(w http.ResponseWriter, r *http.Request, me
 
 	s.record(r, me, "provider.target.update", targetLabel, store.ResultOK, detail)
 	counts, _ := store.CountStacksByProviderTarget(s.db)
-	writeJSON(w, http.StatusOK, map[string]any{"target": s.providerTargetViewOf(existing, counts)})
+	dnsCounts, _ := store.CountDNSRecordsByTarget(s.db)
+	writeJSON(w, http.StatusOK, map[string]any{"target": s.providerTargetViewOf(existing, counts, dnsCounts)})
+}
+
+func (s *Server) cloudflareClientForTarget(targetID int64) (*tf.CloudflareClient, store.ProviderTarget, bool, error) {
+	var t store.ProviderTarget
+	var err error
+	if targetID > 0 {
+		t, err = store.GetProviderTarget(s.db, targetID)
+	} else {
+		t, err = store.GetDefaultProviderTarget(s.db, tf.ProviderCloudflare)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, store.ProviderTarget{}, false, nil
+	}
+	if err != nil {
+		return nil, store.ProviderTarget{}, false, err
+	}
+	if t.Kind != tf.ProviderCloudflare || s.remote == nil {
+		return nil, t, false, nil
+	}
+	tok, err := tf.LoadCloudflareSecret(tf.CloudflareSecretPath(s.remote.DataDir(), t.ID))
+	if err != nil || tok == "" {
+		return nil, t, false, err
+	}
+	return tf.NewCloudflareClient(tf.CloudflareConfig{APIToken: tok, BaseURL: s.cloudflareAPIBase}), t, true, nil
+}
+
+func (s *Server) testProviderTarget(w http.ResponseWriter, r *http.Request, _ store.User) {
+	t, ok := s.loadProviderTargetParam(w, r)
+	if !ok {
+		return
+	}
+	if t.Kind != tf.ProviderCloudflare {
+		writeError(w, http.StatusBadRequest, "Discovery test for AWS targets is scheduled for Stage 12.")
+		return
+	}
+	var req struct {
+		APIToken string `json:"api_token"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
+	tok := strings.TrimSpace(req.APIToken)
+	if tok == "" && s.remote != nil {
+		var err error
+		tok, err = tf.LoadCloudflareSecret(tf.CloudflareSecretPath(s.remote.DataDir(), t.ID))
+		if err != nil {
+			serverError(w, "read Cloudflare API token", err)
+			return
+		}
+	}
+	if err := tf.CheckCloudflareAPIToken(tok); err != nil {
+		writeError(w, http.StatusBadRequest, "Save or enter the Cloudflare API token first.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	disc, err := tf.NewCloudflareClient(tf.CloudflareConfig{APIToken: tok, BaseURL: s.cloudflareAPIBase}).Discover(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, scrubSecrets(err.Error(), s.streamSecrets()))
+		return
+	}
+	if raw, err := json.Marshal(disc); err == nil {
+		_ = store.SetProviderTargetDiscovery(s.db, t.ID, string(raw))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target_id": t.ID, "discovery": disc})
+}
+
+func (s *Server) saveProviderTargetDefaults(w http.ResponseWriter, r *http.Request, me store.User) {
+	t, ok := s.loadProviderTargetParam(w, r)
+	if !ok {
+		return
+	}
+	if t.Kind != tf.ProviderCloudflare {
+		writeError(w, http.StatusBadRequest, "Defaults for AWS targets are scheduled for Stage 12.")
+		return
+	}
+	var req tf.CloudflareDefaults
+	if !readJSON(w, r, &req) {
+		return
+	}
+	clean, err := tf.CheckCloudflareDefaults(req)
+	if err != nil {
+		s.failHost(w, r, me, "provider.target.defaults", "cloudflare "+t.Name, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, _ := json.Marshal(clean)
+	if clean.DefaultZoneID == "" && clean.DefaultTTL == 0 && clean.DefaultProxied == nil {
+		raw = nil
+	}
+	if err := store.SetProviderTargetDefaults(s.db, t.ID, string(raw)); err != nil {
+		serverError(w, "save Cloudflare target defaults", err)
+		return
+	}
+	t.DefaultsJSON = string(raw)
+	var parts []string
+	if clean.DefaultZoneID != "" {
+		parts = append(parts, "zone="+clean.DefaultZoneID)
+	}
+	if clean.DefaultTTL != 0 {
+		parts = append(parts, fmt.Sprintf("ttl=%d", clean.DefaultTTL))
+	}
+	if clean.DefaultProxied != nil {
+		parts = append(parts, fmt.Sprintf("proxied=%t", *clean.DefaultProxied))
+	}
+	summary := "cleared"
+	if len(parts) > 0 {
+		summary = strings.Join(parts, ", ")
+	}
+	s.record(r, me, "provider.target.defaults", "cloudflare "+t.Name, store.ResultOK, summary)
+	counts, _ := store.CountStacksByProviderTarget(s.db)
+	dnsCounts, _ := store.CountDNSRecordsByTarget(s.db)
+	writeJSON(w, http.StatusOK, map[string]any{"target": s.providerTargetViewOf(t, counts, dnsCounts)})
 }
 
 func (s *Server) setDefaultProviderTarget(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -407,6 +556,9 @@ func (s *Server) deleteProviderTarget(w http.ResponseWriter, r *http.Request, me
 		switch kind {
 		case tf.ProviderCloudflare:
 			_ = os.Remove(tf.CloudflareSecretPath(s.remote.DataDir(), t.ID))
+			_ = os.RemoveAll(tf.DNSWorkspaceDir(s.remote.DataDir(), t.ID))
+			s.clearPendingDNSPlan(t.ID)
+			s.deleteDNSState(t.ID)
 		case tf.ProviderAWS:
 			_ = os.Remove(tf.AWSSecretPath(s.remote.DataDir(), t.ID))
 		}

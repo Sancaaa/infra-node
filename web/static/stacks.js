@@ -43,6 +43,7 @@ resource "aws_key_pair" "infra_node" {
 function provisionSubTabs(activeTab) {
   const items = [
     { id: 'machines', label: 'Machines', show: true },
+    { id: 'dns', label: 'DNS', show: true },
     { id: 'stacks', label: 'Stacks (Raw HCL)', show: isAdmin() },
     { id: 'blueprints', label: 'Blueprints', show: canOperate() },
     { id: 'targets', label: 'Targets / Providers', show: isAdmin() },
@@ -167,24 +168,54 @@ async function renderTargetsSubTab(container) {
     if (list.length === 0) {
       return emptyText(isAWS
         ? 'No AWS targets yet. Add IAM credentials (stored 0600 and injected via AWS_* env vars) to run AWS Custom Stacks.'
-        : 'No Cloudflare targets yet. Add an API token (stored 0600 and injected via CLOUDFLARE_API_TOKEN) to run Cloudflare Custom Stacks.');
+        : 'No Cloudflare targets yet. Add an API token (stored 0600 and injected via CLOUDFLARE_API_TOKEN) to manage DNS records or Cloudflare Custom Stacks.');
     }
     return h('table', {},
       h('thead', {}, h('tr', {},
         th('Target'),
         th(isAWS ? 'Region' : 'Account ID', 'col-hide'),
         th('Credentials'),
-        th('Stacks'),
+        !isAWS ? th('Discovery', 'col-hide') : null,
+        !isAWS ? th('Defaults', 'col-hide') : null,
+        th(isAWS ? 'Stacks' : 'Stacks / DNS'),
         th('', 'col-act'))),
       h('tbody', {}, list.map((t) => {
         const cfg = t.config || {};
         const meta = isAWS ? (cfg.region || '—') : (cfg.account_id || '—');
+        const zones = (!isAWS && t.discovery && Array.isArray(t.discovery.zones)) ? t.discovery.zones : [];
+        const defParts = !isAWS && typeof summarizeCloudflareDefaults === 'function'
+          ? summarizeCloudflareDefaults(t.defaults)
+          : [];
+        const usedCount = (t.stack_count || 0) + (isAWS ? 0 : (t.dns_count || 0));
         return h('tr', {},
           h('td', { class: 'name' }, t.name, t.is_default ? h('span', { class: 'tag' }, 'Default') : null),
           h('td', { class: 'col-hide mono' }, meta),
           h('td', {}, dot(t.configured ? 'ok' : 'bad'), t.configured ? 'Configured' : 'Missing secret'),
-          h('td', { class: 'num' }, String(t.stack_count || 0)),
+          !isAWS ? h('td', { class: 'col-hide' }, t.discovery
+            ? [h('span', {}, zones.length + ' zone' + (zones.length === 1 ? '' : 's')),
+              t.discovery.checked_at ? h('div', { class: 'sub' }, ago(t.discovery.checked_at)) : null]
+            : h('span', { class: 'sub' }, 'Not tested')) : null,
+          !isAWS ? h('td', { class: 'col-hide sub' }, defParts.length ? defParts.join(' · ') : '—') : null,
+          h('td', { class: 'num' }, isAWS ? String(t.stack_count || 0) : ((t.stack_count || 0) + ' / ' + (t.dns_count || 0))),
           h('td', { class: 'col-act' }, rowMenu([
+            !isAWS && {
+              label: 'Test / Refresh discovery',
+              run: async () => {
+                const res = await api('POST', '/api/providers/targets/' + t.id + '/test', {});
+                if (!res.ok) { infoDialog('Cloudflare test failed', notice(res.data.error)); return; }
+                const zCount = (res.data.discovery && res.data.discovery.zones) ? res.data.discovery.zones.length : 0;
+                toast('Token active · ' + zCount + ' zone' + (zCount === 1 ? '' : 's') + ' discovered');
+                reloadTargets();
+              },
+            },
+            !isAWS && t.discovery && {
+              label: 'Discovery details…',
+              run: () => infoDialog('Cloudflare discovery — ' + t.name, renderCloudflareDiscovery(t.discovery)),
+            },
+            !isAWS && {
+              label: 'Defaults…',
+              run: () => cloudflareDefaultsDialog(t, reloadTargets),
+            },
             { label: 'Edit target…', run: () => providerTargetDialog(kind, t, reloadTargets) },
             !t.is_default && {
               label: 'Set as default',
@@ -198,8 +229,8 @@ async function renderTargetsSubTab(container) {
               label: 'Remove target…',
               danger: true,
               run: () => {
-                if (t.stack_count > 0) {
-                  infoDialog('Cannot remove ' + t.name, notice('This target is still used by ' + t.stack_count + ' custom Terraform stack(s). Delete those stacks first.'));
+                if (usedCount > 0) {
+                  infoDialog('Cannot remove ' + t.name, notice('This target is still used by ' + (t.stack_count || 0) + ' stack(s) and ' + (t.dns_count || 0) + ' DNS record(s). Remove those first.'));
                   return;
                 }
                 openDialog({
@@ -332,7 +363,11 @@ function providerTargetDialog(kind, existing, onSaved) {
 }
 
 async function renderBlueprintsSubTab(container) {
-  const [bpRes, pxRes] = await Promise.all([api('GET', '/api/blueprints'), api('GET', '/api/proxmox/targets')]);
+  const [bpRes, pxRes, dnsRes] = await Promise.all([
+    api('GET', '/api/blueprints'),
+    api('GET', '/api/proxmox/targets'),
+    api('GET', '/api/dns'),
+  ]);
   if (!bpRes.ok) {
     container.replaceChildren(pageHead('Blueprints'), provisionSubTabs('blueprints'), notice(bpRes.data.error));
     return;
@@ -341,6 +376,8 @@ async function renderBlueprintsSubTab(container) {
   const targets = pxRes && pxRes.ok ? (pxRes.data.targets || []) : [];
   const targetNames = new Map(targets.map((t) => [t.id, t.name]));
   const hasConfigured = targets.some((t) => t.configured);
+  const dnsData = dnsRes && dnsRes.ok ? dnsRes.data : null;
+  const hasCFConfigured = Boolean(dnsData && dnsData.configured);
 
   const newBtn = isAdmin()
     ? button('+ New custom blueprint', 'btn btn-primary', () => customBlueprintEditorDialog(null, targets, route))
@@ -351,6 +388,9 @@ async function renderBlueprintsSubTab(container) {
       else requestMachineDialog(bpID);
     })
     : null;
+  const cfDeployBtn = isAdmin() && hasCFConfigured && typeof dnsRecordDialog === 'function'
+    ? button('Deploy…', 'btn btn-small btn-primary', () => dnsRecordDialog(null, dnsData, () => { location.hash = '#/machines?tab=dns'; }))
+    : (isAdmin() ? button('Configure Cloudflare…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
 
   const customSection = blueprints.length === 0
     ? h('div', { class: 'empty' },
@@ -376,16 +416,22 @@ async function renderBlueprintsSubTab(container) {
           }) : null)))));
 
   container.replaceChildren(...[
-    pageHead('Blueprints', 'Reusable LXC and QEMU VM blueprints with optional locked parameters and live HCL preview.', newBtn),
+    pageHead('Blueprints', 'Reusable LXC, QEMU VM, and Cloudflare DNS blueprints with live HCL preview.', newBtn),
     provisionSubTabs('blueprints'),
     sectionHead('Built-in Blueprints & Presets', 'Standard templates ready to deploy or request.'),
     h('div', { class: 'bp-grid' },
-      MACHINE_BLUEPRINTS.map((def) => h('div', { class: 'bp-card' },
+      ...MACHINE_BLUEPRINTS.map((def) => h('div', { class: 'bp-card' },
         h('div', { class: 'bp-card-head' },
           h('span', { class: 'bp-card-title' }, def.title),
           h('span', { class: 'tag' }, def.kind.toUpperCase())),
         h('div', { class: 'sub bp-card-desc' }, def.subtitle),
-        h('div', { class: 'toolbar' }, deployBtnFor(def.id))))),
+        h('div', { class: 'toolbar' }, deployBtnFor(def.id)))),
+      h('div', { class: 'bp-card' },
+        h('div', { class: 'bp-card-head' },
+          h('span', { class: 'bp-card-title' }, 'Cloudflare DNS Record'),
+          h('span', { class: 'tag' }, 'DNS')),
+        h('div', { class: 'sub bp-card-desc' }, 'Guided A, AAAA, CNAME, TXT, or MX record with Host/Machine IP picker, zone conflict checks, and live HCL preview.'),
+        h('div', { class: 'toolbar' }, cfDeployBtn))),
     sectionHead('Custom Blueprints (Mini Foundry)', 'Constrained organization templates with locked fields and size caps.'),
     customSection,
   ].filter(Boolean));

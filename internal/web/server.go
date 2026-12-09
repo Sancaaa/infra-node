@@ -52,17 +52,19 @@ type Server struct {
 	// rebootSeq lets one "Reboot one by one" go at a time.
 	rebootSeq sync.Mutex
 
-	// Proxmox and Terraform (IM7, OD-46 Stage 6, OD-47 Stage 9). Each Proxmox
-	// target and each Custom Terraform Stack has its own isolated workspace,
-	// lock, pending plan, and drift report.
-	tf             tf.Runner
-	tfVersion      versionCache
-	targetsMu      sync.Mutex
-	targetRuntimes map[int64]*targetRuntime
-	stacksMu       sync.Mutex
-	stackRuntimes  map[int64]*targetRuntime
-	provision      provisionTiming
-	hostTarget     func(m store.Machine, ip string) remote.Target
+	// Proxmox, Cloudflare DNS, and Custom Stacks (IM7, OD-46, OD-47, OD-49).
+	// Each target and stack has its own isolated workspace, lock, pending plan, and drift report.
+	tf                tf.Runner
+	tfVersion         versionCache
+	targetsMu         sync.Mutex
+	targetRuntimes    map[int64]*targetRuntime
+	dnsMu             sync.Mutex
+	dnsRuntimes       map[int64]*targetRuntime
+	stacksMu          sync.Mutex
+	stackRuntimes     map[int64]*targetRuntime
+	provision         provisionTiming
+	hostTarget        func(m store.Machine, ip string) remote.Target
+	cloudflareAPIBase string
 
 	// Compliance checks and scheduler (IM9).
 	schedMu        sync.Mutex
@@ -104,6 +106,7 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		ansible:    ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
 		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
 		targetRuntimes: map[int64]*targetRuntime{},
+		dnsRuntimes:    map[int64]*targetRuntime{},
 		stackRuntimes:  map[int64]*targetRuntime{},
 		provision: provisionTiming{
 			sshWait:  60 * time.Second,
@@ -243,12 +246,30 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/proxmox/targets/{id}/default", action: ActionSettings, handle: s.setDefaultProxmoxTarget},
 		{pattern: "POST /api/proxmox/targets/{id}/delete", action: ActionSettings, handle: s.deleteProxmoxTarget},
 
-		// Stage 10 (OD-49): Non-Proxmox provider targets (Cloudflare, AWS).
+		// Stage 10-11 (OD-49): Non-Proxmox provider targets (Cloudflare, AWS) & Guided Cloudflare DNS.
 		{pattern: "GET /api/providers/targets", action: ActionSettings, handle: s.listProviderTargets},
 		{pattern: "POST /api/providers/targets", action: ActionSettings, handle: s.createProviderTarget},
 		{pattern: "POST /api/providers/targets/{id}", action: ActionSettings, handle: s.updateProviderTarget},
+		{pattern: "POST /api/providers/targets/{id}/test", action: ActionSettings, handle: s.testProviderTarget},
+		{pattern: "POST /api/providers/targets/{id}/defaults", action: ActionSettings, handle: s.saveProviderTargetDefaults},
 		{pattern: "POST /api/providers/targets/{id}/default", action: ActionSettings, handle: s.setDefaultProviderTarget},
 		{pattern: "POST /api/providers/targets/{id}/delete", action: ActionSettings, handle: s.deleteProviderTarget},
+		{pattern: "GET /api/providers/targets/{id}/zones/{zone_id}/records", action: ActionManageMachines, handle: s.listZoneDNSRecords},
+
+		{pattern: "GET /api/dns", action: ActionView, handle: s.listDNS},
+		{pattern: "POST /api/dns/preview", action: ActionOperate, handle: s.previewDNSRecord},
+		{pattern: "POST /api/dns", action: ActionManageMachines, handle: s.createDNSRecord},
+		{pattern: "POST /api/dns/{id}/edit", action: ActionManageMachines, handle: s.editDNSRecord},
+		{pattern: "POST /api/dns/{id}/remove", action: ActionManageMachines, handle: s.removeDNSRecord},
+		{pattern: "POST /api/dns/{id}/cancel", action: ActionManageMachines, handle: s.cancelDNSRecord},
+		{pattern: "POST /api/dns/plan", action: ActionManageMachines, handle: s.planDNS},
+		{pattern: "POST /api/dns/apply", action: ActionManageMachines, handle: s.applyDNS},
+		{pattern: "POST /api/dns/drift", action: ActionOperate, handle: s.driftDNS},
+		{pattern: "POST /api/dns/adopt/preview", action: ActionManageMachines, handle: s.adoptDNSPreview},
+		{pattern: "GET /api/dns/export", action: ActionManageMachines, handle: s.exportDNSBundle},
+		{pattern: "GET /api/dns/backups", action: ActionManageMachines, handle: s.listDNSBackups},
+		{pattern: "POST /api/dns/backups/{id}/preview", action: ActionManageMachines, handle: s.previewDNSRestore},
+		{pattern: "POST /api/dns/backups/{id}/restore", action: ActionManageMachines, handle: s.restoreDNSBackup},
 
 		{pattern: "GET /api/machines", action: ActionView, handle: s.listMachines},
 		{pattern: "POST /api/machines", action: ActionManageMachines, handle: s.createMachine},

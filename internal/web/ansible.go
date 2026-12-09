@@ -253,11 +253,34 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 			})
 		}
 	}
+	tfDNS := []tfTargetCode{}
+	if cfTargets, cerr := store.ListProviderTargets(s.db, tf.ProviderCloudflare); cerr == nil && len(cfTargets) > 0 {
+		for _, ct := range cfTargets {
+			if _, err := s.generateDNSForTarget(ct.ID); err != nil {
+				continue
+			}
+			runner := s.dnsRunnerForTarget(ct.ID)
+			dFiles, err := tf.ReadDNS(runner.Dir)
+			if err != nil {
+				continue
+			}
+			items := make([]file, len(dFiles))
+			for i, f := range dFiles {
+				items[i] = file{Path: f[0], Content: f[1]}
+			}
+			tfDNS = append(tfDNS, tfTargetCode{
+				TargetID:   ct.ID,
+				TargetName: ct.Name,
+				Files:      items,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"files":             out,
 		"terraform":         tfOut,
 		"terraform_targets": tfTargets,
 		"terraform_stacks":  tfStacks,
+		"terraform_dns":     tfDNS,
 	})
 }
 

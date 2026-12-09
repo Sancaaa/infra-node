@@ -40,6 +40,7 @@ type savedPlan struct {
 	Summary    string
 	Actions    map[string]string // machine name -> create/update/replace/destroy
 	Adopt      *store.Machine    // non-nil when this plan imports an unmanaged container (IM8)
+	AdoptDNS   *store.DNSRecord  // non-nil when this plan imports an unmanaged Cloudflare DNS record (Stage 11)
 	Guardrails GuardrailCheck
 }
 

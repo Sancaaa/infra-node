@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), and AST HCL Guardrails & Multi-Provider Target Foundation (OD-49 Stage 10) are implemented (awaiting owner verification of Stages 6–10). Cloudflare DNS and AWS Provisioning (OD-49 Stages 11–12) are planned next.**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), AST HCL Guardrails & Multi-Provider Target Foundation (OD-49 Stage 10), and Cloudflare DNS Provisioning (OD-49 Stage 11) are implemented (awaiting owner verification of Stages 6–11). AWS Provisioning (OD-49 Stage 12) is planned next.**
 
 ---
 
@@ -483,13 +483,13 @@ Extends `infra-node`'s OD-47 3-abstraction provisioning model (`Targets / Provid
 - Existing Proxmox targets, machines, and stacks work identically with zero state or DB breakage, and `go test ./...` passes with `CGO_ENABLED=0`.
 
 ### Stage 11 — Cloudflare DNS Provisioning (Stdlib `net/http` + Terraform)
-- [ ] **Cloudflare Target & Discovery (`internal/tf/cloudflare.go`, zero new dependencies):**
+- [x] **Cloudflare Target & Discovery (`internal/tf/cloudflare.go`, zero new dependencies):**
   - Store write-only API token in `<data>/secrets/cloudflare-<id>.secret` (`0600`), scrubbed from all responses, logs, Audit entries, and `.zip` exports, and passed to Terraform exclusively via `CLOUDFLARE_API_TOKEN`.
   - Implement stdlib `net/http` client for `GET /client/v4/user/tokens/verify`, paginated `GET /client/v4/zones`, and `GET /client/v4/zones/{zone_id}/dns_records` (for discovery cache, conflict detection, and Adopt).
   - Support per-target defaults (`default_zone_id`, `default_ttl`, `default_proxied`) in **Targets / Providers**.
-- [ ] **Cloudflare Custom Terraform Stacks (pinned `cloudflare/cloudflare` v5.x):**
+- [x] **Cloudflare Custom Terraform Stacks (pinned `cloudflare/cloudflare` v5.x):**
   - Generate locked `versions.tf` + `provider.tf` (`provider "cloudflare" {}` using env auth) in isolated `<data>/terraform/stacks/<id>/` workspaces with AST `cloudflare_*` prefix guardrails, starter HCL templates, `Validate → Plan → Apply → Drift → Destroy`, 30-deep state backups, and secret-free `.zip` export.
-- [ ] **Guided DNS Records (`dns_records` table, migration #38 + isolated `<data>/terraform/cloudflare/<target_id>/`):**
+- [x] **Guided DNS Records (`dns_records` table, migration #38 + isolated `<data>/terraform/cloudflare/<target_id>/`):**
   - Generate managed `main.tf` (`for_each = var.dns_records` over `cloudflare_dns_record`) + `dns.auto.tfvars.json` + per-target mutex + 30-deep state backups.
   - Support record types `A`, `AAAA`, `CNAME`, `TXT`, `MX` (with priority), `ttl` (`1` Auto or `60–86400`), `proxied` (valid on `A`/`AAAA`/`CNAME` only), and `comment`.
   - Add **Host/Machine IP Picker** on `A`/`AAAA` records to prefill addresses from existing `infra-node` Hosts/Machines alongside manual entry.

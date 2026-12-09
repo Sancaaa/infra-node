@@ -2827,8 +2827,17 @@ const ACTION_TEXT = {
   'proxmox.target.delete': 'Remove Proxmox target',
   'provider.target.create': 'Add provider target',
   'provider.target.update': 'Update provider target',
+  'provider.target.defaults': 'Update provider target defaults',
   'provider.target.default': 'Set default provider target',
   'provider.target.delete': 'Remove provider target',
+  'dns.create': 'Create DNS record',
+  'dns.edit': 'Edit DNS record',
+  'dns.remove': 'Remove DNS record',
+  'dns.cancel': 'Revert DNS record changes',
+  'dns.apply': 'Apply Cloudflare DNS plan',
+  'dns.adopt': 'Adopt Cloudflare DNS record',
+  'dns.export': 'Export Cloudflare DNS Terraform',
+  'dns.restore': 'Restore Cloudflare DNS state backup',
   'machines.manage': 'Manage machines',
   'machine.create': 'Create machine',
   'machine.edit': 'Edit machine',
@@ -3668,6 +3677,10 @@ let machinesFilterKind = 'all';
 
 async function machinesPage(container, parsed) {
   const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
+  if (tab === 'dns') {
+    await renderDNSSubTab(container);
+    return;
+  }
   if (tab === 'targets' && isAdmin()) {
     await renderTargetsSubTab(container);
     return;

@@ -368,6 +368,31 @@ var migrations = []string{
 		created_at     INTEGER NOT NULL
 	);
 	ALTER TABLE tf_stacks ADD COLUMN provider_kind TEXT NOT NULL DEFAULT 'proxmox' CHECK (provider_kind IN ('proxmox', 'cloudflare', 'aws'));`,
+
+	// 38 (OD-49 Stage 11): Guided Cloudflare DNS records managed via Terraform
+	// in isolated <data>/terraform/cloudflare/<target_id>/ workspaces.
+	`CREATE TABLE dns_records (
+		id             INTEGER PRIMARY KEY,
+		target_id      INTEGER NOT NULL,
+		tf_key         TEXT    NOT NULL,
+		zone_id        TEXT    NOT NULL,
+		zone_name      TEXT    NOT NULL DEFAULT '',
+		name           TEXT    NOT NULL,
+		type           TEXT    NOT NULL CHECK (type IN ('A', 'AAAA', 'CNAME', 'TXT', 'MX')),
+		content        TEXT    NOT NULL,
+		ttl            INTEGER NOT NULL DEFAULT 1,
+		proxied        INTEGER NOT NULL DEFAULT 0,
+		priority       INTEGER NOT NULL DEFAULT 0,
+		comment        TEXT    NOT NULL DEFAULT '',
+		cf_record_id   TEXT    NOT NULL DEFAULT '',
+		applied_spec   TEXT    NOT NULL DEFAULT '',
+		applied_at     INTEGER NOT NULL DEFAULT 0,
+		pending_delete INTEGER NOT NULL DEFAULT 0,
+		created_at     INTEGER NOT NULL,
+		updated_at     INTEGER NOT NULL,
+		UNIQUE(target_id, tf_key)
+	);
+	CREATE INDEX idx_dns_records_target ON dns_records (target_id, zone_id);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard
