@@ -3712,11 +3712,19 @@ let machinesFilterKind = 'all';
 async function machinesPage(container, parsed) {
   const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
   if (tab === 'dns') {
-    await renderDNSSubTab(container);
+    if (typeof renderDNSSubTab === 'function') {
+      await renderDNSSubTab(container);
+    } else {
+      container.replaceChildren(pageHead('Cloudflare DNS'), provisionSubTabs('dns'), notice('DNS UI module (/dns.js) did not load. Hard-refresh (Ctrl+Shift+R) or clear CDN cache.'));
+    }
     return;
   }
   if (tab === 'aws') {
-    await renderAWSSubTab(container);
+    if (typeof renderAWSSubTab === 'function') {
+      await renderAWSSubTab(container);
+    } else {
+      container.replaceChildren(pageHead('AWS EC2'), provisionSubTabs('aws'), notice('AWS EC2 UI module (/aws.js) did not load. Hard-refresh (Ctrl+Shift+R) or clear CDN cache.'));
+    }
     return;
   }
   if (tab === 'targets' && isAdmin()) {
@@ -4291,7 +4299,14 @@ async function route() {
   nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.page === page.id));
   const ticket = ++drawing;
   const container = h('div');
-  await page.render(container, parsed);
+  try {
+    await page.render(container, parsed);
+  } catch (err) {
+    container.replaceChildren(
+      pageHead(page.title),
+      notice('Failed to render page: ' + ((err && err.message) || String(err)) + '. Try Ctrl+Shift+R if you recently rebuilt infra-node.'),
+    );
+  }
   if (ticket === drawing && me) {
     view.replaceChildren(...container.childNodes);
     if (page.id === 'hosts' && parsed.sub === 'add') {

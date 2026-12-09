@@ -28,7 +28,7 @@ func Static() (http.Handler, error) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store, must-revalidate")
 		server.ServeHTTP(w, r)
 	}), nil
 }
