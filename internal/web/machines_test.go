@@ -1475,7 +1475,7 @@ func main() {
 	}
 
 	// Accept drift targets proxmox_virtual_environment_vm.vm["app-vm"].
-	a.s.setLastDrift(&driftReport{
+	a.s.setLastDrift(1, &driftReport{
 		CheckedAt: time.Now().Unix(),
 		Items:     []tf.DriftDetail{{Machine: "app-vm", Action: "update", MemoryMB: 4096, Sentence: "app-vm memory 2048 → 4096"}},
 	})

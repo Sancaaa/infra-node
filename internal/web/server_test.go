@@ -131,7 +131,7 @@ func (a *testApp) do(method, path string, cookie *http.Cookie, body any) *httpte
 
 func (a *testApp) events() []store.Event {
 	a.t.Helper()
-	events, err := store.ListEvents(a.db, 0, 200)
+	events, err := store.ListEvents(a.db, 0, 500)
 	if err != nil {
 		a.t.Fatal(err)
 	}

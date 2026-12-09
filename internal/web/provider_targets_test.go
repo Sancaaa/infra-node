@@ -191,7 +191,7 @@ func TestStage10ProviderTargetsSecretsAndStacks(t *testing.T) {
 		"name":          "aws-keys",
 		"provider_kind": "aws",
 		"target_id":     awsID,
-		"hcl_content":   `resource "aws_key_pair" "k" { key_name = "k" public_key = var.ssh_public_key }`,
+		"hcl_content":   "resource \"aws_key_pair\" \"k\" {\n  key_name   = \"k\"\n  public_key = var.ssh_public_key\n}\n",
 	})
 	want(t, awsStackRec, http.StatusCreated)
 	for _, sec := range []string{awsKeyID, awsSecret, awsSess} {

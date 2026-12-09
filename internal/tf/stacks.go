@@ -235,10 +235,6 @@ func (w *stackASTWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
 	return nil
 }
 
-func (w *stackASTWalker) Exit(hclsyntax.Node) hcl.Diagnostics {
-	return nil
-}
-
 func (w *stackASTWalker) checkBlock(b *hclsyntax.Block) {
 	switch b.Type {
 	case "provisioner":
@@ -321,7 +317,7 @@ func CheckTerraformContent(hclText string, providerKind ...string) error {
 	}
 
 	walker := &stackASTWalker{kind: kind, prefix: kind + "_"}
-	_ = hclsyntax.VisitAll(body, walker)
+	_ = hclsyntax.VisitAll(body, walker.Enter)
 	return walker.err
 }
 

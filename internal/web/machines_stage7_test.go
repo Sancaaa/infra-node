@@ -43,7 +43,7 @@ func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
 	}
 	tid := targetResp.Target.ID
 
-	want(t, a.do("PUT", "/api/proxmox/targets/"+jsonInt(tid)+"/defaults", admin, map[string]any{
+	want(t, a.do("POST", "/api/proxmox/targets/"+jsonInt(tid)+"/defaults", admin, map[string]any{
 		"naming_prefix":   "lab-",
 		"default_pool_id": "apps",
 		"default_tags":    "managed, stage7",
@@ -52,10 +52,11 @@ func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
 		"default_dns":     "1.1.1.1",
 	}), http.StatusOK)
 
-	want(t, a.do("PUT", "/api/settings/guardrails", admin, map[string]any{
-		"max_cores":     8,
-		"max_memory_mb": 16384,
-		"max_disk_gb":   200,
+	want(t, a.do("POST", "/api/settings/guardrails", admin, map[string]any{
+		"max_cores":          8,
+		"max_memory_mb":      16384,
+		"max_disk_gb":        200,
+		"public_port_policy": "warn",
 	}), http.StatusOK)
 
 	// 1. Live Terraform Preview returns guardrails: blocked on quota excess, warning on bind mount + password, and masks secrets.
@@ -82,7 +83,7 @@ func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
 	if strings.Contains(prevBody, initPW) {
 		t.Fatalf("preview response leaked literal initial_password")
 	}
-	if !strings.Contains(prevBody, `"status":"blocked"`) || !strings.Contains(prevBody, `"lxc_passwords"`) || !strings.Contains(prevBody, `pool_id`) {
+	if !strings.Contains(prevBody, `"status":"blocked"`) || !strings.Contains(prevBody, `lxc_passwords`) || !strings.Contains(prevBody, `pool_id`) {
 		t.Fatalf("unexpected preview response: %s", prevBody)
 	}
 
@@ -243,7 +244,7 @@ func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
 	if !strings.Contains(snippetBody, "#cloud-config") || !strings.Contains(snippetBody, "  - postgresql") {
 		t.Fatalf("expected cloud-config snippet in .zip export, got:\n%s", snippetBody)
 	}
-	if !strings.Contains(tfvarsBody, `"serial_console": true`) || !strings.Contains(tfvarsBody, `"agent_trim": true`) {
+	if !strings.Contains(tfvarsBody, `serial_console    = true`) || !strings.Contains(tfvarsBody, `agent_trim        = true`) {
 		t.Fatalf("expected Stage 7 VM fields in terraform.tfvars.example, got:\n%s", tfvarsBody)
 	}
 

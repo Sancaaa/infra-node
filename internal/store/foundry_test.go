@@ -8,7 +8,7 @@ import (
 )
 
 func TestStage8FoundryRulesAndRequestsCRUD(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	db, err := OpenDB(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

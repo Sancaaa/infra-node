@@ -706,7 +706,11 @@ func parseAndCheckMachineInput(req machineInputReq, defaultAdoptTemplate bool) (
 	}
 	extra.Blueprint = strings.TrimSpace(extra.Blueprint)
 	if extra.Blueprint != "" {
-		if err := tf.CheckIdent(extra.Blueprint, "blueprint"); err != nil {
+		if slug, ok := strings.CutPrefix(extra.Blueprint, "custom:"); ok {
+			if err := tf.CheckMachineName(slug); err != nil {
+				return store.Machine{}, "", tf.CheckError("Pick a valid blueprint.")
+			}
+		} else if err := tf.CheckIdent(extra.Blueprint, "blueprint"); err != nil {
 			return store.Machine{}, "", err
 		}
 	}

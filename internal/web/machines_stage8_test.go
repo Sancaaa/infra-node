@@ -150,7 +150,7 @@ func TestStage8BlueprintsGuardrailRulesRequestsAndCampaigns(t *testing.T) {
 	if err := store.MarkMachineApplied(a.s.db, legacy.ID, 120, "10.0.0.120", legacy.SizeSpec(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	want(t, a.do("PUT", "/api/proxmox/targets/"+jsonInt(tid)+"/defaults", admin, map[string]any{
+	want(t, a.do("POST", "/api/proxmox/targets/"+jsonInt(tid)+"/defaults", admin, map[string]any{
 		"default_pool_id": "prod-pool",
 		"default_tags":    "managed",
 	}), http.StatusOK)
