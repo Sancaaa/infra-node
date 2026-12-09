@@ -810,7 +810,7 @@ async function ec2BackupsDialog(targets) {
               dlg.close();
               toast('Restored AWS EC2 state backup ' + b.id);
               route();
-            }))))));
+            })))))));
   }
 
   let targetSelRow = null;

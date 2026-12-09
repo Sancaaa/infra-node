@@ -723,7 +723,7 @@ async function dnsBackupsDialog(targets) {
               dlg.close();
               toast('Restored DNS state backup ' + b.id);
               route();
-            }))))));
+            })))))));
   }
 
   let targetSelRow = null;

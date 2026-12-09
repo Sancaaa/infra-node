@@ -3709,56 +3709,21 @@ function pickTargetDialog(title, targets, submitLabel, onPick) {
 let machinesFilterTarget = 'all';
 let machinesFilterKind = 'all';
 
-const loadedModulePromises = new Map();
-
-function ensureModuleScript(src, isReady) {
-  if (isReady()) return Promise.resolve({ ok: true });
-  if (loadedModulePromises.has(src)) {
-    return loadedModulePromises.get(src).then((res) => (isReady() ? { ok: true } : res));
-  }
-  const p = new Promise((resolve) => {
-    const existing = document.querySelector('script[src="' + src + '"]');
-    if (existing && isReady()) {
-      resolve({ ok: true });
-      return;
-    }
-    const s = document.createElement('script');
-    s.src = src + '?v=' + Date.now();
-    s.async = false;
-    s.onload = () => resolve(isReady()
-      ? { ok: true }
-      : { ok: false, reason: src + ' loaded cleanly, but expected functions are still missing (possible JS syntax error in DevTools Console).' });
-    s.onerror = async () => {
-      try {
-        const resp = await fetch(src, { cache: 'no-store' });
-        resolve({ ok: false, reason: src + ' failed to load (HTTP ' + resp.status + ').' });
-      } catch (err) {
-        resolve({ ok: false, reason: src + ' network error: ' + ((err && err.message) || err) });
-      }
-    };
-    document.head.append(s);
-  });
-  loadedModulePromises.set(src, p);
-  return p;
-}
-
 async function machinesPage(container, parsed) {
   const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
   if (tab === 'dns') {
-    const mod = await ensureModuleScript('/dns.js', () => typeof renderDNSSubTab === 'function');
-    if (mod.ok && typeof renderDNSSubTab === 'function') {
+    if (typeof renderDNSSubTab === 'function') {
       await renderDNSSubTab(container);
     } else {
-      container.replaceChildren(pageHead('Cloudflare DNS'), provisionSubTabs('dns'), notice(mod.reason || 'DNS UI module (/dns.js) did not load.'));
+      container.replaceChildren(pageHead('Cloudflare DNS'), provisionSubTabs('dns'), notice('DNS UI module (/dns.js) did not load. Hard-refresh (Ctrl+Shift+R) or clear CDN cache.'));
     }
     return;
   }
   if (tab === 'aws') {
-    const mod = await ensureModuleScript('/aws.js', () => typeof renderAWSSubTab === 'function');
-    if (mod.ok && typeof renderAWSSubTab === 'function') {
+    if (typeof renderAWSSubTab === 'function') {
       await renderAWSSubTab(container);
     } else {
-      container.replaceChildren(pageHead('AWS EC2'), provisionSubTabs('aws'), notice(mod.reason || 'AWS EC2 UI module (/aws.js) did not load.'));
+      container.replaceChildren(pageHead('AWS EC2'), provisionSubTabs('aws'), notice('AWS EC2 UI module (/aws.js) did not load. Hard-refresh (Ctrl+Shift+R) or clear CDN cache.'));
     }
     return;
   }

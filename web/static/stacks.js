@@ -138,10 +138,6 @@ function provisionSubTabs(activeTab) {
 }
 
 async function renderTargetsSubTab(container) {
-  await Promise.all([
-    typeof ensureModuleScript === 'function' ? ensureModuleScript('/dns.js', () => typeof renderCloudflareDiscovery === 'function') : Promise.resolve(),
-    typeof ensureModuleScript === 'function' ? ensureModuleScript('/aws.js', () => typeof renderAWSDiscovery === 'function') : Promise.resolve(),
-  ]);
   const [px, prov] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/providers/targets')]);
   if (!px.ok) {
     container.replaceChildren(
@@ -458,10 +454,6 @@ function providerTargetDialog(kind, existing, onSaved) {
 }
 
 async function renderBlueprintsSubTab(container) {
-  await Promise.all([
-    typeof ensureModuleScript === 'function' ? ensureModuleScript('/dns.js', () => typeof dnsRecordDialog === 'function') : Promise.resolve(),
-    typeof ensureModuleScript === 'function' ? ensureModuleScript('/aws.js', () => typeof ec2Dialog === 'function') : Promise.resolve(),
-  ]);
   const [bpRes, pxRes, dnsRes, awsRes] = await Promise.all([
     api('GET', '/api/blueprints'),
     api('GET', '/api/proxmox/targets'),
