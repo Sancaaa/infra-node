@@ -4,7 +4,7 @@ This replaces the first two versions (plan `plans/03-infra-manager.md`, OD-04). 
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order. Don't start the next milestone until the owner has checked every done criterion of the current one.
 
-**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), and Multi-Provider Expansion (`hcl/v2`, Cloudflare DNS & AWS EC2 — OD-49 Stages 10–12) are implemented (awaiting owner verification of Stages 6–12).**
+**Status: IM0 to IM9, Guided IaC Generator & Guardrails (OD-43 Stages 0–3), Proxmox Resilience & Host Configuration (Stages 4–5), Ansible UX, Scoped Vault & Code Page (OD-45), Multi-Target Proxmox, Guided Blueprints & Mini Foundry (OD-46 Stages 6–8), Provider-Agnostic Provisioning Sub-Tabs & Custom Terraform Stacks (OD-47 Stage 9), and Multi-Provider Expansion (`hcl/v2`, Cloudflare DNS & AWS EC2 — OD-49 Stages 10–12) are implemented (awaiting owner verification of Stages 6–12). Stages 13–18 (OD-51 to OD-55: operational maturity, R2 resilience, hybrid GitOps and daily-driver QoL) are planned, not started; the target architecture for them is `docs/infra_node_target_spec.md`.**
 
 ---
 
@@ -79,15 +79,18 @@ One `can(user, action)` function on the server decides. The browser only hides b
 - A secret (a password typed in Add host, the Proxmox token, vault values) is never written to the database, a log, History or an API answer. Tests check this.
 - Commands are off by default (OD-04's redesign stays): no "Ran" blocks under every table.
 
-## Dependencies (approved by the owner, 2026-11-22 / 2026-12-05 / 2026-12-10)
+## Dependencies (approved by the owner, 2026-11-22 / 2026-12-05 / 2026-12-10 / 2026-12-13)
 
 1. **`golang.org/x/crypto`** for SSH (`ssh`) and password hashing (`bcrypt`). k3s manager (OD-01) and headnode already use it.
 2. **`modernc.org/sqlite`** for storage. It is pure Go, so no cgo is needed, and headnode uses the same one. Users, sessions, hosts, groups, History and writes from several requests at once are what a database is for. JSON files with one mutex were the rejected alternative.
 3. **`gopkg.in/yaml.v3`** (approved 2026-12-05, OD-44) for AST-based Ansible playbook guardrails (`yaml.Node`), shell/raw module detection, and deterministic YAML rendering (`Task Builder`, `vars`, `!vault`) without regex/string fragility.
 4. **`github.com/hashicorp/hcl/v2`** (approved 2026-12-10, OD-49) for AST-based Terraform HCL guardrails (`hclsyntax`) and formatting (`hclwrite`) on Custom Terraform Stacks — closing string/heredoc template-interpolation bypasses (`${file(...)}`) and enforcing provider-scoped resource rules across Proxmox, Cloudflare, and AWS.
-5. **`github.com/aws/aws-sdk-go-v2`** — modular sub-packages only (`config`, `credentials`, `service/sts`, `service/ec2`, approved 2026-12-10, OD-49) for AWS SigV4 authentication, EC2 XML API discovery/lifecycle, pagination, and retries. *(Cloudflare DNS remains on stdlib `net/http` JSON without `cloudflare-go`.)*
+5. **`github.com/aws/aws-sdk-go-v2`** — modular sub-packages only (`config`, `credentials`, `service/sts`, `service/ec2`, approved 2026-12-10, OD-49; plus `service/s3`, approved 2026-12-13, OD-53) for AWS SigV4 authentication, EC2 XML API discovery/lifecycle, pagination and retries, and native Cloudflare R2 bucket checks (`HeadBucket`) and backup uploads/downloads (`PutObject`/`GetObject`/`ListObjectsV2`) without `rclone` or `awscli`. *(Cloudflare DNS remains on stdlib `net/http` JSON without `cloudflare-go`.)*
+6. **`filippo.io/age`** (approved 2026-12-13, OD-53) — pure-Go authenticated encryption for `infra-node backup` archives (SQLite snapshot + `keys/` + `secrets/`) before they go to Cloudflare R2.
 
 Nothing else without a new approval.
+
+**External binaries on the VPS** (checked by `start.sh tools`): `terraform` (**`>= 1.10`** for the native S3/R2 lockfile, OD-53), `ansible` / `ansible-playbook` / `ansible-vault`, `openssh-client`, `git`, and `caddy`. Optional: `litestream`, for continuous SQLite WAL replication to R2.
 
 ---
 
@@ -526,13 +529,128 @@ Extends `infra-node`'s OD-47 3-abstraction provisioning model (`Targets / Provid
 
 ---
 
+## Operational maturity, R2 resilience, hybrid GitOps & senior daily-driver QoL (OD-51 to OD-55)
+
+Keeps `infra-node` on the single-VPS, zero-build, `CGO_ENABLED=0` architecture (6 module families) while making it safe for `dev`/`staging`/`prod` in one dashboard, surviving the VPS dying, and pleasant to drive every day. The full target-state reference is `docs/infra_node_target_spec.md`.
+
+### Stage 13 — Single-VPS Concurrency, Environment Scoped RBAC & Production Guardrails (OD-51)
+- [ ] **Target-set lock manager & worker semaphore (`internal/web/`):**
+  - Replace global `ansibleMu` with a per-target lock manager that acquires locks on the sorted set of `host_id`s involved in a run (preventing deadlocks and allowing runs on disjoint hosts to execute concurrently).
+  - Enforce a bounded concurrency semaphore (default `3` concurrent runs, configurable via `INFRA_NODE_MAX_CONCURRENT_RUNS`) so a single VPS cannot be OOM-killed by overlapping Ansible/Terraform subprocesses.
+  - Expose live running/queued jobs in `GET /api/runs/active` and a compact status pill in the top header.
+- [ ] **Environment tags & group-scoped RBAC (Migration `#40`):**
+  - Add `environment` (`'dev' | 'staging' | 'prod'`, default `'prod'`) to `hosts`, `groups`, and `tf_stacks`, plus `notes` on `hosts`/`groups` and optional `jump_host`, `jump_user`, `jump_port` on `hosts` (used in Stage 18).
+  - Add `user_group_roles` (`user_id`, `group_id`, `role IN ('viewer', 'operator')`) and update `internal/web/permissions.go` so `operator` access can be scoped per group/environment while `admin` remains global.
+- [ ] **Typed confirmation guardrails:**
+  - Require typed confirmation (exact target, group, or stack name) in the UI and validated server-side via a confirmation field on the execute request whenever:
+    - Target host/group/stack has `environment = 'prod'` for mutating runs, OR
+    - A Terraform plan contains `destroy > 0` or `replace > 0`.
+
+**Done when:**
+- Two Ansible runs targeting disjoint host groups execute concurrently while a third run targeting an already-locked host waits cleanly without error.
+- A group-scoped `operator` can operate on `staging` hosts in their assigned group and receives `403 Forbidden` on `prod` hosts outside their scope.
+- Attempting a destructive Terraform `apply` or a `prod` apply without matching typed confirmation is rejected by both UI and API.
+
+### Stage 14 — Outbound Telegram Alerting & Drift Snooze (OD-52, amends OD-23)
+- [ ] **Headnode-parity Telegram subsystem (`internal/web/telegram.go`, `telegram_api.go`):**
+  - Implement stdlib `net/http` outbound-only Telegram client with `getUpdates` long polling (30-second timeout), ignoring all messages except `/start <code>` in private chats.
+  - Store dedicated bot token (separate from `headnode`) in `<data>/secrets/telegram-token` (`0600`), validate via `getMe`, scrub token URLs from all logs/errors, and include in `streamSecrets()`.
+  - Add buffered dispatch queue (`chan telegramMessage`, cap `256`, plain text, `disable_web_page_preview: true`, max `4000` chars) with optional deep-links using the configured `public_url`.
+  - Admin endpoints: `GET/PUT/DELETE /api/settings/telegram`, `POST /api/settings/telegram/test`.
+  - User linking endpoints (Migration `#41`: `telegram_codes`, `telegram_links`): `GET /api/me/telegram`, `POST /api/me/telegram/link` (10-minute one-time hashed code → `https://t.me/<bot>?start=<code>`), `DELETE /api/me/telegram`.
+- [ ] **IaC alert triggers & real-time RBAC filtering:**
+  - Hook into `internal/web/monitor.go` and the runners to dispatch alerts on: Terraform drift detected/resolved, Ansible drift detected/resolved, scheduled/manual run or rolling patch failure, and SSH host down/recovered.
+  - Filter recipients at send time against `users.disabled = 0` and Stage 13 scoped permissions (`canViewTarget`).
+- [ ] **Drift Snooze (`drift_snoozes`, Migration `#41`):**
+  - Add `POST/DELETE /api/drift/snooze` to suppress repeat Telegram alerts for a specific drift item for a chosen window (e.g., 24h / 7d) with a mandatory written reason shown in the Overview drift card.
+
+**Done when:**
+- An admin configures a dedicated bot token, links their Telegram account via `/start <code>`, and receives a test message without opening any inbound webhook port.
+- Triggering a simulated Terraform drift or failed playbook sends a plain-text alert only to linked users authorized for that target, and snoozing the drift suppresses repeat alerts until expiry.
+
+### Stage 15 — Cloudflare R2 Remote State, Native Encrypted Off-Site Backup & Hybrid GitOps (OD-53)
+- [ ] **Cloudflare R2 Terraform remote state (`internal/tf/`, Migration `#42`):**
+  - Add `state_backend_config` table and Settings UI panel for Cloudflare R2 (`endpoint`, `bucket`, `region = "auto"`, `prefix`, `use_lockfile = true`).
+  - Store R2 credentials write-only in `<data>/secrets/r2-backend.json` (`0600`, scrubbed from logs) and wire isolated backend config (`backend.tf` + ephemeral `0600` `-backend-config`) per workspace (`proxmox/<id>`, `cloudflare/<id>`, `aws/<id>`, `stacks/<id>`) without clashing with AWS EC2 provider env vars.
+  - Add native **Test R2 Connection** (`aws-sdk-go-v2/service/s3` `HeadBucket`) and guided **Migrate Local State → R2** (`terraform init -migrate-state`) action with pre-migration local backup.
+- [ ] **Single-VPS native encrypted off-site disaster recovery (`cmd/infra-node/`, `internal/backup/`, `docs/deploy.md`):**
+  - Add `infra-node backup` CLI subcommand (and optional scheduled backup) creating a consistent SQLite snapshot (`VACUUM INTO`) bundled with `keys/` and `secrets/`, encrypted natively via `filippo.io/age`, and uploaded directly to Cloudflare R2 via `aws-sdk-go-v2/service/s3` (no `rclone` or `gpg` required).
+  - Document `infra-node restore` and optional Litestream continuous WAL replication to Cloudflare R2 in `docs/deploy.md`.
+- [ ] **Hybrid GitOps with Private GitHub Repo (`internal/gitops/`, Migration `#42`):**
+  - Invoke the system `git` binary via `internal/run` using a write-only SSH Deploy Key at `<data>/secrets/git_deploy_key` (`0600`) and pinned `known_hosts`.
+  - **Outbound (Audit Mirror):** `git_sync_config` automatically commits and pushes redacted/vault-encrypted `ansible/` and `terraform/` snapshots to the private repo after config mutations or successful applies; include a ready-to-use `.github/workflows/iac-check.yml` template (`ansible-lint`, `tflint`, `trivy config`).
+  - **Inbound (Code-First Pull):** `git_sources` lets admins bind Custom Playbooks and Custom Terraform Stacks to a private repo branch, tag, or pinned commit SHA with manual/API-triggered `Sync now` and AST guardrail validation on every pull.
+
+**Done when:**
+- `Test R2 Connection` succeeds via `service/s3`, a Proxmox or AWS workspace migrates cleanly to Cloudflare R2 with lockfile locking enabled, and `infra-node backup` uploads an `age`-encrypted archive to R2 that decrypts cleanly on restore.
+- Saving a host/variable change pushes a clean, secret-free commit to the private GitHub repo, and syncing an Inbound Custom Stack or Playbook pulls the pinned commit, validates it via AST guardrails, and makes it runnable.
+
+### Stage 16 — Senior-Grade Ansible: Task Builder v2, Raw YAML Editor & Guardrail Refinement (OD-54)
+- [ ] **Task Builder v2 (`internal/ansible/builder.go`, `web/static/builder.js`):**
+  - Backward-compatible `BuilderVersion = 2` (loads v1 `builder_json` seamlessly).
+  - Upgrade `copy_file` with optional `validate` (e.g., `nginx -t -c %s`), `backup: true`, and handler mode (`reloaded` | `restarted`, plus `daemon_reload`).
+  - Add Play-level options: `serial`, `max_fail_percentage`, and `gather_facts`.
+  - Add a collapsible per-task **Advanced** panel across all tasks: `tags`, `when`, `become_user`, and `ignore_errors`.
+  - Expand `TaskCatalog` from 7 to **11 curated tasks**: add `http_healthcheck` (`ansible.builtin.uri` + `until`/`retries`/`delay`), `file_path` (`ansible.builtin.file`), `line_in_file` (`ansible.builtin.lineinfile`), and `download_file` (`ansible.builtin.get_url` with `checksum`).
+- [ ] **First-class Raw YAML editor (`web/static/builder.js`, `app.js`):**
+  - Add live debounced syntax + AST guardrail preview to the Raw YAML editor.
+  - Add an **"Insert Task Snippet"** picker generating clean YAML from `TaskCatalog` at the cursor position.
+- [ ] **Repo-scoped guardrail refinement (`internal/ansible/playbook_check.go`):**
+  - Keep all control-plane blocks (`local_action`, `connection: local`, `delegate_to: localhost`, `lookup`/`query`/`q`, `add_host`, transport var overrides).
+  - Allow relative `include_vars` and `ansible.builtin.template` for Git-synced playbooks strictly confined inside the synced repo root (blocking absolute paths, `..`, and escaping symlinks).
+
+**Done when:**
+- A v2 Task Builder playbook deploys a config with `validate`, triggers a `reloaded` handler, verifies readiness via `http_healthcheck`, and respects `serial: 1` and `tags`.
+- Existing v1 `builder_json` playbooks still open and render without loss.
+- Git-synced playbooks using relative `include_vars` and `.j2` templates pass guardrails while path-traversal attempts (`../secrets/...`, `/etc/passwd`) are blocked by unit tests.
+
+### Stage 17 — Visual Dry-Run, Targeted Execution & Persisted Run Permalinks (OD-55)
+- [ ] **Persisted runs & permalinks (`internal/store`, Migration `#43`):**
+  - Add a `runs` table storing `id` (UUID), `kind`, `target`, `user_id`, `username`, `status`, `dry_run`, `tags`, `failed_hosts_json`, `log_text`, `started_at`, `finished_at` (with configurable retention pruning so SQLite stays compact).
+  - Add a `#/runs/<id>` detail view with shareable permalink, log line filter (`All` | `Changed` | `Failed`), and **Copy Failed Error** button.
+- [ ] **Visual Dry-Run & Plan Highlighter (`internal/ansible`, `internal/tf/plan.go`, `web/static`):**
+  - Ansible: 1-click **Dry Run (`--check --diff`)** button with colored `+`/`-` unified diff rendering in Vanilla JS (zero `innerHTML`, pure DOM nodes).
+  - Terraform: visual plan breakdown separating `Add`, `Change`, **`Replace` (high-visibility red badge)**, and `Destroy` before Apply.
+- [ ] **Targeted runs & Retry Failed Hosts:**
+  - Support dynamic target selection by environment/group/tag (`--limit`) and Ansible `--tags` input.
+  - Add a 1-click **"Retry Failed Hosts"** button on partially failed runs, pre-populating `--limit` from `failed_hosts_json`.
+
+**Done when:**
+- Running Ansible Dry Run renders colored config diffs without mutating the target host.
+- A partially failed multi-host run records `failed_hosts_json`, opens via `#/runs/<id>`, filters down to failed lines, and re-runs only the failed hosts in one click.
+- A Terraform plan with a resource replacement highlights `Replace` in red and enforces Stage 13 typed confirmation.
+
+### Stage 18 — Operator Ergonomics, Bastion SSH Reachability & Scoped CI/CD API Tokens (OD-55)
+- [ ] **Command Palette (`Ctrl+K`) & host operational context (`web/static`, `internal/remote`):**
+  - Keyboard-first `Ctrl+K` palette to jump directly to any host, group, stack, playbook, or common action.
+  - Enrich the host probe with `uptime`, a `/var/run/reboot-required` indicator, and a lightweight disk/RAM summary.
+  - Display editable **Notes / Runbook URL** on host and group pages (columns arrive in Migration `#40`).
+- [ ] **SSH Bastion / `ProxyJump` reachability (`internal/remote`, `internal/ansible/generate.go`):**
+  - Support optional `jump_host`, `jump_user`, `jump_port` per host: the Go SSH client dials via the bastion tunnel, and the generated `inventory.ini` emits `ansible_ssh_common_args='-o ProxyJump=...'`.
+  - Add a 1-click **"Copy SSH Command"** button on Host Details (auto-including `-p`, `-J`, and the username).
+- [ ] **Scoped API Tokens for CI/CD (`internal/web/auth.go`, Migration `#43`):**
+  - Add an `api_tokens` table (256-bit random token, SHA-256 hash stored, explicit expiry, one-time display on creation).
+  - Support `Authorization: Bearer <token>` on strictly scoped endpoints only (`read:inventory`, `trigger:git_sync`, `trigger:playbook`); deny all admin/secret/user-management endpoints regardless of token.
+
+**Done when:**
+- A private-subnet host behind a bastion enrolls, passes SSH health probes, and runs Ansible playbooks via `ProxyJump` without exposing public port 22.
+- Pressing `Ctrl+K` navigates to any host or stack in under 2 seconds.
+- A GitHub Actions workflow using a `trigger:git_sync` scoped token triggers a sync on `infra-node` and receives `403` if it attempts any out-of-scope endpoint.
+
+---
+
 ## After the MVP (not scheduled)
 To be chosen later by the owner:
 - ~~**Proxmox itself as a configuration target**~~ Promoted to Stage 5 above.
-- **GitOps PR workflow (GitHub / GitLab integration):** optionally commit generated Terraform/Ansible changes to a Git repository, open Pull Requests automatically, run CI guardrail/plan checks on PRs, and route exceptions through PR approvals before applying (deferred after MVP; current standalone `.zip` export remains the manual bridge to external Git repos).
-- Roles scoped to groups: a viewer or operator for group `web` only, as in headnode (prerequisite for v2 operator self-service blueprint requests).
+- ~~**GitOps PR workflow (GitHub / GitLab integration)**~~ Promoted to Stage 15 (OD-53) as hybrid GitOps (outbound audit mirror + inbound pinned pull); a full PR-review workflow for IaC changes stays unplanned.
+- ~~Roles scoped to groups~~ Promoted to Stage 13 (OD-51).
+- ~~Off-site Terraform state and encrypted backup~~ Promoted to Stage 15 (OD-53), with Cloudflare R2 and `filippo.io/age`.
+- **SSO / OIDC / SAML** (Google Workspace, Authentik, Keycloak, Okta), OD-51 defers it.
+- **Two-Person Approval (*Four-Eyes*)** for larger teams (more than 2 operators), OD-51 defers it.
+- **Ansible Galaxy / Collections auto-install** (OD-54 keeps this out; custom roles can be committed inside the private GitOps repo).
+- **External secret managers** (HashiCorp Vault, AWS Secrets Manager, SOPS/age) for machine secrets; `age` is used in Stage 15 only for the dashboard's own backup.
 - [x] 2FA: mandatory RFC 6238 TOTP for every user (OD-22).
-- ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Dropped by OD-23: headnode is the one place that notifies.
+- ~~Notifications (Telegram or email) for offline hosts, failed applies and drift.~~ Headnode owns runtime host telemetry alerts (OD-23); IaC drift, run and SSH alerts are promoted to Stage 14 (OD-52), through `infra-node`'s own Telegram bot.
 - [x] Working with headnode (OD-23, OD-41): a headnode URL in Settings (OD-34), **Open in headnode** on a host row and Details dialog, `#/hosts?q=` filter with empty-state actions, and the Add host dialog filled from `#/hosts/add?name=&address=&port=` (filled only with lowercase name normalization, checked like typed input, sent only by Add host).
 - ~~Proxmox VMs, not only containers.~~ Promoted to OD-43 Stage 2 above.
 - ~~Proxmox snapshots before risky changes.~~ Promoted to Stage 4 above.
@@ -541,8 +659,9 @@ To be chosen later by the owner:
 - **Additional AWS Guided Blueprints (RDS, S3, VPC, EKS):** covered today via AWS Custom Terraform Stacks (Stage 12); guided forms only if a specific AWS resource becomes a frequent routine workflow.
 - Community roles from Ansible Galaxy.
 - A web terminal (headnode already does this).
-- Building, testing, releasing and deploying app code (OD-25): that is GitHub Actions, started from `factory-node`. `infra-node` configures the machines that code runs on.
+- Building, testing, releasing and deploying app code (OD-25): that is GitHub Actions, started from `workflow-node` (was `factory-node`, OD-50). `infra-node` configures the machines that code runs on.
 - **Backups (OD-27)**: a `backup` role applied per group. It installs restic, a systemd timer, the paths, pre-hooks that dump databases (and `age` encryption for very sensitive dumps), and the retention. Each host has its own `rest:` repository and its own password, kept in the vault.
   - A **`backup-gateway` role** for the one machine that runs `rclone serve restic --append-only --private-repos` in front of Google Drive. It writes one htpasswd user per host, and runs the pruning and the weekly `restic copy` of the small, critical repositories to the USB disk.
   - A **restore test** playbook, run on a schedule (`restic check --read-data-subset`, then a restore into a temporary folder).
   - The Drive token and the recovery passwords are the owner's to set up by hand: they are never generated or stored by `infra-node`.
+
