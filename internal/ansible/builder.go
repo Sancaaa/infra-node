@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Guided Ansible Task Builder (OD-43).
@@ -18,7 +21,7 @@ import (
 // renders deterministic YAML, and runs CheckPlaybookContent as a final guardrail.
 
 const (
-	BuilderVersion = 1
+	BuilderVersion = 2
 	maxBuilderTask = 50
 	maxTextBytes   = 32 << 10
 )
@@ -47,18 +50,25 @@ type TaskTypeDef struct {
 
 // BuilderSpec is the structured JSON stored in playbooks.builder_json.
 type BuilderSpec struct {
-	Version     int           `json:"version"`
-	Description string        `json:"description,omitempty"`
-	Hosts       string        `json:"hosts,omitempty"`
-	Become      bool          `json:"become"`
-	Tasks       []BuilderTask `json:"tasks"`
+	Version           int           `json:"version"`
+	Description       string        `json:"description,omitempty"`
+	Hosts             string        `json:"hosts,omitempty"`
+	Become            bool          `json:"become"`
+	Serial            string        `json:"serial,omitempty"`
+	MaxFailPercentage *int          `json:"max_fail_percentage,omitempty"`
+	GatherFacts       *bool         `json:"gather_facts,omitempty"`
+	Tasks             []BuilderTask `json:"tasks"`
 }
 
 // BuilderTask is one ordered step inside a BuilderSpec.
 type BuilderTask struct {
-	Type   string         `json:"type"`
-	Name   string         `json:"name,omitempty"`
-	Params map[string]any `json:"params"`
+	Type         string         `json:"type"`
+	Name         string         `json:"name,omitempty"`
+	Tags         []string       `json:"tags,omitempty"`
+	When         string         `json:"when,omitempty"`
+	BecomeUser   string         `json:"become_user,omitempty"`
+	IgnoreErrors bool           `json:"ignore_errors,omitempty"`
+	Params       map[string]any `json:"params"`
 }
 
 // BuilderWarning is a non-blocking guardrail warning surfaced in the UI preview.
@@ -101,7 +111,11 @@ var TaskCatalog = []TaskTypeDef{
 			{Key: "owner", Label: "Owner", Type: "string", Default: "root", Placeholder: "root"},
 			{Key: "group", Label: "Group", Type: "string", Default: "root", Placeholder: "root"},
 			{Key: "mode", Label: "Permissions (octal)", Type: "string", Default: "0644", Placeholder: "0644"},
-			{Key: "notify_service", Label: "Restart service on change (optional)", Type: "string", Default: "", Placeholder: "nginx", Help: "Systemd unit name. Adds an idempotent handler automatically."},
+			{Key: "validate", Label: "Validate command (optional)", Type: "string", Default: "", Placeholder: "nginx -t -c %s", Help: "Command executed before replacing the file (use %s for the staging file path)."},
+			{Key: "backup", Label: "Keep timestamped backup on target host", Type: "bool", Default: false},
+			{Key: "notify_service", Label: "Notify service on change (optional)", Type: "string", Default: "", Placeholder: "nginx", Help: "Systemd unit name. Adds an idempotent handler automatically."},
+			{Key: "notify_mode", Label: "Handler action", Type: "choice", Default: "restarted", Choices: []string{"restarted", "reloaded"}},
+			{Key: "notify_daemon_reload", Label: "Run daemon_reload in handler", Type: "bool", Default: false},
 		},
 	},
 	{
@@ -170,6 +184,70 @@ var TaskCatalog = []TaskTypeDef{
 			{Key: "changed_when", Label: "changed_when expression", Type: "string", Default: "", Placeholder: "false", Help: "Required if Creates path is empty (for example: false)."},
 		},
 	},
+	{
+		Type:        "http_healthcheck",
+		Title:       "Wait for HTTP endpoint readiness",
+		Module:      "ansible.builtin.uri",
+		Description: "Poll an HTTP/HTTPS endpoint from the target host until the expected status code responds.",
+		Fields: []TaskField{
+			{Key: "url", Label: "URL", Type: "string", Default: "", Required: true, Placeholder: "http://127.0.0.1:8080/healthz", Help: "URL checked from the managed host."},
+			{Key: "method", Label: "HTTP method", Type: "choice", Default: "GET", Choices: []string{"GET", "HEAD", "POST"}},
+			{Key: "status_code", Label: "Expected status code(s)", Type: "string", Default: "200", Placeholder: "200 or 200,204"},
+			{Key: "retries", Label: "Retries", Type: "string", Default: "10", Placeholder: "10"},
+			{Key: "delay", Label: "Delay between retries (sec)", Type: "string", Default: "3", Placeholder: "3"},
+			{Key: "timeout", Label: "Request timeout (sec)", Type: "string", Default: "10", Placeholder: "10"},
+			{Key: "validate_certs", Label: "Verify TLS certificates", Type: "bool", Default: true},
+		},
+	},
+	{
+		Type:        "file_path",
+		Title:       "Manage directory, file, or symlink",
+		Module:      "ansible.builtin.file",
+		Description: "Create or remove directories, files, permissions, ownership, or symlinks idempotently.",
+		Fields: []TaskField{
+			{Key: "path", Label: "Target path", Type: "string", Default: "", Required: true, Placeholder: "/var/lib/myapp"},
+			{Key: "state", Label: "State", Type: "choice", Default: "directory", Choices: []string{"directory", "file", "touch", "absent", "link"}},
+			{Key: "src", Label: "Symlink source (when state=link)", Type: "string", Default: "", Placeholder: "/opt/myapp/current"},
+			{Key: "owner", Label: "Owner", Type: "string", Default: "root", Placeholder: "root"},
+			{Key: "group", Label: "Group", Type: "string", Default: "root", Placeholder: "root"},
+			{Key: "mode", Label: "Permissions (octal)", Type: "string", Default: "0755", Placeholder: "0755"},
+			{Key: "recurse", Label: "Recurse ownership/mode (directories only)", Type: "bool", Default: false},
+		},
+	},
+	{
+		Type:        "line_in_file",
+		Title:       "Ensure line in config file",
+		Module:      "ansible.builtin.lineinfile",
+		Description: "Add, replace, or remove a matching line in a configuration file with optional validation and handler.",
+		Fields: []TaskField{
+			{Key: "path", Label: "File path", Type: "string", Default: "", Required: true, Placeholder: "/etc/sysctl.conf"},
+			{Key: "regexp", Label: "Match regex (optional)", Type: "string", Default: "", Placeholder: "^#?net\\.ipv4\\.ip_forward"},
+			{Key: "line", Label: "Line text", Type: "string", Default: "", SupportsSecret: true, Placeholder: "net.ipv4.ip_forward = 1"},
+			{Key: "state", Label: "State", Type: "choice", Default: "present", Choices: []string{"present", "absent"}},
+			{Key: "insertafter", Label: "Insert after regex (optional)", Type: "string", Default: "", Placeholder: "EOF"},
+			{Key: "create", Label: "Create file if missing", Type: "bool", Default: false},
+			{Key: "backup", Label: "Keep backup on change", Type: "bool", Default: false},
+			{Key: "validate", Label: "Validate command (optional)", Type: "string", Default: "", Placeholder: "visudo -cf %s"},
+			{Key: "notify_service", Label: "Notify service on change (optional)", Type: "string", Default: "", Placeholder: "ssh"},
+			{Key: "notify_mode", Label: "Handler action", Type: "choice", Default: "reloaded", Choices: []string{"restarted", "reloaded"}},
+		},
+	},
+	{
+		Type:        "download_file",
+		Title:       "Download file with checksum",
+		Module:      "ansible.builtin.get_url",
+		Description: "Download a remote artifact to the target host with digest verification.",
+		Fields: []TaskField{
+			{Key: "url", Label: "Source URL", Type: "string", Default: "", Required: true, Placeholder: "https://example.com/app.tar.gz"},
+			{Key: "dest", Label: "Destination path", Type: "string", Default: "", Required: true, Placeholder: "/opt/app/app.tar.gz"},
+			{Key: "checksum", Label: "Checksum (recommended)", Type: "string", Default: "", Placeholder: "sha256:abcdef..."},
+			{Key: "owner", Label: "Owner", Type: "string", Default: "root", Placeholder: "root"},
+			{Key: "group", Label: "Group", Type: "string", Default: "root", Placeholder: "root"},
+			{Key: "mode", Label: "Permissions (octal)", Type: "string", Default: "0644", Placeholder: "0644"},
+			{Key: "timeout", Label: "Timeout (sec)", Type: "string", Default: "30", Placeholder: "30"},
+			{Key: "force", Label: "Always re-download (force)", Type: "bool", Default: false},
+		},
+	},
 }
 
 var (
@@ -183,7 +261,68 @@ var (
 	inlineSecretRe   = regexp.MustCompile(`\bsecret:([a-z][a-z0-9_]{0,31})\b`)
 	jinjaSecretVarRe = regexp.MustCompile(`\{\{\s*secret_([a-z][a-z0-9_]{0,31})\s*\}\}`)
 	badSecretRefRe   = regexp.MustCompile(`\bsecret:([^\s"'` + "`" + `]+)`)
+	serialRe         = regexp.MustCompile(`^([1-9][0-9]{0,3}|[1-9][0-9]?%|100%)$`)
+	taskTagRe        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+	checksumRe       = regexp.MustCompile(`^(sha256|sha512|sha384|md5):[A-Za-z0-9:/._-]{16,256}$`)
 )
+
+type handlerSpec struct {
+	Key          string
+	Name         string
+	Unit         string
+	State        string
+	DaemonReload bool
+}
+
+type taskMeta struct {
+	Tags         []string
+	When         string
+	BecomeUser   string
+	IgnoreErrors bool
+}
+
+func cleanTaskMeta(task BuilderTask, idx int) (taskMeta, error) {
+	tags, err := cleanListParam(task.Tags, taskTagRe, 15, fmt.Sprintf("Task %d (Tags)", idx))
+	if err != nil {
+		return taskMeta{}, err
+	}
+	whenExpr, err := cleanSingleLineParam(task.When, false, 250, fmt.Sprintf("Task %d (When)", idx))
+	if err != nil {
+		return taskMeta{}, err
+	}
+	if whenExpr != "" && anyLookupCallRe.MatchString(whenExpr) {
+		return taskMeta{}, CheckError(fmt.Sprintf("Task %d (When): lookup/query plugins are blocked by guardrails.", idx))
+	}
+	becomeUser, err := cleanOptionalRegexParam(task.BecomeUser, loginRe, fmt.Sprintf("Task %d (become_user)", idx))
+	if err != nil {
+		return taskMeta{}, err
+	}
+	return taskMeta{
+		Tags:         tags,
+		When:         whenExpr,
+		BecomeUser:   becomeUser,
+		IgnoreErrors: task.IgnoreErrors,
+	}, nil
+}
+
+func applyTaskMeta(node *yaml.Node, meta taskMeta) *yaml.Node {
+	if meta.When != "" {
+		node.Content = append(node.Content, yamlKey("when"), yamlPlain(meta.When))
+	}
+	if len(meta.Tags) > 0 {
+		node.Content = append(node.Content, yamlKey("tags"), yamlFlowQuotedSeq(meta.Tags))
+	}
+	if meta.BecomeUser != "" {
+		node.Content = append(node.Content,
+			yamlKey("become"), yamlBool(true),
+			yamlKey("become_user"), yamlQuoted(meta.BecomeUser),
+		)
+	}
+	if meta.IgnoreErrors {
+		node.Content = append(node.Content, yamlKey("ignore_errors"), yamlBool(true))
+	}
+	return node
+}
 
 var sensitivePorts = map[int]string{
 	22:    "SSH",
@@ -198,10 +337,13 @@ var sensitivePorts = map[int]string{
 // collects guardrail warnings, and renders deterministic Ansible YAML.
 func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 	clean := BuilderSpec{
-		Version:     BuilderVersion,
-		Description: strings.TrimSpace(spec.Description),
-		Hosts:       strings.TrimSpace(spec.Hosts),
-		Become:      spec.Become,
+		Version:           BuilderVersion,
+		Description:       strings.TrimSpace(spec.Description),
+		Hosts:             strings.TrimSpace(spec.Hosts),
+		Become:            spec.Become,
+		Serial:            strings.TrimSpace(spec.Serial),
+		MaxFailPercentage: spec.MaxFailPercentage,
+		GatherFacts:       spec.GatherFacts,
 	}
 	if clean.Description == "" {
 		clean.Description = "Managed playbook"
@@ -215,6 +357,12 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 	if !builderHostsRe.MatchString(clean.Hosts) || localTargetRe.MatchString(clean.Hosts) {
 		return BuilderResult{}, CheckError("Target hosts must be \"all\" or a valid group/host pattern (never localhost).")
 	}
+	if clean.Serial != "" && !serialRe.MatchString(clean.Serial) {
+		return BuilderResult{}, CheckError("Serial batch size must be a positive integer or percentage (e.g. 1 or 25%).")
+	}
+	if clean.MaxFailPercentage != nil && (*clean.MaxFailPercentage < 0 || *clean.MaxFailPercentage > 100) {
+		return BuilderResult{}, CheckError("Max fail percentage must be between 0 and 100.")
+	}
 	if len(spec.Tasks) == 0 {
 		return BuilderResult{}, CheckError("Add at least one task before previewing or saving.")
 	}
@@ -224,13 +372,32 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 
 	taskNodes := yamlSeq()
 	secretSet := map[string]bool{}
-	handlerOrder := []string{}
+	handlerOrder := []handlerSpec{}
 	handlerSeen := map[string]bool{}
-	addHandler := func(unit string) {
-		if !handlerSeen[unit] {
-			handlerSeen[unit] = true
-			handlerOrder = append(handlerOrder, unit)
+	addHandler := func(unit, mode string, daemonReload bool) string {
+		if mode != "reloaded" {
+			mode = "restarted"
 		}
+		verb := "Restart"
+		if mode == "reloaded" {
+			verb = "Reload"
+		}
+		name := verb + " " + unit
+		if daemonReload {
+			name += " (daemon-reload)"
+		}
+		key := unit + "|" + mode + "|" + strconv.FormatBool(daemonReload)
+		if !handlerSeen[key] {
+			handlerSeen[key] = true
+			handlerOrder = append(handlerOrder, handlerSpec{
+				Key:          key,
+				Name:         name,
+				Unit:         unit,
+				State:        mode,
+				DaemonReload: daemonReload,
+			})
+		}
+		return name
 	}
 
 	warnings := []BuilderWarning{}
@@ -242,9 +409,27 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 		if len(taskName) > 120 || strings.ContainsAny(taskName, "\r\n\x00") {
 			return BuilderResult{}, CheckError(fmt.Sprintf("Task %d: name must be a single line of at most 120 characters.", idx))
 		}
+		meta, err := cleanTaskMeta(task, idx)
+		if err != nil {
+			return BuilderResult{}, err
+		}
 		params := task.Params
 		if params == nil {
 			params = map[string]any{}
+		}
+		emitTask := func(node *yaml.Node) {
+			taskNodes.Content = append(taskNodes.Content, applyTaskMeta(node, meta))
+		}
+		saveCleanTask := func(t string, name string, p map[string]any) {
+			clean.Tasks = append(clean.Tasks, BuilderTask{
+				Type:         t,
+				Name:         name,
+				Tags:         meta.Tags,
+				When:         meta.When,
+				BecomeUser:   meta.BecomeUser,
+				IgnoreErrors: meta.IgnoreErrors,
+				Params:       p,
+			})
 		}
 
 		switch task.Type {
@@ -278,14 +463,11 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 					yamlKey("cache_valid_time"), yamlInt(3600),
 				)
 			}
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName),
 				yamlKey("ansible.builtin.apt"), aptArgs,
 			))
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{"packages": pkgs, "state": state, "update_cache": updateCache},
-			})
+			saveCleanTask(task.Type, taskName, map[string]any{"packages": pkgs, "state": state, "update_cache": updateCache})
 
 		case "copy_file":
 			dest, err := cleanPathParam(params["dest"], true, fmt.Sprintf("Task %d (Destination path)", idx))
@@ -308,7 +490,23 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if err != nil {
 				return BuilderResult{}, err
 			}
-			notifyUnit, err := cleanOptionalRegexParam(params["notify_service"], unitNameRe, fmt.Sprintf("Task %d (Restart service)", idx))
+			validateCmd, err := cleanSingleLineParam(params["validate"], false, 200, fmt.Sprintf("Task %d (Validate command)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			backupFile, err := cleanBoolParam(params["backup"], false, fmt.Sprintf("Task %d (Backup)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			notifyUnit, err := cleanOptionalRegexParam(params["notify_service"], unitNameRe, fmt.Sprintf("Task %d (Notify service)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			notifyMode, err := cleanChoiceParam(params["notify_mode"], "restarted", []string{"restarted", "reloaded"}, fmt.Sprintf("Task %d (Handler action)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			notifyDaemonReload, err := cleanBoolParam(params["notify_daemon_reload"], false, fmt.Sprintf("Task %d (Handler daemon_reload)", idx))
 			if err != nil {
 				return BuilderResult{}, err
 			}
@@ -322,30 +520,36 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if taskName == "" {
 				taskName = "Write " + dest
 			}
+			copyArgs := yamlMap(
+				yamlKey("dest"), yamlQuoted(dest),
+				yamlKey("owner"), yamlQuoted(owner),
+				yamlKey("group"), yamlQuoted(group),
+				yamlKey("mode"), yamlQuoted(mode),
+				yamlKey("content"), yamlText(renderedContent),
+			)
+			if backupFile {
+				copyArgs.Content = append(copyArgs.Content, yamlKey("backup"), yamlBool(true))
+			}
+			if validateCmd != "" {
+				copyArgs.Content = append(copyArgs.Content, yamlKey("validate"), yamlQuoted(validateCmd))
+			}
 			copyTask := yamlMap(
 				yamlKey("name"), yamlQuoted(taskName),
-				yamlKey("ansible.builtin.copy"), yamlMap(
-					yamlKey("dest"), yamlQuoted(dest),
-					yamlKey("owner"), yamlQuoted(owner),
-					yamlKey("group"), yamlQuoted(group),
-					yamlKey("mode"), yamlQuoted(mode),
-					yamlKey("content"), yamlText(renderedContent),
-				),
+				yamlKey("ansible.builtin.copy"), copyArgs,
 			)
 			if len(refs) > 0 {
 				copyTask.Content = append(copyTask.Content, yamlKey("no_log"), yamlBool(true))
 			}
 			if notifyUnit != "" {
-				addHandler(notifyUnit)
-				copyTask.Content = append(copyTask.Content, yamlKey("notify"), yamlQuoted("Restart "+notifyUnit))
+				hName := addHandler(notifyUnit, notifyMode, notifyDaemonReload)
+				copyTask.Content = append(copyTask.Content, yamlKey("notify"), yamlQuoted(hName))
 			}
-			taskNodes.Content = append(taskNodes.Content, copyTask)
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{
-					"dest": dest, "content": rawContent, "owner": owner,
-					"group": group, "mode": mode, "notify_service": notifyUnit,
-				},
+			emitTask(copyTask)
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"dest": dest, "content": rawContent, "owner": owner,
+				"group": group, "mode": mode, "validate": validateCmd,
+				"backup": backupFile, "notify_service": notifyUnit,
+				"notify_mode": notifyMode, "notify_daemon_reload": notifyDaemonReload,
 			})
 
 		case "systemd_service":
@@ -376,14 +580,11 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if daemonReload {
 				sysArgs.Content = append(sysArgs.Content, yamlKey("daemon_reload"), yamlBool(true))
 			}
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName),
 				yamlKey("ansible.builtin.systemd"), sysArgs,
 			))
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{"name": unit, "state": state, "enabled": enabled, "daemon_reload": daemonReload},
-			})
+			saveCleanTask(task.Type, taskName, map[string]any{"name": unit, "state": state, "enabled": enabled, "daemon_reload": daemonReload})
 
 		case "ufw_rule":
 			port, startPort, endPort, err := cleanUFWPort(params["port"], idx)
@@ -421,14 +622,11 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if fromIP != "any" {
 				ufwArgs.Content = append(ufwArgs.Content, yamlKey("from_ip"), yamlQuoted(fromIP))
 			}
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName),
 				yamlKey("community.general.ufw"), ufwArgs,
 			))
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{"port": port, "proto": proto, "rule": rule, "from_ip": fromIP},
-			})
+			saveCleanTask(task.Type, taskName, map[string]any{"port": port, "proto": proto, "rule": rule, "from_ip": fromIP})
 
 		case "docker_compose":
 			projectDir, err := cleanPathParam(params["project_dir"], true, fmt.Sprintf("Task %d (Project directory)", idx))
@@ -471,7 +669,7 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 				taskName = "Deploy Docker Compose in " + projectDir
 			}
 
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName+" (directory)"),
 				yamlKey("ansible.builtin.file"), yamlMap(
 					yamlKey("path"), yamlQuoted(projectDir),
@@ -491,7 +689,7 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if len(composeRefs) > 0 {
 				composeTask.Content = append(composeTask.Content, yamlKey("no_log"), yamlBool(true))
 			}
-			taskNodes.Content = append(taskNodes.Content, composeTask)
+			emitTask(composeTask)
 
 			if strings.TrimSpace(rawEnv) != "" {
 				envTask := yamlMap(
@@ -505,11 +703,11 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 				if len(envRefs) > 0 {
 					envTask.Content = append(envTask.Content, yamlKey("no_log"), yamlBool(true))
 				}
-				taskNodes.Content = append(taskNodes.Content, envTask)
+				emitTask(envTask)
 			}
 
 			if pull && state != "down" {
-				taskNodes.Content = append(taskNodes.Content, yamlMap(
+				emitTask(yamlMap(
 					yamlKey("name"), yamlQuoted(taskName+" (pull images)"),
 					yamlKey("ansible.builtin.command"), yamlMap(
 						yamlKey("cmd"), yamlQuoted("docker compose pull --quiet"),
@@ -527,7 +725,7 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 				composeCmd = "docker compose down"
 			}
 			regName := fmt.Sprintf("compose_result_%d", idx)
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName+" ("+state+")"),
 				yamlKey("ansible.builtin.command"), yamlMap(
 					yamlKey("cmd"), yamlQuoted(composeCmd),
@@ -537,12 +735,9 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 				yamlKey("changed_when"), yamlQuoted(fmt.Sprintf("'Started' in %s.stderr or 'Recreated' in %s.stderr or 'Removed' in %s.stderr", regName, regName, regName)),
 			))
 
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{
-					"project_dir": projectDir, "compose_yaml": rawCompose,
-					"env_vars": rawEnv, "pull": pull, "state": state,
-				},
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"project_dir": projectDir, "compose_yaml": rawCompose,
+				"env_vars": rawEnv, "pull": pull, "state": state,
 			})
 
 		case "cron_job":
@@ -600,16 +795,13 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 					yamlKey("job"), yamlQuoted(jobCmd),
 				)
 			}
-			taskNodes.Content = append(taskNodes.Content, yamlMap(
+			emitTask(yamlMap(
 				yamlKey("name"), yamlQuoted(taskName),
 				yamlKey("ansible.builtin.cron"), cronArgs,
 			))
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{
-					"job_name": jobName, "user": user, "minute": minute, "hour": hour,
-					"day": day, "month": month, "weekday": weekday, "job": jobCmd, "state": state,
-				},
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"job_name": jobName, "user": user, "minute": minute, "hour": hour,
+				"day": day, "month": month, "weekday": weekday, "job": jobCmd, "state": state,
 			})
 
 		case "controlled_shell":
@@ -664,12 +856,292 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 			if len(refs) > 0 {
 				shellTask.Content = append(shellTask.Content, yamlKey("no_log"), yamlBool(true))
 			}
-			taskNodes.Content = append(taskNodes.Content, shellTask)
-			clean.Tasks = append(clean.Tasks, BuilderTask{
-				Type: task.Type, Name: taskName,
-				Params: map[string]any{
-					"cmd": cmdText, "chdir": chdir, "creates": creates, "changed_when": changedWhen,
-				},
+			emitTask(shellTask)
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"cmd": cmdText, "chdir": chdir, "creates": creates, "changed_when": changedWhen,
+			})
+
+		case "http_healthcheck":
+			targetURL, err := cleanHTTPURL(params["url"], fmt.Sprintf("Task %d (URL)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			method, err := cleanChoiceParam(params["method"], "GET", []string{"GET", "HEAD", "POST"}, fmt.Sprintf("Task %d (HTTP method)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			statusRaw, codes, err := cleanHTTPStatuses(params["status_code"], fmt.Sprintf("Task %d (Expected status codes)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			retries, err := cleanIntParam(params["retries"], 10, 1, 60, fmt.Sprintf("Task %d (Retries)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			delay, err := cleanIntParam(params["delay"], 3, 1, 60, fmt.Sprintf("Task %d (Delay)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			timeout, err := cleanIntParam(params["timeout"], 10, 1, 120, fmt.Sprintf("Task %d (Timeout)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			validateCerts, err := cleanBoolParam(params["validate_certs"], true, fmt.Sprintf("Task %d (Verify TLS certificates)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			if taskName == "" {
+				taskName = "Check HTTP health " + targetURL
+			}
+			codeSeq := yamlSeq()
+			codeStrs := make([]string, len(codes))
+			for j, c := range codes {
+				codeSeq.Content = append(codeSeq.Content, yamlInt(c))
+				codeStrs[j] = strconv.Itoa(c)
+			}
+			regVar := fmt.Sprintf("http_check_%d", idx)
+			uriTask := yamlMap(
+				yamlKey("name"), yamlQuoted(taskName),
+				yamlKey("ansible.builtin.uri"), yamlMap(
+					yamlKey("url"), yamlQuoted(targetURL),
+					yamlKey("method"), yamlPlain(method),
+					yamlKey("status_code"), codeSeq,
+					yamlKey("timeout"), yamlInt(timeout),
+					yamlKey("validate_certs"), yamlBool(validateCerts),
+					yamlKey("return_content"), yamlBool(false),
+				),
+				yamlKey("register"), yamlPlain(regVar),
+				yamlKey("until"), yamlPlain(fmt.Sprintf("%s.status in [%s]", regVar, strings.Join(codeStrs, ", "))),
+				yamlKey("retries"), yamlInt(retries),
+				yamlKey("delay"), yamlInt(delay),
+				yamlKey("changed_when"), yamlBool(false),
+			)
+			emitTask(uriTask)
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"url": targetURL, "method": method, "status_code": statusRaw,
+				"retries": strconv.Itoa(retries), "delay": strconv.Itoa(delay),
+				"timeout": strconv.Itoa(timeout), "validate_certs": validateCerts,
+			})
+
+		case "file_path":
+			targetPath, err := cleanPathParam(params["path"], true, fmt.Sprintf("Task %d (Target path)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			state, err := cleanChoiceParam(params["state"], "directory", []string{"directory", "file", "touch", "absent", "link"}, fmt.Sprintf("Task %d (State)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			srcPath, err := cleanPathParam(params["src"], state == "link", fmt.Sprintf("Task %d (Symlink source)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			owner, err := cleanRegexParam(params["owner"], "root", loginRe, fmt.Sprintf("Task %d (Owner)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			group, err := cleanRegexParam(params["group"], "root", loginRe, fmt.Sprintf("Task %d (Group)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			mode, err := cleanRegexParam(params["mode"], "0755", fileModeRe, fmt.Sprintf("Task %d (Permissions)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			recurse, err := cleanBoolParam(params["recurse"], false, fmt.Sprintf("Task %d (Recurse)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			if taskName == "" {
+				taskName = fmt.Sprintf("Ensure %s (%s)", targetPath, state)
+			}
+			fileArgs := yamlMap(
+				yamlKey("path"), yamlQuoted(targetPath),
+				yamlKey("state"), yamlPlain(state),
+			)
+			if state == "link" {
+				fileArgs.Content = append(fileArgs.Content, yamlKey("src"), yamlQuoted(srcPath))
+			} else if state != "absent" {
+				fileArgs.Content = append(fileArgs.Content,
+					yamlKey("owner"), yamlQuoted(owner),
+					yamlKey("group"), yamlQuoted(group),
+					yamlKey("mode"), yamlQuoted(mode),
+				)
+				if state == "directory" && recurse {
+					fileArgs.Content = append(fileArgs.Content, yamlKey("recurse"), yamlBool(true))
+				}
+			}
+			emitTask(yamlMap(
+				yamlKey("name"), yamlQuoted(taskName),
+				yamlKey("ansible.builtin.file"), fileArgs,
+			))
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"path": targetPath, "state": state, "src": srcPath,
+				"owner": owner, "group": group, "mode": mode, "recurse": recurse,
+			})
+
+		case "line_in_file":
+			targetPath, err := cleanPathParam(params["path"], true, fmt.Sprintf("Task %d (File path)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			regexLine, err := cleanSingleLineParam(params["regexp"], false, 200, fmt.Sprintf("Task %d (Match regex)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			state, err := cleanChoiceParam(params["state"], "present", []string{"present", "absent"}, fmt.Sprintf("Task %d (State)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			rawLine, err := cleanSingleLineParam(params["line"], state == "present", 500, fmt.Sprintf("Task %d (Line text)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			if state == "absent" && regexLine == "" && rawLine == "" {
+				return BuilderResult{}, CheckError(fmt.Sprintf("Task %d (Ensure line): set Match regex or Line text when removing a line.", idx))
+			}
+			insertAfter, err := cleanSingleLineParam(params["insertafter"], false, 120, fmt.Sprintf("Task %d (Insert after)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			createFile, err := cleanBoolParam(params["create"], false, fmt.Sprintf("Task %d (Create file)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			backupFile, err := cleanBoolParam(params["backup"], false, fmt.Sprintf("Task %d (Backup)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			validateCmd, err := cleanSingleLineParam(params["validate"], false, 200, fmt.Sprintf("Task %d (Validate command)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			notifyUnit, err := cleanOptionalRegexParam(params["notify_service"], unitNameRe, fmt.Sprintf("Task %d (Notify service)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			notifyMode, err := cleanChoiceParam(params["notify_mode"], "reloaded", []string{"restarted", "reloaded"}, fmt.Sprintf("Task %d (Handler action)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			renderedLine, refs, err := substituteSecrets(rawLine, fmt.Sprintf("Task %d", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			for _, ref := range refs {
+				secretSet[ref] = true
+			}
+			if taskName == "" {
+				taskName = fmt.Sprintf("Ensure line in %s (%s)", targetPath, state)
+			}
+			lineArgs := yamlMap(
+				yamlKey("path"), yamlQuoted(targetPath),
+				yamlKey("state"), yamlPlain(state),
+			)
+			if regexLine != "" {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("regexp"), yamlQuoted(regexLine))
+			}
+			if renderedLine != "" {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("line"), yamlQuoted(renderedLine))
+			}
+			if insertAfter != "" && state == "present" {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("insertafter"), yamlQuoted(insertAfter))
+			}
+			if createFile && state == "present" {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("create"), yamlBool(true))
+			}
+			if backupFile {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("backup"), yamlBool(true))
+			}
+			if validateCmd != "" {
+				lineArgs.Content = append(lineArgs.Content, yamlKey("validate"), yamlQuoted(validateCmd))
+			}
+			lineTask := yamlMap(
+				yamlKey("name"), yamlQuoted(taskName),
+				yamlKey("ansible.builtin.lineinfile"), lineArgs,
+			)
+			if len(refs) > 0 {
+				lineTask.Content = append(lineTask.Content, yamlKey("no_log"), yamlBool(true))
+			}
+			if notifyUnit != "" {
+				hName := addHandler(notifyUnit, notifyMode, false)
+				lineTask.Content = append(lineTask.Content, yamlKey("notify"), yamlQuoted(hName))
+			}
+			emitTask(lineTask)
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"path": targetPath, "regexp": regexLine, "line": rawLine, "state": state,
+				"insertafter": insertAfter, "create": createFile, "backup": backupFile,
+				"validate": validateCmd, "notify_service": notifyUnit, "notify_mode": notifyMode,
+			})
+
+		case "download_file":
+			srcURL, err := cleanHTTPURL(params["url"], fmt.Sprintf("Task %d (Source URL)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			dest, err := cleanPathParam(params["dest"], true, fmt.Sprintf("Task %d (Destination path)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			checksum, err := cleanSingleLineParam(params["checksum"], false, 300, fmt.Sprintf("Task %d (Checksum)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			if checksum != "" && !checksumRe.MatchString(checksum) {
+				return BuilderResult{}, CheckError(fmt.Sprintf("Task %d (Checksum): expected algorithm:hex format (for example sha256:...).", idx))
+			}
+			if checksum == "" {
+				warnings = append(warnings, BuilderWarning{
+					Code:    "missing_checksum",
+					Task:    idx,
+					Message: fmt.Sprintf("Task %d downloads %s without a checksum. Add sha256:... to verify artifact integrity.", idx, srcURL),
+				})
+			}
+			owner, err := cleanRegexParam(params["owner"], "root", loginRe, fmt.Sprintf("Task %d (Owner)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			group, err := cleanRegexParam(params["group"], "root", loginRe, fmt.Sprintf("Task %d (Group)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			mode, err := cleanRegexParam(params["mode"], "0644", fileModeRe, fmt.Sprintf("Task %d (Permissions)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			timeout, err := cleanIntParam(params["timeout"], 30, 1, 300, fmt.Sprintf("Task %d (Timeout)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			force, err := cleanBoolParam(params["force"], false, fmt.Sprintf("Task %d (Force)", idx))
+			if err != nil {
+				return BuilderResult{}, err
+			}
+			if taskName == "" {
+				taskName = "Download " + dest
+			}
+			getArgs := yamlMap(
+				yamlKey("url"), yamlQuoted(srcURL),
+				yamlKey("dest"), yamlQuoted(dest),
+				yamlKey("owner"), yamlQuoted(owner),
+				yamlKey("group"), yamlQuoted(group),
+				yamlKey("mode"), yamlQuoted(mode),
+				yamlKey("timeout"), yamlInt(timeout),
+			)
+			if checksum != "" {
+				getArgs.Content = append(getArgs.Content, yamlKey("checksum"), yamlQuoted(checksum))
+			}
+			if force {
+				getArgs.Content = append(getArgs.Content, yamlKey("force"), yamlBool(true))
+			}
+			emitTask(yamlMap(
+				yamlKey("name"), yamlQuoted(taskName),
+				yamlKey("ansible.builtin.get_url"), getArgs,
+			))
+			saveCleanTask(task.Type, taskName, map[string]any{
+				"url": srcURL, "dest": dest, "checksum": checksum,
+				"owner": owner, "group": group, "mode": mode,
+				"timeout": strconv.Itoa(timeout), "force": force,
 			})
 
 		default:
@@ -681,17 +1153,35 @@ func RenderBuilder(spec BuilderSpec) (BuilderResult, error) {
 		yamlKey("name"), yamlQuoted(clean.Description),
 		yamlKey("hosts"), yamlPlain(clean.Hosts),
 		yamlKey("become"), yamlBool(clean.Become),
-		yamlKey("tasks"), taskNodes,
 	)
+	if clean.Serial != "" {
+		if strings.HasSuffix(clean.Serial, "%") {
+			play.Content = append(play.Content, yamlKey("serial"), yamlQuoted(clean.Serial))
+		} else {
+			n, _ := strconv.Atoi(clean.Serial)
+			play.Content = append(play.Content, yamlKey("serial"), yamlInt(n))
+		}
+	}
+	if clean.MaxFailPercentage != nil {
+		play.Content = append(play.Content, yamlKey("max_fail_percentage"), yamlInt(*clean.MaxFailPercentage))
+	}
+	if clean.GatherFacts != nil && !*clean.GatherFacts {
+		play.Content = append(play.Content, yamlKey("gather_facts"), yamlBool(false))
+	}
+	play.Content = append(play.Content, yamlKey("tasks"), taskNodes)
 	if len(handlerOrder) > 0 {
 		handlerSeq := yamlSeq()
-		for _, unit := range handlerOrder {
+		for _, h := range handlerOrder {
+			sysArgs := yamlMap(
+				yamlKey("name"), yamlQuoted(h.Unit),
+				yamlKey("state"), yamlPlain(h.State),
+			)
+			if h.DaemonReload {
+				sysArgs.Content = append(sysArgs.Content, yamlKey("daemon_reload"), yamlBool(true))
+			}
 			handlerSeq.Content = append(handlerSeq.Content, yamlMap(
-				yamlKey("name"), yamlQuoted("Restart "+unit),
-				yamlKey("ansible.builtin.systemd"), yamlMap(
-					yamlKey("name"), yamlQuoted(unit),
-					yamlKey("state"), yamlPlain("restarted"),
-				),
+				yamlKey("name"), yamlQuoted(h.Name),
+				yamlKey("ansible.builtin.systemd"), sysArgs,
 			))
 		}
 		play.Content = append(play.Content, yamlKey("handlers"), handlerSeq)
@@ -991,4 +1481,80 @@ func validateEnvLines(raw string, idx int) error {
 		}
 	}
 	return nil
+}
+
+func cleanIntParam(v any, def, min, max int, label string) (int, error) {
+	if v == nil {
+		return def, nil
+	}
+	var n int
+	switch t := v.(type) {
+	case int:
+		n = t
+	case int64:
+		n = int(t)
+	case float64:
+		n = int(t)
+	case string:
+		s := strings.TrimSpace(t)
+		if s == "" {
+			return def, nil
+		}
+		parsed, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, CheckError(label + ": must be a whole number.")
+		}
+		n = parsed
+	default:
+		return 0, CheckError(label + ": must be a whole number.")
+	}
+	if n < min || n > max {
+		return 0, CheckError(fmt.Sprintf("%s: must be between %d and %d.", label, min, max))
+	}
+	return n, nil
+}
+
+func cleanHTTPURL(v any, label string) (string, error) {
+	s, err := cleanSingleLineParam(v, true, 500, label)
+	if err != nil {
+		return "", err
+	}
+	u, perr := url.Parse(s)
+	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", CheckError(label + ": must be a valid http:// or https:// URL.")
+	}
+	return s, nil
+}
+
+func cleanHTTPStatuses(v any, label string) (string, []int, error) {
+	s, err := cleanSingleLineParam(v, false, 80, label)
+	if err != nil {
+		return "", nil, err
+	}
+	if s == "" {
+		s = "200"
+	}
+	parts := strings.Split(s, ",")
+	codes := make([]int, 0, len(parts))
+	seen := map[int]bool{}
+	var strs []string
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		code, err := strconv.Atoi(trimmed)
+		if err != nil || code < 100 || code > 599 {
+			return "", nil, CheckError(label + ": expected comma-separated HTTP status codes (100-599).")
+		}
+		if !seen[code] {
+			seen[code] = true
+			codes = append(codes, code)
+			strs = append(strs, strconv.Itoa(code))
+		}
+	}
+	if len(codes) == 0 {
+		return "200", []int{200}, nil
+	}
+	return strings.Join(strs, ","), codes, nil
 }

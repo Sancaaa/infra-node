@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -429,9 +430,16 @@ func TestOnlyOneAnsibleRunAtATime(t *testing.T) {
 	_, admin := a.user("ada", store.RoleAdmin)
 	group, _ := a.webGroup(admin)
 
-	a.s.ansibleMu.Lock()
-	rec := a.do("POST", "/api/ansible/ping", admin, map[string]any{"group_id": mustID(t, group)})
-	a.s.ansibleMu.Unlock()
-	want(t, rec, http.StatusConflict)
-	want(t, a.do("POST", "/api/ansible/ping", admin, map[string]any{"group_id": mustID(t, group)}), http.StatusOK)
+	gid := mustID(t, group)
+	hostIDs := a.s.targetHostIDs(0, gid)
+	unlock, ok := a.s.lockMgr.TryAcquire("test.lock", "group", "tester", hostIDs)
+	if !ok {
+		t.Fatal("failed to acquire target lock")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	rec := a.doCtx(ctx, "POST", "/api/ansible/ping", admin, map[string]any{"group_id": gid})
+	unlock()
+	want(t, rec, http.StatusRequestTimeout)
+	want(t, a.do("POST", "/api/ansible/ping", admin, map[string]any{"group_id": gid}), http.StatusOK)
 }

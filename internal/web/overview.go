@@ -29,11 +29,12 @@ type overviewAnswer struct {
 	MachinesDrifted   int              `json:"machines_drifted"`
 	ProxmoxConfigured bool             `json:"proxmox_configured"`
 	Attention         []attention      `json:"attention"`
-	ProfileDrift      []hostDrift      `json:"profile_drift"`
-	MachineDrift      []tf.DriftDetail `json:"machine_drift"`
-	LastRuns          []store.Event    `json:"last_runs"`
-	Schedule          scheduleView     `json:"schedule"`
-	NextStep          nextStep         `json:"next_step"`
+	ProfileDrift      []hostDrift         `json:"profile_drift"`
+	MachineDrift      []tf.DriftDetail    `json:"machine_drift"`
+	Snoozes           []store.DriftSnooze `json:"snoozes"`
+	LastRuns          []store.Event       `json:"last_runs"`
+	Schedule          scheduleView        `json:"schedule"`
+	NextStep          nextStep            `json:"next_step"`
 }
 
 // attention is a host with something to look at, and what it is.
@@ -56,10 +57,24 @@ type nextStep struct {
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
 	hosts, err := store.ListHosts(s.db)
 	if err != nil {
 		serverError(w, "list hosts", err)
 		return
+	}
+	if sc.scoped {
+		filtered := hosts[:0]
+		for _, h := range hosts {
+			if sc.canHost(h.ID, ActionView) {
+				filtered = append(filtered, h)
+			}
+		}
+		hosts = filtered
 	}
 	configs, _, err := s.configViews()
 	if err != nil {
@@ -70,6 +85,17 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User)
 	if err != nil {
 		serverError(w, "list machines", err)
 		return
+	}
+	allowedMachines := map[string]bool{}
+	if sc.scoped {
+		filtered := machines[:0]
+		for _, m := range machines {
+			if sc.canMachine(m, ActionView) {
+				filtered = append(filtered, m)
+				allowedMachines[m.Name] = true
+			}
+		}
+		machines = filtered
 	}
 	o := summarize(hosts, configs)
 	o.Machines = len(machines)
@@ -100,12 +126,35 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request, me store.User)
 	// Proxmox drift from the last refresh-only check across all targets.
 	o.MachineDrift = []tf.DriftDetail{}
 	if d := s.allTargetDrifts(); d != nil && len(d.Items) > 0 {
-		o.MachineDrift = d.Items
-		o.MachinesDrifted = len(d.Items)
+		if sc.scoped {
+			for _, item := range d.Items {
+				if allowedMachines[item.Machine] {
+					o.MachineDrift = append(o.MachineDrift, item)
+				}
+			}
+		} else {
+			o.MachineDrift = d.Items
+		}
+		o.MachinesDrifted = len(o.MachineDrift)
 	}
 
 	if can(me, ActionAudit) {
 		o.LastRuns = s.recentRuns(8)
+	}
+	if activeSnoozes, serr := store.ListActiveDriftSnoozes(s.db, s.now()); serr == nil {
+		if sc.scoped {
+			allowedHosts := map[string]bool{}
+			for _, h := range hosts {
+				allowedHosts[h.Name] = true
+			}
+			for _, sn := range activeSnoozes {
+				if (sn.Kind == "ansible" && allowedHosts[sn.TargetKey]) || (sn.Kind == "terraform" && allowedMachines[sn.TargetKey]) {
+					o.Snoozes = append(o.Snoozes, sn)
+				}
+			}
+		} else {
+			o.Snoozes = activeSnoozes
+		}
 	}
 	o.Schedule = s.scheduleSnapshot()
 	o.NextStep = pickNextStep(o, hosts, configs)
@@ -124,6 +173,7 @@ func summarize(hosts []store.Host, configs map[int64]configView) overviewAnswer 
 		Attention:    []attention{},
 		ProfileDrift: []hostDrift{},
 		MachineDrift: []tf.DriftDetail{},
+		Snoozes:      []store.DriftSnooze{},
 		LastRuns:     []store.Event{},
 	}
 	for _, h := range hosts {

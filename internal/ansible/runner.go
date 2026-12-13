@@ -2,6 +2,7 @@ package ansible
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -47,31 +48,82 @@ func (r Runner) PlaybookCmd(limit []string, role string, check bool) (run.Comman
 	return r.PlaybookRun("site.yml", limit, role, check)
 }
 
-// playbookRe is a playbook the dashboard may start: its own three, or a custom
-// one in custom/.
-var playbookRe = regexp.MustCompile(`^(site|patch|access)\.yml$|^custom/[a-z][a-z0-9_-]{0,40}\.yml$`)
+// playbookRe is a playbook the dashboard may start: its own three, a custom one
+// in custom/, or a Git-synced playbook checked out under git/<name>/.
+var playbookRe = regexp.MustCompile(`^(site|patch|access)\.yml$|^custom/[a-z][a-z0-9_-]{0,40}\.yml$|^git/[a-z][a-z0-9_-]{0,40}/[A-Za-z0-9._/-]{1,180}\.ya?ml$`)
+
+func validPlaybookPath(playbook string) bool {
+	return playbookRe.MatchString(playbook) && !strings.Contains(playbook, "..") && !strings.Contains(playbook, "/.git/")
+}
+
+// RunOpts configures targeted Ansible execution (--limit, --tags, --check --diff).
+type RunOpts struct {
+	Limit []string
+	Role  string
+	Tags  []string
+	Check bool
+}
+
+// CheckTag validates a single Ansible --tags token safely against flag injection.
+func CheckTag(raw string) error {
+	t := strings.TrimSpace(raw)
+	if t == "" || strings.HasPrefix(t, "-") || !taskTagRe.MatchString(t) {
+		return fmt.Errorf("Invalid Ansible tag %q (use letters, digits, '.', '_', '-').", raw)
+	}
+	return nil
+}
 
 // PlaybookRun is PlaybookCmd for any of the playbooks.
 func (r Runner) PlaybookRun(playbook string, limit []string, role string, check bool) (run.Command, error) {
-	if !playbookRe.MatchString(playbook) {
+	return r.PlaybookRunWithOpts(playbook, RunOpts{
+		Limit: limit,
+		Role:  role,
+		Check: check,
+	})
+}
+
+// PlaybookRunWithOpts builds an ansible-playbook command supporting targeted
+// --limit host subsets, built-in role filter or arbitrary --tags, and --check --diff.
+func (r Runner) PlaybookRunWithOpts(playbook string, opts RunOpts) (run.Command, error) {
+	if !validPlaybookPath(playbook) {
 		return run.Command{}, errors.New("That is not a playbook the dashboard runs.")
 	}
-	if len(limit) == 0 {
+	if len(opts.Limit) == 0 {
 		return run.Command{}, errors.New("There is no host to configure.")
 	}
-	for _, name := range limit {
+	for _, name := range opts.Limit {
 		if !nameRe.MatchString(name) {
 			return run.Command{}, ErrBadTarget
 		}
 	}
-	args := []any{playbook, "--limit", strings.Join(limit, ",")}
-	if role != "" {
-		if _, ok := FindRole(role); !ok {
+	args := []any{playbook, "--limit", strings.Join(opts.Limit, ",")}
+
+	var tags []string
+	seenTag := map[string]bool{}
+	if opts.Role != "" {
+		if _, ok := FindRole(opts.Role); !ok {
 			return run.Command{}, errors.New("There is no such role.")
 		}
-		args = append(args, "--tags", role)
+		seenTag[opts.Role] = true
+		tags = append(tags, opts.Role)
 	}
-	if check {
+	for _, rawTag := range opts.Tags {
+		t := strings.TrimSpace(rawTag)
+		if t == "" {
+			continue
+		}
+		if err := CheckTag(t); err != nil {
+			return run.Command{}, err
+		}
+		if !seenTag[t] {
+			seenTag[t] = true
+			tags = append(tags, t)
+		}
+	}
+	if len(tags) > 0 {
+		args = append(args, "--tags", strings.Join(tags, ","))
+	}
+	if opts.Check {
 		args = append(args, "--check", "--diff")
 	}
 	c := run.New(r.Dir, r.PlaybookBin, args...)
@@ -103,7 +155,7 @@ func (r Runner) PingCmd(target string) (run.Command, error) {
 
 // SyntaxCheckCmd is "ansible-playbook <playbook> --syntax-check": does it parse.
 func (r Runner) SyntaxCheckCmd(playbook string) (run.Command, error) {
-	if !playbookRe.MatchString(playbook) {
+	if !validPlaybookPath(playbook) {
 		return run.Command{}, errors.New("That is not a playbook the dashboard runs.")
 	}
 	c := run.New(r.Dir, r.PlaybookBin, playbook, "--syntax-check")

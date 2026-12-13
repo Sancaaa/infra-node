@@ -13,9 +13,12 @@ import (
 
 // Target is where and who: a host as the dashboard connects to it.
 type Target struct {
-	Address string
-	Port    int
-	User    string
+	Address  string
+	Port     int
+	User     string
+	JumpHost string
+	JumpUser string
+	JumpPort int
 }
 
 func (t Target) hostport() string {
@@ -28,31 +31,45 @@ const (
 	maxOutput      = 1 << 20 // a host cannot make the dashboard keep more than this
 )
 
-// conn is a logged-in SSH connection.
-type conn struct{ client *ssh.Client }
+// conn is a logged-in SSH connection (and optional underlying bastion client).
+type conn struct {
+	client  *ssh.Client
+	bastion *ssh.Client
+}
 
-func (c *conn) close() { c.client.Close() }
+func (c *conn) close() {
+	if c.client != nil {
+		_ = c.client.Close()
+	}
+	if c.bastion != nil {
+		_ = c.bastion.Close()
+	}
+}
 
-// dial connects and logs in. The returned state says what was learned about the
-// host's key even when the connection failed (an admin about to trust a new key
-// needs to see it).
-func (r *Remote) dial(t Target, auth []ssh.AuthMethod, mode hostKeyMode) (*conn, *dialState, error) {
-	st := &dialState{}
+func (r *Remote) clientConfig(t Target, auth []ssh.AuthMethod, mode hostKeyMode, st *dialState) (*ssh.ClientConfig, error) {
 	// Not when capturing a new key: that host may offer other key types than the
 	// one that was saved, and the point is to see whatever it shows now.
 	var algorithms []string
 	if mode != captureKey {
 		var err error
 		if algorithms, err = r.known.algorithms(t.hostport()); err != nil {
-			return nil, st, err
+			return nil, err
 		}
 	}
-	cfg := &ssh.ClientConfig{
+	return &ssh.ClientConfig{
 		User:              t.User,
 		Auth:              auth,
 		HostKeyCallback:   r.known.callback(mode, st),
 		HostKeyAlgorithms: algorithms, // nil (the default list) when nothing is saved yet
 		Timeout:           dialTimeout,
+	}, nil
+}
+
+func (r *Remote) dialDirect(t Target, auth []ssh.AuthMethod, mode hostKeyMode) (*conn, *dialState, error) {
+	st := &dialState{}
+	cfg, err := r.clientConfig(t, auth, mode, st)
+	if err != nil {
+		return nil, st, err
 	}
 	client, err := ssh.Dial("tcp", t.hostport(), cfg)
 	if err != nil {
@@ -63,6 +80,74 @@ func (r *Remote) dial(t Target, auth []ssh.AuthMethod, mode hostKeyMode) (*conn,
 		return nil, st, err
 	}
 	return &conn{client: client}, st, nil
+}
+
+// dial connects and logs in, optionally tunneling through Target.JumpHost.
+// The returned state says what was learned about the target host's key even
+// when the connection failed (an admin about to trust a new key needs to see it).
+func (r *Remote) dial(t Target, auth []ssh.AuthMethod, mode hostKeyMode) (*conn, *dialState, error) {
+	if strings.TrimSpace(t.JumpHost) == "" {
+		return r.dialDirect(t, auth, mode)
+	}
+	jPort := t.JumpPort
+	if jPort <= 0 {
+		jPort = 22
+	}
+	jUser := strings.TrimSpace(t.JumpUser)
+	if jUser == "" {
+		jUser = t.User
+	}
+	bastionMode := mode
+	if bastionMode == captureKey {
+		bastionMode = strictKeys
+	}
+	bastionTarget := Target{Address: strings.TrimSpace(t.JumpHost), Port: jPort, User: jUser}
+	bastionConn, _, err := r.dialDirect(bastionTarget, r.keyAuth(), bastionMode)
+	if err != nil {
+		return nil, &dialState{}, err
+	}
+
+	st := &dialState{}
+	targetCfg, err := r.clientConfig(t, auth, mode, st)
+	if err != nil {
+		bastionConn.close()
+		return nil, st, err
+	}
+
+	type dialRes struct {
+		netConn net.Conn
+		err     error
+	}
+	ch := make(chan dialRes, 1)
+	go func() {
+		nc, derr := bastionConn.client.Dial("tcp", t.hostport())
+		ch <- dialRes{netConn: nc, err: derr}
+	}()
+	var rawConn net.Conn
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			bastionConn.close()
+			return nil, st, res.err
+		}
+		rawConn = res.netConn
+	case <-time.After(dialTimeout):
+		bastionConn.close()
+		return nil, st, ErrTimeout
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(dialTimeout))
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, t.hostport(), targetCfg)
+	if err != nil {
+		_ = rawConn.Close()
+		bastionConn.close()
+		if st.err != nil {
+			err = st.err
+		}
+		return nil, st, err
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	return &conn{client: ssh.NewClient(c, chans, reqs), bastion: bastionConn.client}, st, nil
 }
 
 // keyAuth logs in with the dashboard's key.

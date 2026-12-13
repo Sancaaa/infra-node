@@ -126,12 +126,72 @@ func (s *Server) runDriftCheckForTarget(targetID int64) (driftReport, []run.Show
 		Items:      items,
 	}
 	s.setLastDrift(targetID, &rep)
+	s.handleTerraformDriftAlerts(targetID, items)
 	driftDetail := "no drift"
 	if len(items) > 0 {
 		driftDetail = plural(len(items), "container") + " drifted"
 	}
 	s.recordJobOutcome("drift", "ok", driftDetail)
 	return rep, cmds, 0, "", ""
+}
+
+func (s *Server) handleTerraformDriftAlerts(targetID int64, items []tf.DriftDetail) {
+	machines, _ := store.ListMachinesByTarget(s.db, targetID)
+	byName := make(map[string]store.Machine, len(machines))
+	for _, m := range machines {
+		byName[m.Name] = m
+	}
+	prefix := fmt.Sprintf("%d:", targetID)
+	now := s.now()
+	active := make(map[string]bool, len(items))
+	var toSend []telegramAlert
+
+	for _, dd := range items {
+		k := prefix + dd.Machine
+		active[k] = true
+		snoozed, _ := store.IsDriftSnoozed(s.db, "terraform", dd.Machine, now)
+
+		s.alertMu.Lock()
+		_, already := s.tfDriftAlerted[k]
+		if !already && !snoozed {
+			s.tfDriftAlerted[k] = byName[dd.Machine]
+			var scoped []store.Machine
+			if m, ok := byName[dd.Machine]; ok {
+				scoped = []store.Machine{m}
+			}
+			toSend = append(toSend, telegramAlert{
+				Severity: "warn",
+				Title:    "Terraform drift detected: " + dd.Machine,
+				Detail:   dd.Sentence,
+				LinkHash: "#/machines",
+				Machines: scoped,
+			})
+		}
+		s.alertMu.Unlock()
+	}
+
+	s.alertMu.Lock()
+	for k, prevM := range s.tfDriftAlerted {
+		if strings.HasPrefix(k, prefix) && !active[k] {
+			delete(s.tfDriftAlerted, k)
+			name := strings.TrimPrefix(k, prefix)
+			var scoped []store.Machine
+			if prevM.ID > 0 {
+				scoped = []store.Machine{prevM}
+			}
+			toSend = append(toSend, telegramAlert{
+				Resolved: true,
+				Title:    "Terraform drift resolved: " + name,
+				LinkHash: "#/machines",
+				Machines: scoped,
+			})
+		}
+	}
+	s.alertMu.Unlock()
+
+	for _, a := range toSend {
+		s.notify(a)
+	}
 }
 
 // driftRound is the scheduled check called from RunMonitor. It checks every
@@ -166,7 +226,13 @@ func (s *Server) driftRound() {
 		if !rt.tfMu.TryLock() {
 			continue
 		}
+		tfUnlock, acquired := s.lockMgr.TryAcquire("terraform.drift", "proxmox:"+t.Name, "scheduler", nil)
+		if !acquired {
+			rt.tfMu.Unlock()
+			continue
+		}
 		_, _, status, msg, _ := s.runDriftCheckForTarget(t.ID)
+		tfUnlock()
 		rt.tfMu.Unlock()
 		if status != 0 {
 			slog.Warn("scheduled drift check failed", "target", t.Name, "msg", msg)
@@ -175,6 +241,15 @@ func (s *Server) driftRound() {
 }
 
 func (s *Server) checkDrift(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
+	if sc.scoped {
+		writeError(w, http.StatusForbidden, "Scoped users cannot run global drift checks.")
+		return
+	}
 	if s.terraformVersion() == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
@@ -204,6 +279,13 @@ func (s *Server) checkDrift(w http.ResponseWriter, r *http.Request, me store.Use
 			return
 		}
 		defer rt.tfMu.Unlock()
+
+		tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.drift", "proxmox:"+s.proxmoxTargetLabel(req.TargetID), me.Username, nil)
+		if lerr != nil {
+			writeError(w, http.StatusRequestTimeout, "Drift check canceled while waiting for worker slot.")
+			return
+		}
+		defer tfUnlock()
 
 		rep, cmds, status, msg, detail := s.runDriftCheckForTarget(req.TargetID)
 		if status != 0 {
@@ -256,7 +338,14 @@ func (s *Server) checkDrift(w http.ResponseWriter, r *http.Request, me store.Use
 			writeError(w, http.StatusConflict, fmt.Sprintf("Another Terraform job is running on target %s. Wait for it to finish.", tv.Name))
 			return
 		}
+		tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.drift", "proxmox:"+tv.Name, me.Username, nil)
+		if lerr != nil {
+			rt.tfMu.Unlock()
+			writeError(w, http.StatusRequestTimeout, "Drift check canceled while waiting for worker slot.")
+			return
+		}
 		rep, cmds, status, msg, detail := s.runDriftCheckForTarget(tv.ID)
+		tfUnlock()
 		rt.tfMu.Unlock()
 		allCmds = append(allCmds, cmds...)
 		if status != 0 {
@@ -273,6 +362,9 @@ func (s *Server) checkDrift(w http.ResponseWriter, r *http.Request, me store.Use
 func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.User) {
 	m, ok := s.loadMachine(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
 		return
 	}
 	target := "machine " + m.Name
@@ -304,6 +396,13 @@ func (s *Server) acceptDrift(w http.ResponseWriter, r *http.Request, me store.Us
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.accept_drift", "machine "+m.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Accept drift canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	cores, mem, disk := m.Cores, m.MemoryMB, m.DiskGB
 	if found.Cores > 0 {
@@ -431,6 +530,13 @@ func (s *Server) adoptPreview(w http.ResponseWriter, r *http.Request, me store.U
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.adopt_preview", "proxmox:"+s.proxmoxTargetLabel(targetID), me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Adopt preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	groups, err := store.ListGroups(s.db)
 	if err != nil {
@@ -639,6 +745,13 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 	}
 	defer rt.tfMu.Unlock()
 
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.preview_restore", "proxmox:"+s.proxmoxTargetLabel(targetID), me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Restore preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
+
 	if _, err := s.generateTerraformForTarget(targetID); err != nil {
 		serverError(w, "write Terraform files", err)
 		return
@@ -694,6 +807,13 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request, me store.
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.restore", "proxmox:"+s.proxmoxTargetLabel(targetID), me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Restore canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	runner := s.runnerForTarget(targetID)
 	err = tf.RestoreBackup(runner.Dir, id, time.Now())

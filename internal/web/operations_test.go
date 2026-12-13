@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -812,9 +813,19 @@ func TestACustomPlaybookIsCheckedBeforeItIsSaved(t *testing.T) {
 	want(t, save("../x", tunePlaybook), http.StatusBadRequest)
 	want(t, save("empty", "  \n"), http.StatusBadRequest)
 	want(t, save("huge", strings.Repeat("# a comment\n", 12000)), http.StatusBadRequest)
-	a.s.ansibleMu.Lock()
-	want(t, save("busy", tunePlaybook), http.StatusConflict)
-	a.s.ansibleMu.Unlock()
+	var slotUnlocks []func()
+	for i := 0; i < defaultMaxConcurrentRuns; i++ {
+		if u, ok := a.s.lockMgr.TryAcquire("test.slot", "busy", "tester", nil); ok {
+			slotUnlocks = append(slotUnlocks, u)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	busyRec := a.doCtx(ctx, "POST", "/api/playbooks", admin, map[string]string{"name": "busy", "content": tunePlaybook})
+	for _, u := range slotUnlocks {
+		u()
+	}
+	want(t, busyRec, http.StatusRequestTimeout)
 
 	rec = a.do("GET", "/api/playbooks", admin, nil)
 	want(t, rec, http.StatusOK)

@@ -1,16 +1,22 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
 	"infra-node/internal/ansible"
+	"infra-node/internal/gitops"
 	"infra-node/internal/run"
 	"infra-node/internal/store"
 )
@@ -87,6 +93,112 @@ func (s *Server) renderPlaybookBuilder(w http.ResponseWriter, r *http.Request, m
 	}{res, gr})
 }
 
+// checkPlaybookDraft runs live AST guardrail, YAML structure, and optional
+// `ansible-playbook --syntax-check` validation for the Raw YAML editor without
+// persisting anything to SQLite.
+func (s *Server) checkPlaybookDraft(w http.ResponseWriter, r *http.Request, me store.User) {
+	var req struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if !readJSONLimit(w, r, &req, 2*maxPlaybookBytes) {
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	content := req.Content
+	switch {
+	case strings.TrimSpace(content) == "":
+		writeError(w, http.StatusBadRequest, "The playbook is empty.")
+		return
+	case len(content) > maxPlaybookBytes || strings.ContainsRune(content, 0) || !utf8.ValidString(content):
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("A playbook is text of at most %d KB.", maxPlaybookBytes>>10))
+		return
+	}
+	if !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+
+	opts := ansible.CheckPlaybookOptions{}
+	if src, ok := s.gitSourceForPlaybook(name); ok && src.Kind == "playbook" {
+		opts = ansible.CheckPlaybookOptions{
+			AllowRelativeRepoFiles: true,
+			RepoRoot:               s.gitPlaybookDir(name),
+		}
+	}
+	if err := ansible.CheckPlaybookContentWithOptions(content, opts); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var docs []any
+	dec := yaml.NewDecoder(strings.NewReader(content))
+	if err := dec.Decode(&docs); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":  "YAML syntax error.",
+			"detail": err.Error(),
+		})
+		return
+	}
+
+	warnings := []string{}
+	if ansible.UsesShellOrRawModule(content) {
+		warnings = append(warnings, "Playbook uses ansible.builtin.shell/raw; verify idempotency and Preview (--check --diff) before applying.")
+	}
+
+	// If Ansible is installed and name is valid, also run `ansible-playbook --syntax-check`.
+	syntaxChecked := false
+	var cmds []run.Shown
+	if ansible.CheckPlaybookName(name) == nil && s.ansibleVersion() != "" {
+		if _, err := exec.LookPath(s.ansible.PlaybookBin); err == nil {
+			checkName := name
+			if checkName == "" {
+				checkName = "draft-check"
+			}
+			cmd, cerr := s.ansible.SyntaxCheckCmd("custom/" + checkName + ".yml")
+			if cerr == nil {
+				syntaxChecked = true
+				unlock, lerr := s.lockMgr.Acquire(r.Context(), "playbook.check", "playbook "+checkName, me.Username, nil)
+				if lerr == nil {
+					s.genMu.Lock()
+					if werr := s.generateWithLocked(genOptions{Playbooks: map[string]string{checkName: content}}); werr == nil {
+						res, rerr := run.Output(cmd, 2*time.Minute)
+						_ = s.generateWithLocked(genOptions{})
+						s.genMu.Unlock()
+						unlock()
+						cmds = append(cmds, cmd.Shown())
+						if rerr != nil {
+							writeJSON(w, http.StatusBadGateway, map[string]any{"error": rerr.Error(), "commands": cmds})
+							return
+						}
+						if res.Exit != 0 {
+							detail := strings.TrimSpace(res.Stderr + "\n" + res.Stdout)
+							if len(detail) > 4000 {
+								detail = detail[:4000]
+							}
+							writeJSON(w, http.StatusBadRequest, map[string]any{
+								"error":    "Ansible syntax check failed.",
+								"detail":   detail,
+								"commands": cmds,
+							})
+							return
+						}
+					} else {
+						s.genMu.Unlock()
+						unlock()
+					}
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"syntax_checked": syntaxChecked,
+		"warnings":       warnings,
+		"commands":       cmds,
+	})
+}
+
 func (s *Server) getPlaybook(w http.ResponseWriter, r *http.Request, me store.User) {
 	name := r.PathValue("name")
 	if ansible.CheckPlaybookName(name) != nil {
@@ -125,7 +237,7 @@ func (s *Server) savePlaybook(w http.ResponseWriter, r *http.Request, me store.U
 		s.failHost(w, r, me, "playbook.save", target, http.StatusBadRequest, err.Error())
 		return
 	}
-	if name == "catalog" || name == "render" {
+	if name == "catalog" || name == "render" || name == "check" {
 		s.failHost(w, r, me, "playbook.save", target, http.StatusBadRequest, "That playbook name is reserved.")
 		return
 	}
@@ -213,27 +325,38 @@ func (s *Server) savePlaybook(w http.ResponseWriter, r *http.Request, me store.U
 		s.failHost(w, r, me, "playbook.save", target, http.StatusBadRequest, err.Error())
 		return
 	}
-	// The check reads the generated files, which a run is using or about to use.
-	if !s.ansibleMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Ansible run is going. Wait for it to finish.")
+	// The check writes and reads generated files in custom/, so serialize both
+	// target locks and file generation while validating.
+	unlock, err := s.lockMgr.Acquire(r.Context(), "playbook.validate", target, me.Username, nil)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "Validation canceled while waiting for target lock.")
+		} else {
+			writeError(w, http.StatusConflict, err.Error())
+		}
 		return
 	}
-	defer s.ansibleMu.Unlock()
+	defer unlock()
 
-	if err := s.generateWith(genOptions{Playbooks: map[string]string{name: content}}); err != nil {
+	s.genMu.Lock()
+	if err := s.generateWithLocked(genOptions{Playbooks: map[string]string{name: content}}); err != nil {
+		s.genMu.Unlock()
 		serverError(w, "write the Ansible files", err)
 		return
 	}
 	res, err := run.Output(cmd, 2*time.Minute)
 	if err != nil {
+		_ = s.generateWithLocked(genOptions{})
+		s.genMu.Unlock()
 		s.failHost(w, r, me, "playbook.save", target, http.StatusBadGateway, err.Error())
 		return
 	}
 	if res.Exit != 0 {
 		// The text that was just tried must not stay in custom/: write what is stored.
-		if gerr := s.generate(); gerr != nil {
+		if gerr := s.generateWithLocked(genOptions{}); gerr != nil {
 			s.recordFrom(clientIP(r), me, "playbook.save", target, store.ResultFailed, "could not restore the generated files")
 		}
+		s.genMu.Unlock()
 		detail := strings.TrimSpace(res.Stderr + "\n" + res.Stdout)
 		if len(detail) > 4000 {
 			detail = detail[:4000]
@@ -245,6 +368,7 @@ func (s *Server) savePlaybook(w http.ResponseWriter, r *http.Request, me store.U
 		})
 		return
 	}
+	s.genMu.Unlock()
 
 	if err := store.SavePlaybookWithBuilder(s.db, name, content, builderJSON, time.Now()); err != nil {
 		s.record(r, me, "playbook.save", target, store.ResultFailed, "an internal error")
@@ -437,11 +561,36 @@ func (s *Server) runPlaybook(w http.ResponseWriter, r *http.Request, me store.Us
 		serverError(w, "read the playbook", err)
 		return
 	}
-	if err := ansible.CheckPlaybookContent(p.Content); err != nil {
+	checkOpts := ansible.CheckPlaybookOptions{}
+	playbookRel := "custom/" + name + ".yml"
+	if src, ok := s.gitSourceForPlaybook(name); ok && src.Kind == "playbook" {
+		repoDir := s.gitPlaybookDir(name)
+		checkOpts = ansible.CheckPlaybookOptions{
+			AllowRelativeRepoFiles: true,
+			RepoRoot:               repoDir,
+		}
+		if safeEntry, err := gitops.CleanRepoFilePath(src.FilePath); err == nil {
+			if _, statErr := os.Stat(filepath.Join(repoDir, filepath.FromSlash(safeEntry))); statErr == nil {
+				playbookRel = "git/" + name + "/" + safeEntry
+			}
+		}
+	}
+	if err := ansible.CheckPlaybookContentWithOptions(p.Content, checkOpts); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	label, hosts, rerr := s.candidates(req.GroupID, req.HostID)
+	tags, terr := parseTagsInput(req.Tags, req.TagsExpr)
+	if terr != nil {
+		writeError(w, http.StatusBadRequest, terr.Error())
+		return
+	}
+	if req.HostID > 0 || req.GroupID > 0 {
+		if !s.requireTargetScope(w, r, me, req.GroupID, req.HostID, ActionPlaybooks) {
+			return
+		}
+	}
+	filter := runFilter{HostIDs: req.HostIDs, Environment: req.Environment, LimitHosts: req.LimitHosts, Tags: tags}
+	label, targetName, env, hosts, rerr := s.candidatesFiltered(me, ActionPlaybooks, req.GroupID, req.HostID, filter)
 	if rerr != nil {
 		writeError(w, rerr.status, rerr.msg)
 		return
@@ -451,10 +600,21 @@ func (s *Server) runPlaybook(w http.ResponseWriter, r *http.Request, me store.Us
 	policy, _ := s.loadGuardrailPolicy()
 	gr := evaluatePlaybookGuardrails(policy, p)
 	ts := targetSet{
-		Label: name + " on " + label, Hosts: hosts,
+		Label: name + " on " + label, TargetName: targetName, Environment: env, ConfirmTarget: req.ConfirmTarget, Hosts: hosts,
 		Roles: map[string][]string{}, Hashes: map[int64]map[string]string{}, Overrides: map[string]ansible.HostPlan{},
-		Playbook: "custom/" + name + ".yml", ActionPrefix: "playbook",
+		Playbook: playbookRel, Tags: tags, ActionPrefix: "playbook",
 		Guardrails: &gr, AckWarnings: cleanAckWarnings(req.AcknowledgedWarnings), TakeSnapshot: req.TakeSnapshot,
+		Meta: store.RunTargetMeta{
+			Endpoint:    "/api/playbooks/" + name + "/run",
+			Mode:        req.Mode,
+			HostID:      req.HostID,
+			GroupID:     req.GroupID,
+			HostIDs:     req.HostIDs,
+			Environment: env,
+			TargetName:  targetName,
+			Tags:        tags,
+			Playbook:    name,
+		},
 	}
 	for _, h := range hosts {
 		ts.Roles[h.Name] = []string{}

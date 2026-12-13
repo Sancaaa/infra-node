@@ -278,3 +278,78 @@ ls -l /var/lib/infra-node/secrets/proxmox.tfvars.json   # -rw------- infra-node
 - **A created container shows *Offline* or "SSH did not answer yet"**: check that the LXC template includes `openssh-server` (Proxmox's standard Debian and Ubuntu templates do), that the VPS can route to the container's IP on port 22, and that the container is running.
 - **Caddy cannot get a certificate**: the DNS record does not point at this VPS yet, or ports 80 and 443 are closed.
 - **The page loads without styling**: a proxy that rewrites or caches `/style.css`. Caddy as above does not.
+
+---
+
+## Cloudflare R2 Remote State, Encrypted Backups & Disaster Recovery
+
+`infra-node` supports storing Terraform state remotely in Cloudflare R2, taking native `age`-encrypted snapshots of the control-plane database (`infra-node.db`, SSH keys, and provider secrets), and optionally replicating SQLite WAL frames continuously via Litestream.
+
+### 1. Cloudflare R2 Remote State Backend
+
+1. In Cloudflare Dashboard -> **R2 Object Storage**, create a private bucket (for example `infra-node-state`) and an **Object Read & Write** API Token scoped to that bucket.
+2. Open **Settings -> Cloudflare R2 Remote State & Backups** in `infra-node`:
+   - **Endpoint**: `https://<account-id>.r2.cloudflarestorage.com`
+   - **Bucket**: `infra-node-state`
+   - **Region**: `auto`
+   - **Prefix**: `infra-node`
+   - Paste the **R2 Access Key ID** and **R2 Secret Access Key** (saved mode `0600` to `/var/lib/infra-node/secrets/r2-backend.json`, never logged or returned in API responses).
+3. Click **Test R2 Connection** to verify bucket access via `HeadBucket`, enable remote state, save settings, and run **Migrate Local State -> R2** to move existing Proxmox/DNS/AWS/Stack states off VPS disk (`terraform init -migrate-state -force-copy`).
+4. Note: R2 backend credentials are injected via an ephemeral `0600` `-backend-config` file and never reuse `AWS_*` EC2 provider environment variables.
+
+### 2. Native `age`-Encrypted Off-Site Backups (`backup` & `restore`)
+
+Generate an offline `age` keypair (keep the private key in your password manager, **not** on the VPS) and configure only the `age1...` public key in **Settings -> Cloudflare R2 Remote State & Backups** (or encrypt interactively with a passphrase via CLI):
+
+```sh
+# Generate an offline recovery keypair on your workstation:
+age-keygen -o infra-node-recovery.key
+# Put the public key (age1...) into Settings -> Age Public Recipient.
+
+# Run a manual off-site snapshot upload from the VPS:
+sudo -u infra-node infra-node backup -data /var/lib/infra-node
+
+# Or create an encrypted local archive with a passphrase instead of uploading to R2:
+sudo -u infra-node infra-node backup -data /var/lib/infra-node -local-only -out /tmp/infra-node.tar.gz.age
+```
+
+To restore onto a fresh VPS (after installing `infra-node` and before starting the service):
+
+```sh
+sudo systemctl stop infra-node
+
+# Restore directly from Cloudflare R2 using your offline age private key:
+export INFRA_NODE_R2_ACCESS_KEY_ID="..."
+export INFRA_NODE_R2_SECRET_ACCESS_KEY="..."
+sudo -u infra-node -E infra-node restore \
+  -data /var/lib/infra-node \
+  -r2-endpoint https://<account-id>.r2.cloudflarestorage.com \
+  -r2-bucket infra-node-state \
+  -r2-key infra-node/backups/infra-node-YYYYMMDD-HHMMSS.tar.gz.age \
+  -identity /path/to/infra-node-recovery.key \
+  -force
+
+# Or restore from a local archive:
+sudo -u infra-node infra-node restore -data /var/lib/infra-node -from /tmp/infra-node.tar.gz.age -force
+
+sudo systemctl start infra-node
+```
+
+### 3. Optional Litestream Continuous WAL Replication
+
+For RPO measured in seconds instead of daily/manual snapshots, run [Litestream](https://litestream.io) alongside `infra-node` targeting a dedicated `litestream/` prefix in the same R2 bucket (`/etc/litestream.yml`):
+
+```yaml
+dbs:
+  - path: /var/lib/infra-node/infra-node.db
+    replicas:
+      - type: s3
+        bucket: infra-node-state
+        path: litestream/infra-node.db
+        endpoint: https://<account-id>.r2.cloudflarestorage.com
+        region: auto
+        force-path-style: true
+```
+
+Export `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` via systemd `EnvironmentFile=/etc/litestream.env` (`0600`). Keep periodic `infra-node backup` snapshots enabled as well because Litestream replicates only `infra-node.db`, whereas `infra-node backup` also archives `/var/lib/infra-node/keys/` and `/var/lib/infra-node/secrets/` under `age` encryption.
+

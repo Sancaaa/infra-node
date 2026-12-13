@@ -132,11 +132,13 @@ func main() {
 	want(t, a.do("POST", "/api/configure", admin, map[string]any{
 		"mode":                  "apply",
 		"host_id":               pveHost.ID,
+		"confirm_target":        "pve-node",
 		"acknowledged_warnings": []string{"Host pve-node is a Proxmox VE node: firewall warning acknowledged."},
 	}), http.StatusOK)
 	want(t, a.do("POST", "/api/configure", admin, map[string]any{
-		"mode":    "check_again",
-		"host_id": pveHost.ID,
+		"mode":           "check_again",
+		"host_id":        pveHost.ID,
+		"confirm_target": "pve-node",
 	}), http.StatusOK)
 
 	// 3. Topology links Proxmox VE host + pve_* roles to its node alongside guest machines.

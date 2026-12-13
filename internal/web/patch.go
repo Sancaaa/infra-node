@@ -22,11 +22,17 @@ import (
 // at once is how a service goes down everywhere.
 
 type patchReq struct {
-	Mode         string `json:"mode"` // plan, preview, apply
-	HostID       int64  `json:"host_id"`
-	GroupID      int64  `json:"group_id"`
-	Serial       int    `json:"serial"` // hosts at a time; 0 means the default, 1
-	TakeSnapshot *bool  `json:"take_snapshot,omitempty"`
+	Mode          string   `json:"mode"` // plan, preview, apply
+	HostID        int64    `json:"host_id"`
+	GroupID       int64    `json:"group_id"`
+	HostIDs       []int64  `json:"host_ids,omitempty"`
+	Environment   string   `json:"environment,omitempty"`
+	LimitHosts    []string `json:"limit_hosts,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	TagsExpr      string   `json:"tags_expr,omitempty"`
+	Serial        int      `json:"serial"` // hosts at a time; 0 means the default, 1
+	TakeSnapshot  *bool    `json:"take_snapshot,omitempty"`
+	ConfirmTarget string   `json:"confirm_target"`
 }
 
 func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -49,15 +55,37 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Updating goes 1 to %d hosts at a time.", maxSerial))
 		return
 	}
-	label, hosts, rerr := s.candidates(req.GroupID, req.HostID)
+	tags, terr := parseTagsInput(req.Tags, req.TagsExpr)
+	if terr != nil {
+		writeError(w, http.StatusBadRequest, terr.Error())
+		return
+	}
+	if !s.requireTargetScope(w, r, me, req.GroupID, req.HostID, ActionOperate) {
+		return
+	}
+	filter := runFilter{HostIDs: req.HostIDs, Environment: req.Environment, LimitHosts: req.LimitHosts, Tags: tags}
+	label, targetName, env, hosts, rerr := s.candidatesFiltered(me, ActionOperate, req.GroupID, req.HostID, filter)
 	if rerr != nil {
 		writeError(w, rerr.status, rerr.msg)
 		return
 	}
 
 	ts := targetSet{
-		Label: label, Roles: map[string][]string{}, Hashes: map[int64]map[string]string{}, Overrides: map[string]ansible.HostPlan{},
-		Playbook: "patch.yml", Serial: req.Serial, ActionPrefix: "patch", TakeSnapshot: req.TakeSnapshot,
+		Label: label, TargetName: targetName, Environment: env, ConfirmTarget: req.ConfirmTarget,
+		Roles: map[string][]string{}, Hashes: map[int64]map[string]string{}, Overrides: map[string]ansible.HostPlan{},
+		Playbook: "patch.yml", Tags: tags, Serial: req.Serial, ActionPrefix: "patch", TakeSnapshot: req.TakeSnapshot,
+		Meta: store.RunTargetMeta{
+			Endpoint:    "/api/patch",
+			Mode:        req.Mode,
+			HostID:      req.HostID,
+			GroupID:     req.GroupID,
+			HostIDs:     req.HostIDs,
+			Environment: env,
+			TargetName:  targetName,
+			Tags:        tags,
+			Playbook:    "patch.yml",
+			Serial:      req.Serial,
+		},
 	}
 	for _, h := range hosts {
 		if !canRoot(h) {
@@ -99,7 +127,7 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, me store.User) {
 		return map[string]any{"reboot_needed": need}
 	}
 	if req.Mode == "preview" {
-		s.patchPreview(w, ts)
+		s.patchPreview(w, me, ts)
 		return
 	}
 	s.execute(w, r, me, ts, req.Mode)
@@ -109,7 +137,7 @@ const patchPreviewInlineLimit = 15
 
 // patchPreview simulates pending package upgrades directly via `apt-get -s upgrade`
 // over SSH instead of running Ansible --check (whose apt module emits no package list).
-func (s *Server) patchPreview(w http.ResponseWriter, ts targetSet) {
+func (s *Server) patchPreview(w http.ResponseWriter, me store.User, ts targetSet) {
 	if len(ts.Hosts) == 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": "There is nothing to configure.", "skipped": ts.Skipped, "notes": ts.Notes,
@@ -167,8 +195,26 @@ func (s *Server) patchPreview(w http.ResponseWriter, ts targetSet) {
 	}
 	wg.Wait()
 
+	var logLines []string
+	var failedHosts []string
+	for _, hp := range hosts {
+		if hp.Down != "" {
+			failedHosts = append(failedHosts, hp.Name)
+			logLines = append(logLines, "UNREACHABLE "+hp.Name+": "+hp.Down)
+		} else if len(hp.Errors) > 0 {
+			failedHosts = append(failedHosts, hp.Name)
+			logLines = append(logLines, "FAILED "+hp.Name+": "+hp.Errors[0].Message)
+		} else if len(hp.Changes) > 0 {
+			logLines = append(logLines, "CHANGED "+hp.Name+": "+hp.Changes[0].Title)
+		} else {
+			logLines = append(logLines, "OK "+hp.Name+": up to date")
+		}
+	}
+	cmd := run.New("", "apt-get", "-s", "upgrade")
+	runID := s.recordPreviewRun(me, ts, cmd, strings.Join(logLines, "\n"), failedHosts, fmt.Sprintf("Patch preview (%d hosts, %d failed)", len(hosts), len(failedHosts)), len(failedHosts) == 0)
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes,
+		"run_id": runID, "label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes,
 		"commands": []run.Shown{{Command: "LC_ALL=C apt-get -s upgrade"}},
 	})
 }
@@ -180,7 +226,8 @@ func (s *Server) patchPreview(w http.ResponseWriter, ts targetSet) {
 // sequence stops there, so that a bad update never takes every host down.
 func (s *Server) rebootSequence(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
-		HostIDs []int64 `json:"host_ids"`
+		HostIDs       []int64 `json:"host_ids"`
+		ConfirmTarget string  `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -192,12 +239,16 @@ func (s *Server) rebootSequence(w http.ResponseWriter, r *http.Request, me store
 
 	// The order is the order given: the page sends the least important first.
 	var hosts []store.Host
+	hasProd := false
 	seen := map[int64]bool{}
 	for _, id := range req.HostIDs {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
+		if !s.requireHostScope(w, r, me, id, ActionOperate) {
+			return
+		}
 		h, err := store.GetHost(s.db, id)
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "One of the hosts does not exist.")
@@ -211,7 +262,20 @@ func (s *Server) rebootSequence(w http.ResponseWriter, r *http.Request, me store
 			writeError(w, http.StatusConflict, h.Name+": "+noSudoMessage)
 			return
 		}
+		if h.EffectiveEnvironment() == store.EnvProd {
+			hasProd = true
+		}
 		hosts = append(hosts, h)
+	}
+	if hasProd {
+		expected := "reboot"
+		if len(hosts) == 1 {
+			expected = hosts[0].Name
+		}
+		if err := checkTypedConfirmation(req.ConfirmTarget, expected, "prod host reboot"); err != nil {
+			s.failHost(w, r, me, "host.reboot", expected, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	if !s.rebootSeq.TryLock() {
@@ -255,6 +319,13 @@ func (s *Server) rebootSequence(w http.ResponseWriter, r *http.Request, me store
 			msg := remote.Classify(err).Message
 			steps = append(steps, step{h.Name, false, msg})
 			s.recordFrom(ip, me, "host.reboot", target, store.ResultFailed, msg)
+			s.notify(telegramAlert{
+				Severity: "critical",
+				Title:    "Rolling reboot failed: " + h.Name,
+				Detail:   msg,
+				LinkHash: "#/hosts",
+				HostIDs:  []int64{h.ID},
+			})
 			stopped = h.Name + " could not be told to reboot: " + msg
 			break
 		}
@@ -272,6 +343,13 @@ func (s *Server) rebootSequence(w http.ResponseWriter, r *http.Request, me store
 		s.recordFrom(ip, me, "host.reboot.done", target, result, detail)
 		steps = append(steps, step{h.Name, back, detail})
 		if !back {
+			s.notify(telegramAlert{
+				Severity: "critical",
+				Title:    "Rolling reboot timeout: " + h.Name,
+				Detail:   detail,
+				LinkHash: "#/hosts",
+				HostIDs:  []int64{h.ID},
+			})
 			stopped = h.Name + " did not come back (" + detail + ")"
 			break
 		}

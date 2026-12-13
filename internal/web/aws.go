@@ -105,6 +105,53 @@ func (s *Server) pendingAWSGuardrails(targetID int64, id string) (GuardrailCheck
 	return GuardrailCheck{}, false
 }
 
+func (s *Server) pendingAWSPlanSummary(targetID int64, id string) (tf.Summary, bool) {
+	rt := s.awsState(targetID)
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
+	if rt.pendingPlan != nil && id != "" && rt.pendingPlan.ID == id {
+		return rt.pendingPlan.PlanSummary, true
+	}
+	return tf.Summary{}, false
+}
+
+func (s *Server) providerTargetLabel(targetID int64) string {
+	if targetID > 0 {
+		if t, err := store.GetProviderTarget(s.db, targetID); err == nil && strings.TrimSpace(t.Name) != "" {
+			return t.Name
+		}
+	}
+	return "default"
+}
+
+func (sc userScope) canAWSEC2(e store.AWSEC2, need Action) bool {
+	if !sc.scoped {
+		return true
+	}
+	if e.HostID > 0 && sc.canHost(e.HostID, need) {
+		return true
+	}
+	for _, gid := range e.Extra.GroupIDs {
+		if sc.canGroup(gid, need) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) requireAWSEC2Scope(w http.ResponseWriter, me store.User, e store.AWSEC2, need Action) bool {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return false
+	}
+	if !sc.canAWSEC2(e, need) {
+		writeError(w, http.StatusForbidden, "Your access is limited to assigned groups.")
+		return false
+	}
+	return true
+}
+
 func (s *Server) takePendingAWSPlan(targetID int64, id, currentSnapshot string) (*savedPlan, string) {
 	rt := s.awsState(targetID)
 	rt.planMu.Lock()
@@ -180,6 +227,7 @@ func (s *Server) awsRunnerForTarget(targetID int64) tf.Runner {
 	r := tf.Runner{
 		Bin:            s.tf.Bin,
 		Dir:            tf.AWSWorkspaceDir(s.remote.DataDir(), targetID),
+		WorkspaceKey:   tf.WorkspaceStateKey(tf.ProviderAWS, targetID),
 		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
 	}
 	if s.remote != nil && targetID > 0 {
@@ -611,7 +659,12 @@ type awsTargetSummary struct {
 	Drift         *driftReport     `json:"drift,omitempty"`
 }
 
-func (s *Server) listAWSEC2(w http.ResponseWriter, _ *http.Request, _ store.User) {
+func (s *Server) listAWSEC2(w http.ResponseWriter, _ *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
 	awsTargets, err := store.ListProviderTargets(s.db, tf.ProviderAWS)
 	if err != nil {
 		serverError(w, "list AWS targets", err)
@@ -621,6 +674,15 @@ func (s *Server) listAWSEC2(w http.ResponseWriter, _ *http.Request, _ store.User
 	if err != nil {
 		serverError(w, "list AWS EC2 instances", err)
 		return
+	}
+	if sc.scoped {
+		filtered := list[:0]
+		for _, e := range list {
+			if sc.canAWSEC2(e, ActionView) {
+				filtered = append(filtered, e)
+			}
+		}
+		list = filtered
 	}
 
 	hosts, _ := store.ListHosts(s.db)
@@ -967,7 +1029,7 @@ func (s *Server) cancelAWSEC2(w http.ResponseWriter, r *http.Request, me store.U
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) planAWSEC2(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) planAWSEC2(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
 		TargetID int64 `json:"target_id"`
 	}
@@ -1010,6 +1072,13 @@ func (s *Server) planAWSEC2(w http.ResponseWriter, r *http.Request, _ store.User
 	}
 	defer rt.tfMu.Unlock()
 
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "aws.ec2.plan", "aws:"+t.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "AWS EC2 plan canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
+
 	snap, err := s.generateAWSForTarget(targetID)
 	if err != nil {
 		serverError(w, "write AWS EC2 Terraform files", err)
@@ -1040,17 +1109,19 @@ func (s *Server) planAWSEC2(w http.ResponseWriter, r *http.Request, _ store.User
 	} else {
 		s.setPendingAWSPlan(targetID, &savedPlan{
 			ID: plan.ID, TargetID: targetID, File: planPath, Created: plan.Created,
-			Snapshot: snap, Summary: summary, Actions: actions, Guardrails: gr,
+			Snapshot: snap, Summary: summary, PlanSummary: plan.Summary, Actions: actions, Guardrails: gr,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target_id":     targetID,
-		"plan":          plan,
-		"plain_summary": summary,
-		"changes":       toChangeViews(plan.Changes),
-		"guardrails":    gr,
-		"applicable":    applicable,
-		"commands":      cmds,
+		"target_id":        targetID,
+		"target_name":      t.Name,
+		"plan":             plan,
+		"plain_summary":    summary,
+		"changes":          toChangeViews(plan.Changes),
+		"guardrails":       gr,
+		"applicable":       applicable,
+		"requires_confirm": plan.Summary.Destroy > 0 || plan.Summary.Replace > 0,
+		"commands":         cmds,
 	})
 }
 
@@ -1059,6 +1130,7 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 		TargetID             int64    `json:"target_id"`
 		PlanID               string   `json:"plan_id"`
 		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
+		ConfirmTarget        string   `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1083,6 +1155,7 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 	}
 	defer rt.tfMu.Unlock()
 
+	targetName := s.providerTargetLabel(targetID)
 	ackWarnings := cleanAckWarnings(req.AcknowledgedWarnings)
 	if gr, ok := s.pendingAWSGuardrails(targetID, planID); ok {
 		if gr.Status == guardrailStatusBlocked {
@@ -1094,6 +1167,25 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 			return
 		}
 	}
+	if sum, ok := s.pendingAWSPlanSummary(targetID, planID); ok && (sum.Destroy > 0 || sum.Replace > 0) {
+		if cerr := checkTypedConfirmation(req.ConfirmTarget, targetName, "Terraform EC2 apply includes destroy or replace actions"); cerr != nil {
+			s.failHost(w, r, me, "aws.ec2.apply", "ec2", http.StatusBadRequest, cerr.Error())
+			return
+		}
+	}
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "aws.ec2.apply", "aws:"+targetName, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "AWS EC2 apply canceled while waiting for worker slot.")
+		return
+	}
+	tfUnlocked := false
+	releaseTF := func() {
+		if !tfUnlocked {
+			tfUnlocked = true
+			tfUnlock()
+		}
+	}
+	defer releaseTF()
 
 	snap, err := s.generateAWSForTarget(targetID)
 	if err != nil {
@@ -1123,6 +1215,11 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 	flusher.Flush()
 	out := &sseWriter{w: w, flusher: flusher}
 
+	runID := s.startPersistedRun(me, "aws", "aws.ec2.apply", targetName, store.RunTargetMeta{
+		Endpoint:   "/api/aws/ec2/apply",
+		TargetName: targetName,
+	}, false, nil, nil)
+
 	secrets := s.streamSecrets()
 	var logBuf bytes.Buffer
 	sw := newScrubWriter(io.MultiWriter(out, &logBuf), secrets...)
@@ -1135,8 +1232,15 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 		} else {
 			msg = firstNonEmpty(tf.Explain(scrubSecrets(logBuf.String(), secrets)), fmt.Sprintf("Terraform apply failed (exit %d).", exit))
 		}
+		s.finishPersistedRun(runID, store.RunStatusFailed, nil, firstLine(msg), logBuf.String())
 		s.record(r, me, "aws.ec2.apply", "ec2", store.ResultFailed, firstLine(msg))
-		out.result(applyOutcome{Error: msg})
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "AWS EC2 apply failed (" + targetName + ")",
+			Detail:   firstLine(msg),
+			LinkHash: "#/machines?tab=aws",
+		})
+		out.result(applyOutcome{RunID: runID, Error: msg})
 		out.finish(errors.New(msg))
 		return
 	}
@@ -1147,6 +1251,7 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 			stateMap = parsed
 		}
 	}
+	releaseTF()
 
 	res := applyOutcome{
 		Created: []string{}, Updated: []string{}, Replaced: []string{}, Destroyed: []string{},
@@ -1207,6 +1312,8 @@ func (s *Server) applyAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 		detail += " [acknowledged: " + strings.Join(ackWarnings, "; ") + "]"
 	}
 	s.record(r, me, "aws.ec2.apply", "ec2", store.ResultOK, detail)
+	res.RunID = runID
+	s.finishPersistedRun(runID, store.RunStatusOK, nil, detail, logBuf.String())
 	out.result(res)
 	out.finish(nil)
 }
@@ -1253,7 +1360,16 @@ func (s *Server) enrollAWSEC2Host(e store.AWSEC2, ip string, out *sseWriter) (st
 	return host, warn
 }
 
-func (s *Server) driftAWSEC2(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) driftAWSEC2(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
+	if sc.scoped {
+		writeError(w, http.StatusForbidden, "Scoped users cannot run global AWS drift checks.")
+		return
+	}
 	if s.terraformVersion() == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
@@ -1291,6 +1407,13 @@ func (s *Server) driftAWSEC2(w http.ResponseWriter, r *http.Request, _ store.Use
 	}
 	defer rt.tfMu.Unlock()
 
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "aws.ec2.drift", "aws:"+t.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "AWS EC2 drift check canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
+
 	if _, err := s.generateAWSForTarget(targetID); err != nil {
 		serverError(w, "write AWS EC2 Terraform files", err)
 		return
@@ -1323,6 +1446,9 @@ func (s *Server) driftAWSEC2(w http.ResponseWriter, r *http.Request, _ store.Use
 func (s *Server) powerAWSEC2(w http.ResponseWriter, r *http.Request, me store.User, action string) {
 	e, ok := s.loadAWSEC2Param(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireAWSEC2Scope(w, me, e, ActionOperate) {
 		return
 	}
 	targetLabel := "ec2 " + e.Name
@@ -1366,9 +1492,12 @@ func (s *Server) rebootAWSEC2(w http.ResponseWriter, r *http.Request, me store.U
 	s.powerAWSEC2(w, r, me, "reboot")
 }
 
-func (s *Server) listAWSEC2Snapshots(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) listAWSEC2Snapshots(w http.ResponseWriter, r *http.Request, me store.User) {
 	e, ok := s.loadAWSEC2Param(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireAWSEC2Scope(w, me, e, ActionView) {
 		return
 	}
 	if e.VolumeID == "" {
@@ -1393,6 +1522,9 @@ func (s *Server) listAWSEC2Snapshots(w http.ResponseWriter, r *http.Request, _ s
 func (s *Server) createAWSEC2Snapshot(w http.ResponseWriter, r *http.Request, me store.User) {
 	e, ok := s.loadAWSEC2Param(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireAWSEC2Scope(w, me, e, ActionOperate) {
 		return
 	}
 	targetLabel := "ec2 " + e.Name
@@ -1506,7 +1638,7 @@ func (s *Server) listAWSEC2Backups(w http.ResponseWriter, r *http.Request, _ sto
 	writeJSON(w, http.StatusOK, map[string]any{"target_id": targetID, "backups": list})
 }
 
-func (s *Server) previewAWSEC2Restore(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) previewAWSEC2Restore(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
 		TargetID int64 `json:"target_id"`
 	}
@@ -1541,6 +1673,13 @@ func (s *Server) previewAWSEC2Restore(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "aws.ec2.preview_restore", "aws:"+s.providerTargetLabel(targetID), me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "AWS EC2 restore preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	if _, err := s.generateAWSForTarget(targetID); err != nil {
 		serverError(w, "write AWS EC2 Terraform files", err)

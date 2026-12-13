@@ -31,6 +31,16 @@ type ExportInput struct {
 // files (README.md, ansible.cfg, inventory.ini, playbooks/*.yml, optional
 // roles/site.yml, and group_vars/all.yml.example for any referenced secrets).
 func ExportBundle(in ExportInput) ([]byte, error) {
+	files, err := ExportBundleFiles(in)
+	if err != nil {
+		return nil, err
+	}
+	return packZip(files)
+}
+
+// ExportBundleFiles renders the redacted Ansible repository tree without packing
+// a zip archive (shared by both ExportBundle and outbound GitOps mirroring).
+func ExportBundleFiles(in ExportInput) (map[string]string, error) {
 	files := map[string]string{}
 
 	files["ansible.cfg"] = exportAnsibleCfg()
@@ -151,7 +161,7 @@ func ExportBundle(in ExportInput) ([]byte, error) {
 
 	files["README.md"] = exportReadme(in.BundleName, pbNames, secretList, in.IncludeRoles)
 
-	return packZip(files)
+	return files, nil
 }
 
 func exportAnsibleCfg() string {
@@ -185,7 +195,11 @@ func exportInventory(hosts []Host, groups []Group) string {
 			if port == 0 {
 				port = 22
 			}
-			fmt.Fprintf(&b, "%s ansible_host=%s ansible_port=%d ansible_user=%s\n", h.Name, h.Address, port, h.User)
+			if jumpSpec, err := ProxyJumpSpec(h.JumpHost, h.JumpUser, h.JumpPort); err == nil && jumpSpec != "" {
+				fmt.Fprintf(&b, "%s ansible_host=%s ansible_port=%d ansible_user=%s ansible_ssh_common_args='-o ProxyJump=%s'\n", h.Name, h.Address, port, h.User, jumpSpec)
+			} else {
+				fmt.Fprintf(&b, "%s ansible_host=%s ansible_port=%d ansible_user=%s\n", h.Name, h.Address, port, h.User)
+			}
 		}
 	}
 

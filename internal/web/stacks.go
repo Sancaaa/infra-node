@@ -72,7 +72,9 @@ func (s *Server) runnerForStackDir(dir, providerKind string, targetID int64) tf.
 }
 
 func (s *Server) runnerForStack(st store.TFStack) tf.Runner {
-	return s.runnerForStackDir(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID), st.EffectiveProviderKind(), st.TargetID)
+	r := s.runnerForStackDir(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID), st.EffectiveProviderKind(), st.TargetID)
+	r.WorkspaceKey = tf.WorkspaceStateKey("stacks", st.ID)
+	return r
 }
 
 func (s *Server) stackRenderInput(providerKind string, targetID int64, hclContent string) (tf.StackRenderInput, error) {
@@ -248,6 +250,7 @@ type stackInputReq struct {
 	Title        string `json:"title"`
 	Description  string `json:"description"`
 	ProviderKind string `json:"provider_kind"`
+	Environment  string `json:"environment"`
 	TargetID     int64  `json:"target_id"`
 	HCLContent   string `json:"hcl_content"`
 }
@@ -296,6 +299,14 @@ func (s *Server) parseAndCheckStackInput(req stackInputReq) (store.TFStack, erro
 	if err != nil {
 		return store.TFStack{}, err
 	}
+	env := store.EnvProd
+	if strings.TrimSpace(req.Environment) != "" {
+		var eerr error
+		env, eerr = store.CheckEnvironment(req.Environment)
+		if eerr != nil {
+			return store.TFStack{}, tf.CheckError(eerr.Error())
+		}
+	}
 	if err := tf.CheckTerraformContent(req.HCLContent, kind); err != nil {
 		return store.TFStack{}, err
 	}
@@ -318,6 +329,7 @@ func (s *Server) parseAndCheckStackInput(req stackInputReq) (store.TFStack, erro
 		Title:        title,
 		Description:  desc,
 		ProviderKind: kind,
+		Environment:  env,
 		TargetID:     targetID,
 		HCLContent:   req.HCLContent,
 	}, nil
@@ -330,18 +342,9 @@ func (s *Server) validateStackHCL(runner tf.Runner, providerKind string, targetI
 		return nil, http.StatusInternalServerError, "Could not write stack Terraform files.", ""
 	}
 	secrets := s.streamSecrets()
-	var cmds []run.Shown
-	if !runner.IsInitialized() {
-		initCmd := runner.InitCmd()
-		cmds = append(cmds, initCmd.Shown())
-		res, err := run.Output(initCmd, 10*time.Minute)
-		if err != nil {
-			return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
-		}
-		if res.Exit != 0 {
-			raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)
-			return cmds, http.StatusBadGateway, firstNonEmpty(tf.Explain(raw), fmt.Sprintf("terraform init failed (exit %d).", res.Exit)), raw
-		}
+	cmds, status, msg, detail := s.ensureRunnerInitialized(runner, false)
+	if status != 0 {
+		return cmds, status, msg, detail
 	}
 	valCmd := runner.ValidateCmd()
 	cmds = append(cmds, valCmd.Shown())
@@ -375,6 +378,13 @@ func (s *Server) createStack(w http.ResponseWriter, r *http.Request, me store.Us
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
 	}
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.validate", "stack "+in.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack validation canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	tmpDir, err := os.MkdirTemp("", "infra-node-stack-val-*")
 	if err != nil {
@@ -435,7 +445,15 @@ func (s *Server) updateStack(w http.ResponseWriter, r *http.Request, me store.Us
 	}
 	defer rt.tfMu.Unlock()
 
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.validate", "stack "+st.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack validation canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
+
 	runner := s.runnerForStackDir(tf.StackWorkspaceDir(s.remote.DataDir(), st.ID), in.EffectiveProviderKind(), in.TargetID)
+	runner.WorkspaceKey = tf.WorkspaceStateKey("stacks", st.ID)
 	if in.EffectiveProviderKind() != st.EffectiveProviderKind() {
 		if tf.CountStateFileResources(runner.Dir) > 0 {
 			s.failHost(w, r, me, "stack.save", "stack "+st.Name, http.StatusConflict, "Cannot change stack provider while active resources exist in state. Destroy resources first.")
@@ -509,6 +527,13 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.plan", "stack "+st.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack plan canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	snap, err := s.writeStackFiles(st)
 	if err != nil {
@@ -585,26 +610,31 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 		}
 		rt.pendingPlan = &savedPlan{
 			ID: plan.ID, TargetID: st.TargetID, File: planPath, Created: plan.Created,
-			Snapshot: snap, Summary: summary, Actions: actions, Guardrails: gr,
+			Snapshot: snap, Summary: summary, PlanSummary: plan.Summary, Actions: actions, Guardrails: gr,
 		}
 		rt.planMu.Unlock()
 	}
+	requiresConfirm := st.EffectiveEnvironment() == store.EnvProd || plan.Summary.Destroy > 0 || plan.Summary.Replace > 0
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mode":          mode,
-		"plan":          plan,
-		"plain_summary": summary,
-		"changes":       toChangeViews(plan.Changes),
-		"guardrails":    gr,
-		"applicable":    applicable,
-		"commands":      cmds,
+		"mode":             mode,
+		"environment":      st.EffectiveEnvironment(),
+		"target_name":      st.Name,
+		"requires_confirm": requiresConfirm,
+		"plan":             plan,
+		"plain_summary":    summary,
+		"changes":          toChangeViews(plan.Changes),
+		"guardrails":       gr,
+		"applicable":       applicable,
+		"commands":         cmds,
 	})
 }
 
 type stackApplyOutcome struct {
-	Applied           bool                       `json:"applied"`
-	ActiveResources   int                        `json:"active_resources"`
+	RunID              string                     `json:"run_id,omitempty"`
+	Applied            bool                       `json:"applied"`
+	ActiveResources    int                        `json:"active_resources"`
 	EnrolledCandidates []tf.EnrolledHostCandidate `json:"enrolled_candidates"`
-	Error             string                     `json:"error,omitempty"`
+	Error              string                     `json:"error,omitempty"`
 }
 
 func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -615,6 +645,7 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	var req struct {
 		PlanID               string   `json:"plan_id"`
 		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
+		ConfirmTarget        string   `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -622,6 +653,12 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	if s.terraformVersion() == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
+	}
+	if st.EffectiveEnvironment() == store.EnvProd {
+		if cerr := checkTypedConfirmation(req.ConfirmTarget, st.Name, "Terraform apply on a production stack"); cerr != nil {
+			s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusBadRequest, cerr.Error())
+			return
+		}
 	}
 
 	rt := s.stackState(st.ID)
@@ -639,8 +676,22 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 			s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusBadRequest, "Confirm the guardrail warnings before applying this stack plan.")
 			return
 		}
+		if rt.pendingPlan.PlanSummary.Destroy > 0 || rt.pendingPlan.PlanSummary.Replace > 0 {
+			if cerr := checkTypedConfirmation(req.ConfirmTarget, st.Name, "Terraform stack apply includes destroy or replace actions"); cerr != nil {
+				rt.planMu.Unlock()
+				s.failHost(w, r, me, "stack.apply", "stack "+st.Name, http.StatusBadRequest, cerr.Error())
+				return
+			}
+		}
 	}
 	rt.planMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.apply", "stack "+st.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack apply canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	snap, err := s.writeStackFiles(st)
 	if err != nil {
@@ -690,6 +741,12 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	flusher.Flush()
 	out := &sseWriter{w: w, flusher: flusher}
 
+	runID := s.startPersistedRun(me, "stack", "stack.apply", "stack "+st.Name, store.RunTargetMeta{
+		Endpoint:    fmt.Sprintf("/api/stacks/%d/apply", st.ID),
+		Environment: st.EffectiveEnvironment(),
+		TargetName:  st.Name,
+	}, false, nil, nil)
+
 	secrets := s.streamSecrets()
 	var logBuf bytes.Buffer
 	sw := newScrubWriter(io.MultiWriter(out, &logBuf), secrets...)
@@ -702,8 +759,15 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 		} else {
 			msg = firstNonEmpty(tf.Explain(scrubSecrets(logBuf.String(), secrets)), fmt.Sprintf("Terraform apply failed (exit %d).", exit))
 		}
+		s.finishPersistedRun(runID, store.RunStatusFailed, nil, firstLine(msg), logBuf.String())
 		s.record(r, me, "stack.apply", "stack "+st.Name, store.ResultFailed, firstLine(msg))
-		out.result(stackApplyOutcome{Error: msg})
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Terraform stack apply failed: " + st.Name,
+			Detail:   firstLine(msg),
+			LinkHash: "#/machines?tab=stacks",
+		})
+		out.result(stackApplyOutcome{RunID: runID, Error: msg})
 		out.finish(errors.New(msg))
 		return
 	}
@@ -721,8 +785,9 @@ func (s *Server) applyStack(w http.ResponseWriter, r *http.Request, me store.Use
 	if len(ackWarnings) > 0 {
 		detail += " [acknowledged: " + strings.Join(ackWarnings, "; ") + "]"
 	}
+	s.finishPersistedRun(runID, store.RunStatusOK, nil, detail, logBuf.String())
 	s.record(r, me, "stack.apply", "stack "+st.Name, store.ResultOK, detail)
-	out.result(stackApplyOutcome{Applied: true, ActiveResources: activeRes, EnrolledCandidates: candidates})
+	out.result(stackApplyOutcome{RunID: runID, Applied: true, ActiveResources: activeRes, EnrolledCandidates: candidates})
 	out.finish(nil)
 }
 
@@ -805,6 +870,13 @@ func (s *Server) deleteStack(w http.ResponseWriter, r *http.Request, me store.Us
 	}
 	defer rt.tfMu.Unlock()
 
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.validate", "stack "+st.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack validation canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
+
 	dir := tf.StackWorkspaceDir(s.remote.DataDir(), st.ID)
 	active := tf.CountStateFileResources(dir)
 	if active > 0 && !req.Unmanage {
@@ -859,7 +931,7 @@ func (s *Server) listStackBackups(w http.ResponseWriter, r *http.Request, _ stor
 	writeJSON(w, http.StatusOK, map[string]any{"stack_id": st.ID, "backups": list})
 }
 
-func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, me store.User) {
 	st, ok := s.loadStack(w, r)
 	if !ok {
 		return
@@ -885,6 +957,13 @@ func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, _ s
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "stack.preview_restore", "stack "+st.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Stack restore preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	if _, err := s.writeStackFiles(st); err != nil {
 		serverError(w, "write stack Terraform files", err)

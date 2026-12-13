@@ -510,6 +510,7 @@ func TestStage11CloudflareDNSLifecycleAndStackIsolation(t *testing.T) {
 		"target_id":             tid,
 		"plan_id":               pDelWrap.Plan.ID,
 		"acknowledged_warnings": pDelWrap.Guardrails.Items,
+		"confirm_target":        "cf-prod",
 	}), http.StatusOK)
 
 	// 10. Export DNS bundle (.zip) never leaks tokens.
@@ -568,7 +569,10 @@ func TestStage11CloudflareDNSLifecycleAndStackIsolation(t *testing.T) {
 		} `json:"plan"`
 	}
 	_ = json.Unmarshal(stPlan.Body.Bytes(), &spWrap)
-	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{"plan_id": spWrap.Plan.ID}), http.StatusOK)
+	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{
+		"plan_id":        spWrap.Plan.ID,
+		"confirm_target": "cf-custom-dns",
+	}), http.StatusOK)
 
 	// Deleting target while Guided DNS records or Stack exist returns 409 Conflict.
 	want(t, a.do("POST", "/api/providers/targets/"+jsonInt(tid)+"/delete", admin, map[string]any{}), http.StatusConflict)
@@ -585,6 +589,7 @@ func TestStage11CloudflareDNSLifecycleAndStackIsolation(t *testing.T) {
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{
 		"plan_id":               sdWrap.Plan.ID,
 		"acknowledged_warnings": sdWrap.Guardrails.Items,
+		"confirm_target":        "cf-custom-dns",
 	}), http.StatusOK)
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/delete", admin, map[string]any{}), http.StatusNoContent)
 

@@ -38,6 +38,9 @@
     <!-- app.js fills this in. There is no inline script or style anywhere in
          web/static, which is what lets the server send a strict
          Content-Security-Policy (internal/web/security.go). -->
+    <header class="topbar" id="topbar" hidden>
+      <div class="topbar-inner" id="active-runs-wrap"></div>
+    </header>
     <div class="content" id="view"></div>
   </main>
 

@@ -188,6 +188,9 @@ func (s *Server) groupProfile(w http.ResponseWriter, r *http.Request, me store.U
 	if !ok {
 		return
 	}
+	if !s.requireGroupScope(w, r, me, g.ID, ActionOperate) {
+		return
+	}
 	roles, err := store.GetProfile(s.db, store.ScopeGroup, g.ID)
 	if err != nil {
 		serverError(w, "read the profile", err)
@@ -226,6 +229,9 @@ func (s *Server) setGroupProfile(w http.ResponseWriter, r *http.Request, me stor
 func (s *Server) hostProfile(w http.ResponseWriter, r *http.Request, me store.User) {
 	h, ok := s.loadHost(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireHostScope(w, r, me, h.ID, ActionOperate) {
 		return
 	}
 	own, err := store.GetProfile(s.db, store.ScopeHost, h.ID)
@@ -314,9 +320,12 @@ type skip struct {
 // targetSet is what a request to configure comes down to: the hosts that will
 // be configured, the roles each gets, and what was left out and why.
 type targetSet struct {
-	Label     string // "group web" or "host web-1", for History
-	Hosts     []store.Host
-	Roles     map[string][]string // host name → the roles that will run on it
+	Label         string // "group web" or "host web-1", for History
+	TargetName    string // exact host or group name for typed confirmation
+	Environment   string // dev | staging | prod
+	ConfirmTarget string
+	Hosts         []store.Host
+	Roles         map[string][]string // host name → the roles that will run on it
 	Hashes    map[int64]map[string]string
 	Skipped   []skip                      // hosts that will not be configured at all
 	Notes     []skip                      // a role left out of a host
@@ -325,18 +334,207 @@ type targetSet struct {
 	// What to run on them. The profiles' playbook is the default; Update
 	// packages, Access and the custom playbooks set their own (execute fills in
 	// the rest).
-	Playbook     string // site.yml, patch.yml, access.yml or custom/<name>.yml
-	Role         string // one role alone (site.yml only)
-	Serial       int    // hosts at a time; 0 is all at once
-	ActionPrefix string // History: "config", "patch", "access" or "playbook"
+	Playbook     string   // site.yml, patch.yml, access.yml or custom/<name>.yml
+	Role         string   // one role alone (site.yml only)
+	Tags         []string // arbitrary Ansible --tags
+	Serial       int      // hosts at a time; 0 is all at once
+	ActionPrefix string   // History: "config", "patch", "access" or "playbook"
 	Access       map[string]ansible.HostAccess
 	Guardrails   *GuardrailCheck
 	AckWarnings  []string
 	TakeSnapshot *bool
+	Meta         store.RunTargetMeta // launch params persisted on runs for 1-click Retry Failed Hosts
 	// Done is called after a real run with how it went on each host, and may add
 	// fields to the answer. The profiles' playbook needs none: its outcome is
 	// written to the host's config record.
 	Done func(hosts []hostRun) map[string]any
+}
+
+type runFilter struct {
+	HostIDs     []int64
+	Environment string
+	LimitHosts  []string
+	Tags        []string
+	TagsExpr    string
+}
+
+func parseTagsInput(tags []string, expr string) ([]string, error) {
+	var raw []string
+	raw = append(raw, tags...)
+	if strings.TrimSpace(expr) != "" {
+		for _, part := range strings.FieldsFunc(expr, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		}) {
+			raw = append(raw, part)
+		}
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	for _, r := range raw {
+		t := strings.TrimSpace(r)
+		if t == "" {
+			continue
+		}
+		if err := ansible.CheckTag(t); err != nil {
+			return nil, err
+		}
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) candidatesFiltered(me store.User, need Action, groupID, hostID int64, f runFilter) (label, targetName, env string, hosts []store.Host, rerr *reqError) {
+	hasDyn := strings.TrimSpace(f.Environment) != "" || len(f.HostIDs) > 0 || len(f.LimitHosts) > 0
+	var cleanEnv string
+	if strings.TrimSpace(f.Environment) != "" {
+		var err error
+		cleanEnv, err = store.CheckEnvironment(f.Environment)
+		if err != nil {
+			return "", "", "", nil, &reqError{http.StatusBadRequest, err.Error()}
+		}
+	}
+
+	if groupID == 0 && hostID == 0 {
+		if !hasDyn {
+			return "", "", "", nil, &reqError{http.StatusBadRequest, "Pick one host, one group, or an environment/host filter."}
+		}
+		sc, err := s.loadUserScope(me)
+		if err != nil {
+			return "", "", "", nil, &reqError{http.StatusInternalServerError, "Something went wrong on the server."}
+		}
+		allHosts, err := store.ListHosts(s.db)
+		if err != nil {
+			return "", "", "", nil, &reqError{http.StatusInternalServerError, "Something went wrong on the server."}
+		}
+		byID := map[int64]store.Host{}
+		byName := map[string]store.Host{}
+		for _, h := range allHosts {
+			byID[h.ID] = h
+			byName[h.Name] = h
+		}
+		// Enforce scope on explicitly requested host IDs or limit names.
+		wantID := map[int64]bool{}
+		for _, hid := range f.HostIDs {
+			if _, ok := byID[hid]; !ok {
+				return "", "", "", nil, &reqError{http.StatusNotFound, "One of the selected hosts does not exist."}
+			}
+			if !sc.canHost(hid, need) {
+				return "", "", "", nil, &reqError{http.StatusForbidden, "You do not have permission for one of the selected hosts."}
+			}
+			wantID[hid] = true
+		}
+		wantName := map[string]bool{}
+		for _, nm := range f.LimitHosts {
+			n := strings.TrimSpace(nm)
+			if n == "" {
+				continue
+			}
+			h, ok := byName[n]
+			if !ok {
+				return "", "", "", nil, &reqError{http.StatusNotFound, fmt.Sprintf("Host %q does not exist.", n)}
+			}
+			if !sc.canHost(h.ID, need) {
+				return "", "", "", nil, &reqError{http.StatusForbidden, fmt.Sprintf("You do not have permission for host %q.", n)}
+			}
+			wantName[n] = true
+		}
+
+		deniedByScope := false
+		for _, h := range allHosts {
+			if cleanEnv != "" && h.EffectiveEnvironment() != cleanEnv {
+				continue
+			}
+			if len(wantID) > 0 && !wantID[h.ID] {
+				continue
+			}
+			if len(wantName) > 0 && !wantName[h.Name] {
+				continue
+			}
+			if !sc.canHost(h.ID, need) {
+				deniedByScope = true
+				continue
+			}
+			hosts = append(hosts, h)
+		}
+		if len(hosts) == 0 && deniedByScope {
+			return "", "", "", nil, &reqError{http.StatusForbidden, "You do not have permission for the matching hosts."}
+		}
+		env = store.EnvDev
+		hasProd := false
+		hasStaging := false
+		for _, h := range hosts {
+			switch h.EffectiveEnvironment() {
+			case store.EnvProd:
+				hasProd = true
+			case store.EnvStaging:
+				hasStaging = true
+			}
+		}
+		if hasProd {
+			env = store.EnvProd
+		} else if hasStaging {
+			env = store.EnvStaging
+		} else if cleanEnv != "" {
+			env = cleanEnv
+		}
+		switch {
+		case len(hosts) == 1:
+			label = "host " + hosts[0].Name
+			targetName = hosts[0].Name
+		case cleanEnv != "":
+			label = "env " + cleanEnv
+			targetName = cleanEnv
+		default:
+			label = fmt.Sprintf("%d hosts", len(hosts))
+			targetName = "prod"
+			if env != store.EnvProd {
+				targetName = fmt.Sprintf("%d hosts", len(hosts))
+			}
+		}
+		return label, targetName, env, hosts, nil
+	}
+
+	label, targetName, env, hosts, rerr = s.candidatesWithMeta(groupID, hostID)
+	if rerr != nil {
+		return "", "", "", nil, rerr
+	}
+	if !hasDyn {
+		return label, targetName, env, hosts, nil
+	}
+
+	wantID := map[int64]bool{}
+	for _, hid := range f.HostIDs {
+		wantID[hid] = true
+	}
+	wantName := map[string]bool{}
+	for _, nm := range f.LimitHosts {
+		if trimmed := strings.TrimSpace(nm); trimmed != "" {
+			wantName[trimmed] = true
+		}
+	}
+	filtered := make([]store.Host, 0, len(hosts))
+	for _, h := range hosts {
+		if cleanEnv != "" && h.EffectiveEnvironment() != cleanEnv {
+			continue
+		}
+		if len(wantID) > 0 && !wantID[h.ID] {
+			continue
+		}
+		if len(wantName) > 0 && !wantName[h.Name] {
+			continue
+		}
+		filtered = append(filtered, h)
+	}
+	if cleanEnv != "" {
+		label += " (" + cleanEnv + ")"
+	}
+	if len(wantName) > 0 {
+		label += " [--limit]"
+	}
+	return label, targetName, env, filtered, nil
 }
 
 type reqError struct {
@@ -349,35 +547,40 @@ func (e *reqError) Error() string { return e.msg }
 // candidates are the hosts a request is about: one host, or the members of one
 // group (exactly one of the ids), with the label History uses.
 func (s *Server) candidates(groupID, hostID int64) (string, []store.Host, *reqError) {
+	label, _, _, hosts, rerr := s.candidatesWithMeta(groupID, hostID)
+	return label, hosts, rerr
+}
+
+func (s *Server) candidatesWithMeta(groupID, hostID int64) (label, targetName, env string, hosts []store.Host, rerr *reqError) {
 	switch {
 	case hostID > 0 && groupID == 0:
 		h, err := store.GetHost(s.db, hostID)
 		if err != nil {
-			return "", nil, &reqError{http.StatusNotFound, "There is no such host."}
+			return "", "", "", nil, &reqError{http.StatusNotFound, "There is no such host."}
 		}
-		return "host " + h.Name, []store.Host{h}, nil
+		return "host " + h.Name, h.Name, h.EffectiveEnvironment(), []store.Host{h}, nil
 	case groupID > 0 && hostID == 0:
 		g, err := store.GetGroup(s.db, groupID)
 		if err != nil {
-			return "", nil, &reqError{http.StatusNotFound, "There is no such group."}
+			return "", "", "", nil, &reqError{http.StatusNotFound, "There is no such group."}
 		}
-		hosts, err := store.ListHosts(s.db)
+		allHosts, err := store.ListHosts(s.db)
 		if err != nil {
-			return "", nil, &reqError{http.StatusInternalServerError, "Something went wrong on the server."}
+			return "", "", "", nil, &reqError{http.StatusInternalServerError, "Something went wrong on the server."}
 		}
 		in := map[int64]bool{}
 		for _, id := range g.HostIDs {
 			in[id] = true
 		}
 		var members []store.Host
-		for _, h := range hosts {
+		for _, h := range allHosts {
 			if in[h.ID] {
 				members = append(members, h)
 			}
 		}
-		return "group " + g.Name, members, nil
+		return "group " + g.Name, g.Name, g.EffectiveEnvironment(), members, nil
 	}
-	return "", nil, &reqError{http.StatusBadRequest, "Pick one host or one group."}
+	return "", "", "", nil, &reqError{http.StatusBadRequest, "Pick one host or one group."}
 }
 
 // targets works out what a request to configure is about. preflight is for a
@@ -385,6 +588,10 @@ func (s *Server) candidates(groupID, hostID int64) (string, []store.Host, *reqEr
 // hardening, to be sure its key works, because that is the one role that can
 // lock a person out.
 func (s *Server) targets(groupID, hostID int64, role string, preflight bool) (targetSet, *reqError) {
+	return s.targetsFiltered(store.User{Role: store.RoleAdmin}, ActionOperate, groupID, hostID, runFilter{}, role, preflight)
+}
+
+func (s *Server) targetsFiltered(me store.User, need Action, groupID, hostID int64, filter runFilter, role string, preflight bool) (targetSet, *reqError) {
 	ts := targetSet{Roles: map[string][]string{}, Hashes: map[int64]map[string]string{}, Overrides: map[string]ansible.HostPlan{}}
 	if role != "" {
 		if _, ok := ansible.FindRole(role); !ok {
@@ -392,11 +599,13 @@ func (s *Server) targets(groupID, hostID int64, role string, preflight bool) (ta
 		}
 	}
 
-	label, candidates, rerr := s.candidates(groupID, hostID)
+	label, targetName, env, candidates, rerr := s.candidatesFiltered(me, need, groupID, hostID, filter)
 	if rerr != nil {
 		return ts, rerr
 	}
 	ts.Label = label
+	ts.TargetName = targetName
+	ts.Environment = env
 
 	ps, err := s.planSet()
 	if err != nil {

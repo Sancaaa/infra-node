@@ -554,16 +554,23 @@ async function renderTopologySubTab(container) {
 }
 
 async function renderStacksSubTab(container) {
-  const [stRes, pxRes, provRes] = await Promise.all([
+  const [stRes, pxRes, provRes, gitSrcRes] = await Promise.all([
     api('GET', '/api/stacks'),
     api('GET', '/api/proxmox/targets'),
     api('GET', '/api/providers/targets'),
+    isAdmin() ? api('GET', '/api/git/sources') : Promise.resolve({ ok: false }),
   ]);
   if (!stRes.ok) {
     container.replaceChildren(pageHead('Custom Terraform Stacks'), provisionSubTabs('stacks'), notice(stRes.data.error));
     return;
   }
   const { stacks = [], terraform } = stRes.data;
+  const gitByStack = new Map();
+  if (gitSrcRes && gitSrcRes.ok) {
+    for (const s of (gitSrcRes.data.sources || [])) {
+      if (s.kind === 'stack') gitByStack.set(s.target_name, s);
+    }
+  }
   const pxTargets = pxRes && pxRes.ok ? (pxRes.data.targets || []) : [];
   const provTargets = provRes && provRes.ok ? (provRes.data.targets || []) : [];
   const allTargets = {
@@ -586,22 +593,35 @@ async function renderStacksSubTab(container) {
       newBtn)
     : h('table', {},
       h('thead', {}, h('tr', {}, th('Stack'), th('Provider'), th('Target', 'col-hide'), th('Resources'), th('Last applied', 'col-hide'), th('', 'col-act'))),
-      h('tbody', {}, stacks.map((st) => h('tr', {},
-        h('td', { class: 'name' }, st.title || st.name, h('div', { class: 'sub mono' }, st.name)),
-        h('td', {}, h('span', { class: 'tag' }, (st.provider_kind || 'proxmox').toUpperCase())),
-        h('td', { class: 'col-hide' }, st.target_name || ('Target #' + st.target_id)),
-        h('td', { class: 'num' }, st.active_resources ? String(st.active_resources) + ' active' : h('span', { class: 'sub' }, '0')),
-        h('td', { class: 'col-hide' }, st.last_applied_at ? when(st.last_applied_at) : h('span', { class: 'sub' }, 'Never')),
-        h('td', { class: 'col-act' }, rowMenu([
-          { label: 'Edit HCL…', run: () => stackEditorDialog(st, allTargets, route) },
-          st.configured && { label: 'Plan & Apply…', run: () => stackPlanDialog(st, 'plan') },
-          st.configured && st.active_resources > 0 && { label: 'Check drift', run: () => runStackDriftCheck(st) },
-          st.configured && st.active_resources > 0 && { label: 'Enroll outputs to Hosts…', run: () => enrollStackDialog(st) },
-          { label: 'State backups…', run: () => stackBackupsDialog(st) },
-          { label: 'Export .zip', run: () => downloadExport('/api/stacks/' + st.id + '/export', 'terraform-stack-' + st.name + '.zip') },
-          st.configured && st.active_resources > 0 && { label: 'Destroy resources…', danger: true, run: () => stackPlanDialog(st, 'destroy') },
-          { label: st.active_resources > 0 ? 'Unmanage & Delete…' : 'Delete…', danger: true, run: () => deleteStackDialog(st) },
-        ], 'Actions for ' + st.name))))));
+      h('tbody', {}, stacks.map((st) => {
+        const gsrc = gitByStack.get(st.name);
+        return h('tr', {},
+          h('td', { class: 'name' }, st.title || st.name, envBadge(st.environment),
+            gsrc ? h('span', { class: 'tag', title: gsrc.repo_url + ' @ ' + gsrc.ref }, 'Git: ' + gsrc.ref) : null,
+            h('div', { class: 'sub mono' }, st.name)),
+          h('td', {}, h('span', { class: 'tag' }, (st.provider_kind || 'proxmox').toUpperCase())),
+          h('td', { class: 'col-hide' }, st.target_name || ('Target #' + st.target_id)),
+          h('td', { class: 'num' }, st.active_resources ? String(st.active_resources) + ' active' : h('span', { class: 'sub' }, '0')),
+          h('td', { class: 'col-hide' }, st.last_applied_at ? when(st.last_applied_at) : h('span', { class: 'sub' }, 'Never')),
+          h('td', { class: 'col-act' }, rowMenu([
+            gsrc && {
+              label: 'Sync from Git (' + gsrc.ref + ')',
+              run: async () => {
+                const sr = await api('POST', '/api/git/sources/' + gsrc.id + '/sync', {});
+                if (!sr.ok) { infoDialog('Sync stack from Git', notice(sr.data.error)); return; }
+                route();
+              },
+            },
+            { label: 'Edit HCL…', run: () => stackEditorDialog(st, allTargets, route) },
+            st.configured && { label: 'Plan & Apply…', run: () => stackPlanDialog(st, 'plan') },
+            st.configured && st.active_resources > 0 && { label: 'Check drift', run: () => runStackDriftCheck(st) },
+            st.configured && st.active_resources > 0 && { label: 'Enroll outputs to Hosts…', run: () => enrollStackDialog(st) },
+            { label: 'State backups…', run: () => stackBackupsDialog(st) },
+            { label: 'Export .zip', run: () => downloadExport('/api/stacks/' + st.id + '/export', 'terraform-stack-' + st.name + '.zip') },
+            st.configured && st.active_resources > 0 && { label: 'Destroy resources…', danger: true, run: () => stackPlanDialog(st, 'destroy') },
+            { label: st.active_resources > 0 ? 'Unmanage & Delete…' : 'Delete…', danger: true, run: () => deleteStackDialog(st) },
+          ], 'Actions for ' + st.name)));
+      })));
 
   container.replaceChildren(...[
     pageHead('Custom Terraform Stacks', 'Raw HCL workspaces completely isolated from Blueprint-managed Machines state.', newBtn),
@@ -665,6 +685,7 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
     providerSel.disabled = true;
   }
   const targetSel = h('select', { class: 'input' });
+  const envSel = envSelect((existing && existing.environment) || 'prod');
   const hclBox = h('textarea', {
     class: 'input editor',
     rows: '16',
@@ -724,7 +745,8 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
         field('Stack slug name', name),
         field('Provider', providerSel),
         field('Target', targetSel)),
-      h('div', { class: 'row' },
+      h('div', { class: 'row three' },
+        field('Environment', envSel),
         field('Title (optional)', title),
         field('Description (optional)', desc)),
       awsTmplRow,
@@ -739,6 +761,7 @@ async function stackEditorDialog(existing, targetsInput, onSaved) {
         title: title.value.trim(),
         description: desc.value.trim(),
         provider_kind: providerSel.value,
+        environment: envSel.value,
         target_id: Number(targetSel.value),
         hcl_content: hclBox.value,
       });
@@ -778,24 +801,40 @@ function stackPlanDialog(st, mode) {
       box.replaceChildren(...[problem(r.data), ranBlock(r.data.commands)].filter(Boolean));
       return;
     }
-    const { plan, plain_summary, changes, guardrails, applicable, commands } = r.data;
+    const { plan, plain_summary, changes, guardrails, applicable, commands, environment, target_name, requires_confirm } = r.data;
     const needsAck = Boolean(guardrails && guardrails.status === 'warning');
+    const confirmTargetName = target_name || st.name;
+    const stackEnv = environment || st.environment || 'prod';
+    const needsConfirm = applicable && Boolean(requires_confirm || stackEnv === 'prod' || isDestroy);
     let acked = false;
     let applyBtn = null;
+    const syncApply = () => {
+      if (!applyBtn) return;
+      applyBtn.disabled = (needsAck && !acked) || (confirmCtrl && !confirmCtrl.isValid());
+    };
+    const confirmCtrl = needsConfirm ? typedConfirmControl(
+      confirmTargetName,
+      (stackEnv === 'prod' ? 'PROD STACK · ' : 'DESTRUCTIVE PLAN · ') + confirmTargetName,
+      syncApply
+    ) : null;
     if (applicable) {
       applyBtn = button(isDestroy ? 'Confirm & Destroy' : 'Apply stack plan', isDestroy ? 'btn btn-danger' : 'btn btn-primary', () => {
+        if (confirmCtrl && !confirmCtrl.isValid()) return;
         dlg.close();
         runStackApplyStream(st, {
           plan_id: plan.id,
+          ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
           ...(needsAck ? { acknowledged_warnings: guardrails.items || [] } : {}),
         });
       });
-      if (needsAck) applyBtn.disabled = true;
+      syncApply();
     }
     box.replaceChildren(...[
-      h('p', {}, plain_summary),
+      h('p', {}, envBadge(stackEnv), ' ', plain_summary),
+      renderPlanBreakdownBar(plan.summary),
       changes && changes.length ? planChangesTable(changes) : null,
-      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; if (applyBtn) applyBtn.disabled = !acked; } : null),
+      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; syncApply(); } : null),
+      confirmCtrl ? confirmCtrl.node : null,
       applyBtn ? h('div', { class: 'toolbar' }, applyBtn) : null,
       ranBlock(commands),
     ].filter(Boolean));
@@ -826,12 +865,18 @@ function runStackApplyStream(st, payload) {
     statusEl.replaceChildren(h('div', { class: 'notice ok-box' },
       'Stack applied cleanly (' + (out.active_resources || 0) + ' active resource(s)).'));
     const cands = out.enrolled_candidates || [];
+    const postBtns = [];
     if (cands.length > 0) {
-      postWrap.replaceChildren(h('div', { class: 'toolbar me-gap' },
-        button('Enroll ' + cands.length + ' output host(s) into Hosts…', 'btn btn-primary', () => {
-          dlg.close();
-          enrollStackDialog(st, cands);
-        })));
+      postBtns.push(button('Enroll ' + cands.length + ' output host(s) into Hosts…', 'btn btn-primary', () => {
+        dlg.close();
+        enrollStackDialog(st, cands);
+      }));
+    }
+    if (out.run_id) {
+      postBtns.push(button('Open permalink log', 'btn btn-small', () => openRunPermalink(out.run_id)));
+    }
+    if (postBtns.length > 0) {
+      postWrap.replaceChildren(h('div', { class: 'toolbar me-gap' }, ...postBtns));
     }
     route();
   });

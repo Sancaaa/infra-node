@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -70,9 +72,13 @@ func (s *Server) vaultPasswordPath() string {
 
 // generateWith is generate with a run's own settings.
 func (s *Server) generateWith(opt genOptions) error {
-	overrides := opt.Overrides
 	s.genMu.Lock()
 	defer s.genMu.Unlock()
+	return s.generateWithLocked(opt)
+}
+
+func (s *Server) generateWithLocked(opt genOptions) error {
+	overrides := opt.Overrides
 
 	ps, err := s.planSet()
 	if err != nil {
@@ -143,6 +149,7 @@ func (s *Server) generateWith(opt genOptions) error {
 		hv, he := splitVaultVars(hostVars[h.ID])
 		in.Hosts = append(in.Hosts, ansible.Host{
 			Name: h.Name, Address: h.Address, Port: h.Port, User: h.User,
+			JumpHost: h.JumpHost, JumpUser: h.JumpUser, JumpPort: h.JumpPort,
 			Vars: hv, EncryptedVars: he,
 		})
 	}
@@ -307,25 +314,47 @@ func (s *Server) viewCode(w http.ResponseWriter, r *http.Request, me store.User)
 	})
 }
 
-// runAnsible writes the files and runs one Ansible command, one at a time. ok is
-// false when it has already answered (Ansible missing, busy, or a failure to
-// write the files). The caller must call the returned unlock when it is done.
-func (s *Server) runAnsible(w http.ResponseWriter, c run.Command) (res run.Result, unlock func(), ok bool) {
+func (s *Server) targetHostIDs(hostID, groupID int64) []int64 {
+	if hostID > 0 {
+		return []int64{hostID}
+	}
+	if groupID > 0 {
+		_, hosts, err := s.candidates(groupID, 0)
+		if err != nil {
+			return nil
+		}
+		ids := make([]int64, 0, len(hosts))
+		for _, h := range hosts {
+			ids = append(ids, h.ID)
+		}
+		return ids
+	}
+	return nil
+}
+
+// runAnsible writes the files and runs one Ansible command with target-set
+// locking and worker semaphore bounding. ok is false when it has already
+// answered. The caller must call the returned unlock when it is done.
+func (s *Server) runAnsible(ctx context.Context, w http.ResponseWriter, kind, targetLabel, username string, hostIDs []int64, c run.Command) (res run.Result, unlock func(), ok bool) {
 	if s.ansibleVersion() == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": ansible.InstallHint, "missing": true})
 		return res, nil, false
 	}
-	if !s.ansibleMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Ansible run is going. Wait for it to finish.")
+	unlock, err := s.lockMgr.Acquire(ctx, kind, targetLabel, username, hostIDs)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "Run canceled while waiting for target lock.")
+		} else {
+			writeError(w, http.StatusConflict, err.Error())
+		}
 		return res, nil, false
 	}
-	unlock = s.ansibleMu.Unlock
 	if err := s.generate(); err != nil {
 		unlock()
 		serverError(w, "write the Ansible files", err)
 		return res, nil, false
 	}
-	res, err := run.Output(c, 2*time.Minute)
+	res, err = run.Output(c, 2*time.Minute)
 	if err != nil {
 		unlock()
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -352,6 +381,11 @@ func (s *Server) ansiblePing(w http.ResponseWriter, r *http.Request, me store.Us
 	if !readJSON(w, r, &req) {
 		return
 	}
+	if req.HostID > 0 || req.GroupID > 0 {
+		if !s.requireTargetScope(w, r, me, req.GroupID, req.HostID, ActionView) {
+			return
+		}
+	}
 	target, ok := s.targetName(w, req.HostID, req.GroupID)
 	if !ok {
 		return
@@ -361,7 +395,8 @@ func (s *Server) ansiblePing(w http.ResponseWriter, r *http.Request, me store.Us
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, unlock, ok := s.runAnsible(w, cmd)
+	hostIDs := s.targetHostIDs(req.HostID, req.GroupID)
+	res, unlock, ok := s.runAnsible(r.Context(), w, "ansible.ping", target, me.Username, hostIDs, cmd)
 	if !ok {
 		return
 	}
@@ -431,6 +466,9 @@ func (s *Server) ansibleFacts(w http.ResponseWriter, r *http.Request, me store.U
 	if !readJSON(w, r, &req) {
 		return
 	}
+	if !s.requireHostScope(w, r, me, req.HostID, ActionView) {
+		return
+	}
 	name, ok := s.targetName(w, req.HostID, 0)
 	if !ok {
 		return
@@ -440,7 +478,7 @@ func (s *Server) ansibleFacts(w http.ResponseWriter, r *http.Request, me store.U
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, unlock, ok := s.runAnsible(w, cmd)
+	res, unlock, ok := s.runAnsible(r.Context(), w, "ansible.facts", name, me.Username, []int64{req.HostID}, cmd)
 	if !ok {
 		return
 	}

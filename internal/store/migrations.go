@@ -418,6 +418,128 @@ var migrations = []string{
 		UNIQUE(target_id, name)
 	);
 	CREATE INDEX idx_aws_ec2_target ON aws_ec2 (target_id);`,
+
+	// 40 (OD-51 Stage 13): environment tagging (dev/staging/prod), host/group
+	// notes and bastion jump fields, and per-group RBAC scoping (user_group_roles).
+	`ALTER TABLE hosts ADD COLUMN environment TEXT NOT NULL DEFAULT 'prod' CHECK (environment IN ('dev','staging','prod'));
+	ALTER TABLE hosts ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+	ALTER TABLE hosts ADD COLUMN jump_host TEXT NOT NULL DEFAULT '';
+	ALTER TABLE hosts ADD COLUMN jump_user TEXT NOT NULL DEFAULT '';
+	ALTER TABLE hosts ADD COLUMN jump_port INTEGER NOT NULL DEFAULT 22;
+	ALTER TABLE groups ADD COLUMN environment TEXT NOT NULL DEFAULT 'prod' CHECK (environment IN ('dev','staging','prod'));
+	ALTER TABLE groups ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+	ALTER TABLE tf_stacks ADD COLUMN environment TEXT NOT NULL DEFAULT 'prod' CHECK (environment IN ('dev','staging','prod'));
+	CREATE TABLE user_group_roles (
+		user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+		role     TEXT NOT NULL CHECK (role IN ('viewer','operator')),
+		PRIMARY KEY (user_id, group_id)
+	);
+	CREATE INDEX idx_user_group_roles_user ON user_group_roles (user_id);`,
+
+	// 41 (OD-52 Stage 14): outbound Telegram linking codes/chats and drift snoozes.
+	`CREATE TABLE telegram_links (
+		user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+		chat_id   INTEGER NOT NULL UNIQUE,
+		linked_at INTEGER NOT NULL
+	);
+	CREATE TABLE telegram_codes (
+		code_hash  TEXT PRIMARY KEY,
+		user_id    INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+		expires_at INTEGER NOT NULL
+	);
+	CREATE TABLE drift_snoozes (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		kind       TEXT NOT NULL CHECK (kind IN ('terraform','ansible')),
+		target_key TEXT NOT NULL,
+		target_id  INTEGER NOT NULL DEFAULT 0,
+		reason     TEXT NOT NULL,
+		snoozed_by TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL,
+		UNIQUE (kind, target_key)
+	);
+	CREATE INDEX idx_drift_snoozes_expiry ON drift_snoozes (expires_at);`,
+
+	// 42 (OD-53 Stage 15): Cloudflare R2 state backend config & Hybrid GitOps config/sources.
+	`CREATE TABLE state_backend_config (
+		id           INTEGER PRIMARY KEY CHECK (id = 1),
+		enabled      INTEGER NOT NULL DEFAULT 0,
+		provider     TEXT NOT NULL DEFAULT 'r2',
+		endpoint     TEXT NOT NULL DEFAULT '',
+		bucket       TEXT NOT NULL DEFAULT '',
+		region       TEXT NOT NULL DEFAULT 'auto',
+		prefix       TEXT NOT NULL DEFAULT 'infra-node',
+		use_lockfile INTEGER NOT NULL DEFAULT 1,
+		migrated_at  INTEGER NOT NULL DEFAULT 0,
+		updated_at   INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE git_sync_config (
+		id           INTEGER PRIMARY KEY CHECK (id = 1),
+		enabled      INTEGER NOT NULL DEFAULT 0,
+		repo_url     TEXT NOT NULL DEFAULT '',
+		branch       TEXT NOT NULL DEFAULT 'main',
+		known_hosts  TEXT NOT NULL DEFAULT '',
+		auto_push    INTEGER NOT NULL DEFAULT 1,
+		last_commit  TEXT NOT NULL DEFAULT '',
+		last_sync_at INTEGER NOT NULL DEFAULT 0,
+		last_error   TEXT NOT NULL DEFAULT '',
+		updated_at   INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE git_sources (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		name          TEXT NOT NULL UNIQUE,
+		kind          TEXT NOT NULL CHECK (kind IN ('playbook','stack')),
+		target_name   TEXT NOT NULL,
+		provider_kind TEXT NOT NULL DEFAULT 'proxmox',
+		target_id     INTEGER NOT NULL DEFAULT 0,
+		environment   TEXT NOT NULL DEFAULT 'prod' CHECK (environment IN ('dev','staging','prod')),
+		repo_url      TEXT NOT NULL,
+		ref           TEXT NOT NULL,
+		file_path     TEXT NOT NULL,
+		known_hosts   TEXT NOT NULL DEFAULT '',
+		last_commit   TEXT NOT NULL DEFAULT '',
+		last_sync_at  INTEGER NOT NULL DEFAULT 0,
+		last_error    TEXT NOT NULL DEFAULT '',
+		created_at    INTEGER NOT NULL,
+		updated_at    INTEGER NOT NULL
+	);
+	CREATE INDEX idx_git_sources_kind ON git_sources (kind);`,
+
+	// 43 (OD-55 Stages 17-18): Persisted runs & permalinks (runs) and scoped CI/CD API tokens (api_tokens).
+	`CREATE TABLE runs (
+		id                TEXT PRIMARY KEY,
+		kind              TEXT NOT NULL,
+		action            TEXT NOT NULL,
+		target            TEXT NOT NULL,
+		target_meta_json  TEXT NOT NULL DEFAULT '{}',
+		user_id           INTEGER NOT NULL DEFAULT 0,
+		username          TEXT NOT NULL DEFAULT '',
+		status            TEXT NOT NULL CHECK (status IN ('running','ok','failed','canceled')),
+		dry_run           INTEGER NOT NULL DEFAULT 0,
+		tags              TEXT NOT NULL DEFAULT '',
+		limit_expr        TEXT NOT NULL DEFAULT '',
+		failed_hosts_json TEXT NOT NULL DEFAULT '[]',
+		summary           TEXT NOT NULL DEFAULT '',
+		log_text          TEXT NOT NULL DEFAULT '',
+		started_at        INTEGER NOT NULL,
+		finished_at       INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX idx_runs_started ON runs (started_at DESC);
+	CREATE INDEX idx_runs_status ON runs (status, started_at DESC);
+	CREATE TABLE api_tokens (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		name         TEXT NOT NULL UNIQUE,
+		token_hash   TEXT NOT NULL UNIQUE,
+		prefix       TEXT NOT NULL,
+		scopes       TEXT NOT NULL,
+		created_by   TEXT NOT NULL,
+		expires_at   INTEGER NOT NULL,
+		last_used_at INTEGER NOT NULL DEFAULT 0,
+		revoked_at   INTEGER NOT NULL DEFAULT 0,
+		created_at   INTEGER NOT NULL
+	);
+	CREATE INDEX idx_api_tokens_hash ON api_tokens (token_hash);`,
 }
 
 // migrate brings the database up to date. It runs every time the dashboard

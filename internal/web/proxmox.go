@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,6 +77,9 @@ func (s *Server) migrateLegacyProxmoxFiles() {
 func (s *Server) runnerForTarget(targetID int64) tf.Runner {
 	if targetID <= 0 || s.remote == nil {
 		r := s.tf
+		if r.WorkspaceKey == "" && s.remote != nil {
+			r.WorkspaceKey = tf.WorkspaceStateKey("proxmox", 0)
+		}
 		if s.remote != nil {
 			if r.PasswordFile == "" {
 				r.PasswordFile = tf.PasswordSecretPathForTarget(s.remote.DataDir(), 0)
@@ -92,6 +96,7 @@ func (s *Server) runnerForTarget(targetID int64) tf.Runner {
 	return tf.Runner{
 		Bin:            s.tf.Bin,
 		Dir:            tf.WorkspaceDirForTarget(s.remote.DataDir(), targetID),
+		WorkspaceKey:   tf.WorkspaceStateKey("proxmox", targetID),
 		SecretFile:     tf.SecretPathForTarget(s.remote.DataDir(), targetID),
 		PasswordFile:   tf.PasswordSecretPathForTarget(s.remote.DataDir(), targetID),
 		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
@@ -968,8 +973,27 @@ func (s *Server) streamSecrets() []string {
 			}
 		}
 	}
+	if s.remote != nil {
+		if r2Sec, err := tf.LoadR2Secrets(tf.R2SecretPath(s.remote.DataDir())); err == nil {
+			add(r2Sec.AccessKeyID)
+			add(r2Sec.SecretAccessKey)
+		}
+		if deployKey, err := os.ReadFile(filepath.Join(s.remote.DataDir(), "secrets", "git_deploy_key")); err == nil {
+			rawKey := strings.TrimSpace(string(deployKey))
+			add(rawKey)
+			for _, line := range strings.Split(rawKey, "\n") {
+				line = strings.TrimSpace(line)
+				if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+					add(line)
+				}
+			}
+		}
+	}
 	if raw, err := os.ReadFile(s.vaultPasswordPath()); err == nil {
 		add(strings.TrimSpace(string(raw)))
+	}
+	if s.telegram != nil {
+		add(s.telegram.currentToken())
 	}
 	return out
 }

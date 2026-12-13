@@ -100,6 +100,7 @@ func (s *Server) RunMonitor(ctx context.Context) {
 			launch(&healthBusy, s.runHealthJob)
 		case <-tick.C:
 			launch(&healthBusy, s.runHealthJob)
+			s.maybeRunScheduledBackup(ctx)
 		case <-driftTick.C:
 			s.setJobNext("drift", time.Now().Add(driftEvery), "", true)
 			launch(&driftBusy, s.driftRound)
@@ -177,6 +178,23 @@ func (s *Server) probeHost(h store.Host) {
 		if err := store.SetHostStatus(s.db, h.ID, p.Status, p.Message, p.PresentedFP, now); err != nil {
 			slog.Error("monitor: record the status", "host", h.Name, "err", err)
 		}
+		if p.Status == remote.StatusKeyChanged && h.Status != remote.StatusKeyChanged {
+			s.notify(telegramAlert{
+				Severity: "critical",
+				Title:    "SSH host key changed: " + h.Name,
+				Detail:   p.Message,
+				LinkHash: "#/hosts",
+				HostIDs:  []int64{h.ID},
+			})
+		} else if h.Status == remote.StatusOnline {
+			s.notify(telegramAlert{
+				Severity: "critical",
+				Title:    "Host unreachable: " + h.Name,
+				Detail:   p.Message,
+				LinkHash: "#/hosts",
+				HostIDs:  []int64{h.ID},
+			})
+		}
 		return
 	}
 	healthJSON, err := mergeHealth(health, h.HealthJSON, now)
@@ -185,6 +203,13 @@ func (s *Server) probeHost(h store.Host) {
 	}
 	if err != nil {
 		slog.Error("monitor: record the health", "host", h.Name, "err", err)
+	} else if h.Status != remote.StatusOnline && h.Status != "unknown" && h.Status != "" {
+		s.notify(telegramAlert{
+			Resolved: true,
+			Title:    "Host online: " + h.Name,
+			LinkHash: "#/hosts",
+			HostIDs:  []int64{h.ID},
+		})
 	}
 }
 
@@ -226,6 +251,13 @@ func (s *Server) watchReboot(h store.Host, asked time.Time, who store.User, ip s
 	result := store.ResultOK
 	if !back {
 		result = store.ResultFailed
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Host reboot failed: " + h.Name,
+			Detail:   detail,
+			LinkHash: "#/hosts",
+			HostIDs:  []int64{h.ID},
+		})
 	}
 	s.recordFrom(ip, who, "host.reboot.done", "host "+h.Name, result, detail)
 }

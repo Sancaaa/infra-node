@@ -19,6 +19,7 @@ import (
 type Runner struct {
 	Bin            string   // "terraform" by default
 	Dir            string   // <data>/terraform/targets/<id> or stacks/<id>
+	WorkspaceKey   string   // optional relative remote-state key (e.g. "proxmox/1", "stacks/3")
 	SecretFile     string   // <data>/secrets/proxmox-<id>.tfvars.json (0600, Proxmox only)
 	PasswordFile   string   // <data>/secrets/proxmox-<id>-passwords.tfvars.json (0600, optional)
 	PluginCacheDir string   // <data>/terraform/.plugin-cache (optional)
@@ -51,7 +52,19 @@ func (r Runner) IsInitialized() bool {
 }
 
 func (r Runner) InitCmd() run.Command {
-	cmd := run.New(r.Dir, r.Bin, "init", run.Extra("-input=false"), run.Extra("-no-color"))
+	return r.InitWithArgsCmd()
+}
+
+// InitWithArgsCmd returns a `terraform init` command with optional extra flags
+// (such as -backend-config=... or -migrate-state -force-copy).
+func (r Runner) InitWithArgsCmd(extra ...string) run.Command {
+	args := []any{"init", run.Extra("-input=false"), run.Extra("-no-color")}
+	for _, a := range extra {
+		if a != "" {
+			args = append(args, run.Extra(a))
+		}
+	}
+	cmd := run.New(r.Dir, r.Bin, args...)
 	if r.PluginCacheDir != "" {
 		_ = os.MkdirAll(r.PluginCacheDir, 0o700)
 		cmd.Env = append(cmd.Env, "TF_PLUGIN_CACHE_DIR="+r.PluginCacheDir)

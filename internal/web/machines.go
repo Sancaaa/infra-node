@@ -32,16 +32,17 @@ import (
 // enrolls new containers as hosts and runs their groups' profile if ticked.
 
 type savedPlan struct {
-	ID         string
-	TargetID   int64
-	File       string
-	Created    time.Time
-	Snapshot   string
-	Summary    string
-	Actions    map[string]string // machine name -> create/update/replace/destroy
-	Adopt      *store.Machine    // non-nil when this plan imports an unmanaged container (IM8)
-	AdoptDNS   *store.DNSRecord  // non-nil when this plan imports an unmanaged Cloudflare DNS record (Stage 11)
-	Guardrails GuardrailCheck
+	ID          string
+	TargetID    int64
+	File        string
+	Created     time.Time
+	Snapshot    string
+	Summary     string
+	PlanSummary tf.Summary
+	Actions     map[string]string // machine name -> create/update/replace/destroy
+	Adopt       *store.Machine    // non-nil when this plan imports an unmanaged container (IM8)
+	AdoptDNS    *store.DNSRecord  // non-nil when this plan imports an unmanaged Cloudflare DNS record (Stage 11)
+	Guardrails  GuardrailCheck
 }
 
 func (s *Server) clearPendingPlan(targetID int64) {
@@ -112,6 +113,38 @@ func (s *Server) pendingGuardrails(targetID int64, id string) (GuardrailCheck, b
 		return rt.pendingPlan.Guardrails, true
 	}
 	return GuardrailCheck{}, false
+}
+
+func (s *Server) pendingPlanSummary(targetID int64, id string) (tf.Summary, bool) {
+	rt := s.targetState(targetID)
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
+	if rt.pendingPlan != nil && id != "" && rt.pendingPlan.ID == id {
+		return rt.pendingPlan.PlanSummary, true
+	}
+	return tf.Summary{}, false
+}
+
+func (s *Server) proxmoxTargetLabel(targetID int64) string {
+	if targetID > 0 {
+		if t, err := store.GetProxmoxTarget(s.db, targetID); err == nil && strings.TrimSpace(t.Name) != "" {
+			return t.Name
+		}
+	}
+	return "default"
+}
+
+func (s *Server) requireMachineScope(w http.ResponseWriter, me store.User, m store.Machine, need Action) bool {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return false
+	}
+	if !sc.canMachine(m, need) {
+		writeError(w, http.StatusForbidden, "Your access is limited to assigned groups.")
+		return false
+	}
+	return true
 }
 
 func (s *Server) pendingUpdateMachines(targetID int64, id string) []store.Machine {
@@ -370,6 +403,11 @@ type machineTargetSummary struct {
 }
 
 func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
 	targetViews, err := s.listTargetViews()
 	if err != nil {
 		serverError(w, "read Proxmox targets", err)
@@ -379,6 +417,15 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request, me store.U
 	if err != nil {
 		serverError(w, "list machines", err)
 		return
+	}
+	if sc.scoped {
+		filtered := machines[:0]
+		for _, m := range machines {
+			if sc.canMachine(m, ActionView) {
+				filtered = append(filtered, m)
+			}
+		}
+		machines = filtered
 	}
 	groups, err := store.ListGroups(s.db)
 	if err != nil {
@@ -1241,6 +1288,9 @@ func (s *Server) editMachine(w http.ResponseWriter, r *http.Request, me store.Us
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
+		return
+	}
 	target := "machine " + m.Name
 	if m.PendingDelete {
 		s.failHost(w, r, me, "machine.edit", target, http.StatusConflict, "This machine is marked for removal. Cancel the removal first.")
@@ -1431,6 +1481,9 @@ func (s *Server) resizeMachine(w http.ResponseWriter, r *http.Request, me store.
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
+		return
+	}
 	target := "machine " + m.Name
 	if m.PendingDelete {
 		s.failHost(w, r, me, "machine.resize", target, http.StatusConflict, "This machine is marked for removal. Cancel the removal first.")
@@ -1472,6 +1525,9 @@ func (s *Server) removeMachine(w http.ResponseWriter, r *http.Request, me store.
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
+		return
+	}
 	target := "machine " + m.Name
 	if m.AppliedAt == 0 {
 		if err := store.DeleteMachine(s.db, m.ID); err != nil {
@@ -1498,6 +1554,9 @@ func (s *Server) cancelMachine(w http.ResponseWriter, r *http.Request, me store.
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
+		return
+	}
 	if m.AppliedAt == 0 {
 		s.failHost(w, r, me, "machine.cancel", "machine "+m.Name, http.StatusConflict, "This machine has not been created yet.")
 		return
@@ -1522,6 +1581,9 @@ func (s *Server) stopMachine(w http.ResponseWriter, r *http.Request, me store.Us
 func (s *Server) powerMachine(w http.ResponseWriter, r *http.Request, me store.User, start bool) {
 	m, ok := s.loadMachine(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
 		return
 	}
 	action, state := "machine.stop", "stopped"
@@ -1613,17 +1675,9 @@ func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...str
 		return nil, "", cmds, http.StatusBadGateway, msg, raw
 	}
 
-	var cmds []run.Shown
-	if !runner.IsInitialized() {
-		initCmd := runner.InitCmd()
-		cmds = append(cmds, initCmd.Shown())
-		res, err := run.Output(initCmd, 10*time.Minute)
-		if err != nil {
-			return nil, "", cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
-		}
-		if res.Exit != 0 {
-			return failRes(res, cmds)
-		}
+	cmds, status, msg, detail := s.ensureRunnerInitialized(runner, false)
+	if status != 0 {
+		return nil, "", cmds, status, msg, detail
 	}
 
 	plansDir := filepath.Join(runner.Dir, "plans")
@@ -1732,6 +1786,18 @@ func (s *Server) terraformPlan(w http.ResponseWriter, r *http.Request, me store.
 	}
 	defer rt.tfMu.Unlock()
 
+	targetName := s.proxmoxTargetLabel(targetID)
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.plan", "proxmox:"+targetName, me.Username, nil)
+	if lerr != nil {
+		if errors.Is(lerr, context.Canceled) || errors.Is(lerr, context.DeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "Plan canceled while waiting for worker slot.")
+		} else {
+			writeError(w, http.StatusConflict, lerr.Error())
+		}
+		return
+	}
+	defer tfUnlock()
+
 	runner := s.runnerForTarget(targetID)
 	tf.ClearImport(runner.Dir)
 	snapshot, err := s.generateTerraformForTarget(targetID)
@@ -1772,17 +1838,19 @@ func (s *Server) terraformPlan(w http.ResponseWriter, r *http.Request, me store.
 	} else {
 		s.setPendingPlan(targetID, &savedPlan{
 			ID: plan.ID, TargetID: targetID, File: planPath, Created: plan.Created, Snapshot: snapshot,
-			Summary: summary, Actions: actions, Guardrails: gr,
+			Summary: summary, PlanSummary: plan.Summary, Actions: actions, Guardrails: gr,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target_id": targetID, "plan": plan, "plain_summary": summary, "changes": changes,
+		"target_id": targetID, "target_name": targetName, "plan": plan, "plain_summary": summary, "changes": changes,
 		"guardrails": gr, "applicable": applicable, "commands": cmds,
+		"requires_confirm": plan.Summary.Destroy > 0 || plan.Summary.Replace > 0,
 		"snapshot_policy": snapPolicy, "has_inplace_updates": hasInplaceUpdates,
 	})
 }
 
 type applyOutcome struct {
+	RunID      string   `json:"run_id,omitempty"`
 	Created    []string `json:"created"`
 	Updated    []string `json:"updated"`
 	Replaced   []string `json:"replaced"`
@@ -1799,6 +1867,7 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 		PlanID               string   `json:"plan_id"`
 		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
 		TakeSnapshot         *bool    `json:"take_snapshot,omitempty"`
+		ConfirmTarget        string   `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1823,6 +1892,7 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 	}
 	defer rt.tfMu.Unlock()
 
+	targetName := s.proxmoxTargetLabel(targetID)
 	runner := s.runnerForTarget(targetID)
 	ackWarnings := cleanAckWarnings(req.AcknowledgedWarnings)
 	if gr, ok := s.pendingGuardrails(targetID, planID); ok {
@@ -1835,6 +1905,29 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 			return
 		}
 	}
+	if sum, ok := s.pendingPlanSummary(targetID, planID); ok && (sum.Destroy > 0 || sum.Replace > 0) {
+		if cerr := checkTypedConfirmation(req.ConfirmTarget, targetName, "Terraform apply includes destroy or replace actions"); cerr != nil {
+			s.failHost(w, r, me, "terraform.apply", "terraform", http.StatusBadRequest, cerr.Error())
+			return
+		}
+	}
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "terraform.apply", "proxmox:"+targetName, me.Username, nil)
+	if lerr != nil {
+		if errors.Is(lerr, context.Canceled) || errors.Is(lerr, context.DeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "Apply canceled while waiting for worker slot.")
+		} else {
+			writeError(w, http.StatusConflict, lerr.Error())
+		}
+		return
+	}
+	tfUnlocked := false
+	releaseTF := func() {
+		if !tfUnlocked {
+			tfUnlocked = true
+			tfUnlock()
+		}
+	}
+	defer releaseTF()
 	snapPolicy, _ := s.loadSnapshotPolicy()
 	if wantAutoSnapshot(snapPolicy, req.TakeSnapshot) {
 		if updMachines := s.pendingUpdateMachines(targetID, planID); len(updMachines) > 0 {
@@ -1879,6 +1972,11 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 	flusher.Flush()
 	out := &sseWriter{w: w, flusher: flusher}
 
+	runID := s.startPersistedRun(me, "terraform", "terraform.apply", targetName, store.RunTargetMeta{
+		Endpoint:   "/api/terraform/apply",
+		TargetName: targetName,
+	}, false, nil, nil)
+
 	secrets := s.streamSecrets()
 	var logBuf bytes.Buffer
 	sw := newScrubWriter(io.MultiWriter(out, &logBuf), secrets...)
@@ -1895,8 +1993,15 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 			tf.ClearImport(runner.Dir)
 			_, _ = s.generateTerraformForTarget(targetID)
 		}
+		s.finishPersistedRun(runID, store.RunStatusFailed, nil, firstLine(msg), logBuf.String())
 		s.record(r, me, "terraform.apply", "terraform", store.ResultFailed, firstLine(msg))
-		out.result(applyOutcome{Error: msg})
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Terraform apply failed (" + targetName + ")",
+			Detail:   firstLine(msg),
+			LinkHash: "#/machines",
+		})
+		out.result(applyOutcome{RunID: runID, Error: msg})
 		out.finish(errors.New(msg))
 		return
 	}
@@ -1911,18 +2016,25 @@ func (s *Server) terraformApply(w http.ResponseWriter, r *http.Request, me store
 	if plan.Adopt != nil {
 		tf.ClearImport(runner.Dir)
 		outcome := s.finishAdopt(r, me, *plan.Adopt, stateMap, out)
+		outcome.RunID = runID
 		_, _ = s.generateTerraformForTarget(targetID)
+		releaseTF()
+		s.finishPersistedRun(runID, store.RunStatusOK, nil, "Adopted Proxmox resource", logBuf.String())
 		out.result(outcome)
 		out.finish(nil)
 		return
 	}
 
+	releaseTF()
 	outcome := s.reconcileAfterApply(r, me, targetID, plan, stateMap, out)
+	outcome.RunID = runID
 	s.setLastDrift(targetID, nil) // apply reconciled Terraform state with desired config
+	s.handleTerraformDriftAlerts(targetID, nil)
 	detail := plan.Summary
 	if len(ackWarnings) > 0 {
 		detail += " [acknowledged: " + strings.Join(ackWarnings, "; ") + "]"
 	}
+	s.finishPersistedRun(runID, store.RunStatusOK, nil, detail, logBuf.String())
 	s.record(r, me, "terraform.apply", "terraform", store.ResultOK, detail)
 	out.result(outcome)
 	out.finish(nil)
@@ -2256,8 +2368,11 @@ func (s *Server) autoConfigureHost(r *http.Request, me store.User, host store.Ho
 		return false, host.Name + " was added as a host, but ansible-playbook is not installed."
 	}
 
-	s.ansibleMu.Lock()
-	defer s.ansibleMu.Unlock()
+	unlock, lerr := s.lockMgr.Acquire(r.Context(), "config.apply", "host "+host.Name, me.Username, []int64{host.ID})
+	if lerr != nil {
+		return false, fmt.Sprintf("Could not acquire lock for %s: %v", host.Name, lerr)
+	}
+	defer unlock()
 	ts.Playbook, ts.ActionPrefix = "site.yml", "config"
 	if err := s.generateWith(genOptions{Overrides: ts.Overrides}); err != nil {
 		return false, fmt.Sprintf("Could not write Ansible files for %s: %v", host.Name, err)

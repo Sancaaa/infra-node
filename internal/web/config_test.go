@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -759,11 +760,17 @@ func TestOnlyOneConfigurationRunAtATime(t *testing.T) {
 	want(t, a.setGroupProfile(admin, group, role("base", nil)), http.StatusNoContent)
 	gid := mustID(t, group)
 
-	a.s.ansibleMu.Lock()
-	rec := a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid})
-	a.s.ansibleMu.Unlock()
-	want(t, rec, http.StatusConflict)
-	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid}), http.StatusOK)
+	hostIDs := a.s.targetHostIDs(0, gid)
+	unlock, ok := a.s.lockMgr.TryAcquire("test.lock", "web", "tester", hostIDs)
+	if !ok {
+		t.Fatal("failed to acquire target lock")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	rec := a.doCtx(ctx, "POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"})
+	unlock()
+	want(t, rec, http.StatusRequestTimeout)
+	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"}), http.StatusOK)
 }
 
 func TestNothingToConfigureIsSaidWithTheReasons(t *testing.T) {

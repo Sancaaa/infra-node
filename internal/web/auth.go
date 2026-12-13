@@ -239,12 +239,19 @@ func (s *Server) meAnswer(u store.User) any {
 		slog.Error("read the dashboard links", "err", err)
 		links = map[string]string{}
 	}
+	groupRoles := []store.UserGroupRole{}
+	if u.Role != store.RoleAdmin {
+		if gr, grErr := store.ListUserGroupRoles(s.db, u.ID); grErr == nil && gr != nil {
+			groupRoles = gr
+		}
+	}
 	return struct {
 		store.User
-		ServerVersion   string            `json:"server_version"`
-		ServerStartedAt time.Time         `json:"server_started_at"`
-		Links           map[string]string `json:"links"`
-	}{u, s.Version, s.started.UTC(), links}
+		ServerVersion   string                `json:"server_version"`
+		ServerStartedAt time.Time             `json:"server_started_at"`
+		Links           map[string]string     `json:"links"`
+		GroupRoles      []store.UserGroupRole `json:"group_roles"`
+	}{u, s.Version, s.started.UTC(), links, groupRoles}
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, me store.User) {

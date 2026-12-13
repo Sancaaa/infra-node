@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"infra-node/internal/store"
 )
@@ -14,13 +15,31 @@ import (
 // The Users page. Every handler here is behind ActionManageUsers, so only an
 // admin gets this far (see routes() and can()).
 
+type userView struct {
+	store.User
+	GroupRoles []store.UserGroupRole `json:"group_roles"`
+}
+
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, me store.User) {
 	users, err := store.ListUsers(s.db)
 	if err != nil {
 		serverError(w, "list users", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	byUser, err := store.AllUserGroupRoles(s.db)
+	if err != nil {
+		serverError(w, "list user group roles", err)
+		return
+	}
+	out := make([]userView, len(users))
+	for i, u := range users {
+		gr := byUser[u.ID]
+		if gr == nil {
+			gr = []store.UserGroupRole{}
+		}
+		out[i] = userView{User: u, GroupRoles: gr}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": out})
 }
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -145,6 +164,65 @@ func (s *Server) enableUser(w http.ResponseWriter, r *http.Request, me store.Use
 	}
 	s.record(r, me, "user.enable", "user "+target.Username, store.ResultOK, "")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getUserGroupRoles(w http.ResponseWriter, r *http.Request, me store.User) {
+	target, ok := s.loadTarget(w, r)
+	if !ok {
+		return
+	}
+	roles, err := store.ListUserGroupRoles(s.db, target.ID)
+	if err != nil {
+		serverError(w, "read user group roles", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"group_roles": roles})
+}
+
+func (s *Server) setUserGroupRoles(w http.ResponseWriter, r *http.Request, me store.User) {
+	target, ok := s.loadTarget(w, r)
+	if !ok {
+		return
+	}
+	if target.Role == store.RoleAdmin {
+		s.record(r, me, "user.group_roles", "user "+target.Username, store.ResultRefused, "administrators always have global access")
+		writeError(w, http.StatusBadRequest, "Administrators always have global access and cannot be scoped to groups.")
+		return
+	}
+	var req struct {
+		Roles []store.UserGroupRole `json:"roles"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := store.SetUserGroupRoles(s.db, target.ID, req.Roles); err != nil {
+		switch {
+		case errors.Is(err, store.ErrInvalidGroupRole):
+			s.record(r, me, "user.group_roles", "user "+target.Username, store.ResultFailed, err.Error())
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			s.record(r, me, "user.group_roles", "user "+target.Username, store.ResultFailed, "group not found")
+			writeError(w, http.StatusNotFound, "One of the selected groups does not exist.")
+		default:
+			serverError(w, "save user group roles", err)
+		}
+		return
+	}
+	saved, err := store.ListUserGroupRoles(s.db, target.ID)
+	if err != nil {
+		serverError(w, "read user group roles", err)
+		return
+	}
+	parts := make([]string, len(saved))
+	for i, gr := range saved {
+		parts[i] = gr.GroupName + "=" + gr.Role
+	}
+	detail := "global (unscoped)"
+	if len(parts) > 0 {
+		detail = strings.Join(parts, ", ")
+	}
+	s.record(r, me, "user.group_roles", "user "+target.Username, store.ResultOK, detail)
+	writeJSON(w, http.StatusOK, map[string]any{"group_roles": saved})
 }
 
 // loadTarget finds the user a route is about, from its {id}.

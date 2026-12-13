@@ -203,6 +203,7 @@ func main() {
 	want(t, a.do("POST", "/api/terraform/apply", admin, map[string]any{
 		"plan_id":               tfPlanOut.Plan.ID,
 		"acknowledged_warnings": tfPlanOut.Guardrails.Items,
+		"confirm_target":        "default",
 	}), http.StatusOK)
 	if !strings.Contains(a.eventsText(), "[acknowledged:") {
 		t.Errorf("audit log missing acknowledged warning detail:\n%s", a.eventsText())

@@ -1,6 +1,8 @@
 package web
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -229,17 +231,13 @@ func (s *Server) clearHostCompliance(hostID int64) {
 
 // runComplianceCheck runs `ansible-playbook site.yml --check --diff` against
 // every host whose profile has been applied.
-func (s *Server) runComplianceCheck() (complianceReport, []run.Shown, int, string, string) {
+func (s *Server) runComplianceCheck(ctx context.Context, username string, tryOnly bool) (complianceReport, []run.Shown, int, string, string) {
 	if s.ansibleVersion() == "" {
 		return complianceReport{}, nil, http.StatusServiceUnavailable, ansible.InstallHint, ""
 	}
 	if _, err := exec.LookPath(s.ansible.PlaybookBin); err != nil {
 		return complianceReport{}, nil, http.StatusServiceUnavailable, ansible.InstallHint, ""
 	}
-	if !s.ansibleMu.TryLock() {
-		return complianceReport{}, nil, http.StatusConflict, "Another Ansible run is going. Wait for it to finish.", ""
-	}
-	defer s.ansibleMu.Unlock()
 
 	hosts, err := store.ListHosts(s.db)
 	if err != nil {
@@ -285,6 +283,29 @@ func (s *Server) runComplianceCheck() (complianceReport, []run.Shown, int, strin
 		return rep, nil, 0, "", ""
 	}
 
+	hostIDs := make([]int64, 0, len(targets))
+	for _, h := range targets {
+		hostIDs = append(hostIDs, h.ID)
+	}
+	var unlock func()
+	if tryOnly {
+		var acquired bool
+		unlock, acquired = s.lockMgr.TryAcquire("compliance.check", "all hosts", username, hostIDs)
+		if !acquired {
+			return complianceReport{}, nil, http.StatusConflict, "Another Ansible run is going. Wait for it to finish.", ""
+		}
+	} else {
+		var lerr error
+		unlock, lerr = s.lockMgr.Acquire(ctx, "compliance.check", "all hosts", username, hostIDs)
+		if lerr != nil {
+			if errors.Is(lerr, context.Canceled) || errors.Is(lerr, context.DeadlineExceeded) {
+				return complianceReport{}, nil, http.StatusRequestTimeout, "Compliance check canceled while waiting for target lock.", ""
+			}
+			return complianceReport{}, nil, http.StatusConflict, lerr.Error(), ""
+		}
+	}
+	defer unlock()
+
 	if err := s.generateWith(genOptions{Overrides: overrides}); err != nil {
 		s.recordJobOutcome("compliance", "failed", "could not write Ansible files")
 		return complianceReport{}, nil, http.StatusInternalServerError, "Could not write the Ansible files.", ""
@@ -326,6 +347,7 @@ func (s *Server) runComplianceCheck() (complianceReport, []run.Shown, int, strin
 		}
 	}
 	s.setLastCompliance(&rep)
+	s.handleAnsibleDriftAlerts(targets, rep)
 
 	detail := complianceSummary(rep)
 	status := "ok"
@@ -334,6 +356,66 @@ func (s *Server) runComplianceCheck() (complianceReport, []run.Shown, int, strin
 	}
 	s.recordJobOutcome("compliance", status, detail)
 	return rep, cmds, 0, "", ""
+}
+
+func (s *Server) handleAnsibleDriftAlerts(targets []store.Host, rep complianceReport) {
+	now := s.now()
+	drifted := make(map[int64]hostDrift, len(rep.Drifted))
+	for _, d := range rep.Drifted {
+		drifted[d.HostID] = d
+	}
+	errHost := map[string]bool{}
+	for _, e := range rep.Errors {
+		name, _, _ := strings.Cut(e, ":")
+		errHost[strings.TrimSpace(name)] = true
+	}
+
+	var toSend []telegramAlert
+	targetIDs := make([]int64, 0, len(targets))
+	for _, h := range targets {
+		targetIDs = append(targetIDs, h.ID)
+		if d, ok := drifted[h.ID]; ok {
+			snoozed, _ := store.IsDriftSnoozed(s.db, "ansible", d.HostName, now)
+			s.alertMu.Lock()
+			_, already := s.ansDriftAlerted[d.HostID]
+			if !already && !snoozed {
+				s.ansDriftAlerted[d.HostID] = d.HostName
+				toSend = append(toSend, telegramAlert{
+					Severity: "warn",
+					Title:    "Ansible drift detected: " + d.HostName,
+					Detail:   plural(len(d.Changes), "template config change"),
+					LinkHash: "#/",
+					HostIDs:  []int64{d.HostID},
+				})
+			}
+			s.alertMu.Unlock()
+		} else if !errHost[h.Name] {
+			s.alertMu.Lock()
+			prevName, already := s.ansDriftAlerted[h.ID]
+			if already {
+				delete(s.ansDriftAlerted, h.ID)
+				toSend = append(toSend, telegramAlert{
+					Resolved: true,
+					Title:    "Ansible drift resolved: " + prevName,
+					LinkHash: "#/",
+					HostIDs:  []int64{h.ID},
+				})
+			}
+			s.alertMu.Unlock()
+		}
+	}
+	if len(rep.Errors) > 0 {
+		toSend = append(toSend, telegramAlert{
+			Severity: "critical",
+			Title:    "Compliance check errors",
+			Detail:   strings.Join(rep.Errors, "; "),
+			LinkHash: "#/",
+			HostIDs:  targetIDs,
+		})
+	}
+	for _, a := range toSend {
+		s.notify(a)
+	}
 }
 
 func complianceSummary(rep complianceReport) string {
@@ -359,7 +441,7 @@ func complianceSummary(rep complianceReport) string {
 
 // complianceRound is the scheduled nightly check called from RunMonitor.
 func (s *Server) complianceRound() {
-	rep, _, status, msg, _ := s.runComplianceCheck()
+	rep, _, status, msg, _ := s.runComplianceCheck(context.Background(), "scheduler", true)
 	if status == http.StatusServiceUnavailable || status == http.StatusConflict {
 		return
 	}
@@ -368,6 +450,12 @@ func (s *Server) complianceRound() {
 		_ = store.AddEvent(s.db, store.Event{
 			Username: "scheduler", Action: "compliance.check", Target: "all hosts",
 			Result: store.ResultFailed, Detail: firstLine(msg),
+		})
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Scheduled compliance check failed",
+			Detail:   firstLine(msg),
+			LinkHash: "#/",
 		})
 		return
 	}
@@ -382,7 +470,16 @@ func (s *Server) complianceRound() {
 // ------------------------------------------------------------------ HTTP API
 
 func (s *Server) checkCompliance(w http.ResponseWriter, r *http.Request, me store.User) {
-	rep, cmds, status, msg, detail := s.runComplianceCheck()
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
+	if sc.scoped {
+		writeError(w, http.StatusForbidden, "Scoped users cannot run global compliance checks.")
+		return
+	}
+	rep, cmds, status, msg, detail := s.runComplianceCheck(r.Context(), me.Username, false)
 	if status != 0 {
 		if status == http.StatusServiceUnavailable {
 			writeJSON(w, status, map[string]any{"error": msg, "missing": true})

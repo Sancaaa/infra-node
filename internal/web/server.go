@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"infra-node/internal/ansible"
+	"infra-node/internal/backup"
 	"infra-node/internal/remote"
 	"infra-node/internal/store"
 	"infra-node/internal/tf"
@@ -42,13 +44,13 @@ type Server struct {
 	rebooting map[int64]bool
 	reboot    rebootTiming
 
-	// Ansible (IM4). genMu makes the files be written one run at a time;
-	// ansibleMu lets one Ansible run go at a time: two would fight over the same
-	// hosts, and over the same SSH connections.
-	ansible   ansible.Runner
-	genMu     sync.Mutex
-	ansibleMu sync.Mutex
-	version   versionCache
+	// Ansible (IM4) & TargetLockManager (OD-51 Stage 13). genMu makes the files
+	// be written one run at a time; lockMgr locks sorted host_id sets and
+	// bounds concurrent Ansible/Terraform subprocesses.
+	ansible ansible.Runner
+	genMu   sync.Mutex
+	lockMgr *TargetLockManager
+	version versionCache
 	// rebootSeq lets one "Reboot one by one" go at a time.
 	rebootSeq sync.Mutex
 
@@ -69,12 +71,23 @@ type Server struct {
 	cloudflareAPIBase string
 	awsClientFn       func(creds tf.AWSCredentials, region string) (*tf.AWSClient, error)
 
-	// Compliance checks and scheduler (IM9).
-	schedMu        sync.Mutex
-	schedJobs      map[string]*scheduleJob
-	schedWake      chan struct{}
-	compMu         sync.Mutex
-	lastCompliance *complianceReport
+	// Compliance checks, scheduler, and Stage 14 Telegram alerting (IM9, OD-52).
+	schedMu         sync.Mutex
+	schedJobs       map[string]*scheduleJob
+	schedWake       chan struct{}
+	compMu          sync.Mutex
+	lastCompliance  *complianceReport
+	telegram        *telegramHub
+	alertMu         sync.Mutex
+	tfDriftAlerted  map[string]store.Machine
+	ansDriftAlerted map[int64]string
+
+	// Stage 15 (OD-53): R2 remote state, age backups, and Hybrid GitOps hooks.
+	r2TestFn   func(ctx context.Context, cfg tf.R2BackendConfig, sec tf.R2Secrets) error
+	r2ClientFn func(ctx context.Context, cfg tf.R2BackendConfig, sec tf.R2Secrets) (backup.R2ObjectClient, error)
+	gitBin     string
+	gitSyncMu  sync.Mutex
+	gitSyncWG  sync.WaitGroup
 }
 
 // provisionTiming controls wait loops after a container is created and how long
@@ -107,6 +120,7 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 		rebooting:  map[int64]bool{},
 		reboot:     rebootTiming{settle: 10 * time.Second, poll: 5 * time.Second, timeout: 10 * time.Minute},
 		ansible:    ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
+		lockMgr:    NewTargetLockManager(0),
 		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
 		targetRuntimes: map[int64]*targetRuntime{},
 		dnsRuntimes:    map[int64]*targetRuntime{},
@@ -119,9 +133,12 @@ func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 			dhcpPoll: 2 * time.Second,
 			planTTL:  15 * time.Minute,
 		},
-		schedJobs: defaultSchedJobs(),
-		schedWake: make(chan struct{}, 1),
+		schedJobs:       defaultSchedJobs(),
+		schedWake:       make(chan struct{}, 1),
+		tfDriftAlerted:  map[string]store.Machine{},
+		ansDriftAlerted: map[int64]string{},
 	}
+	s.telegram = newTelegramHub(s, rem.DataDir())
 	s.migrateLegacyProxmoxFiles()
 	return s
 }
@@ -140,9 +157,10 @@ type handler func(w http.ResponseWriter, r *http.Request, me store.User)
 // route cannot be added without saying who may use it, and a test can walk it.
 type route struct {
 	pattern string
-	action  Action
-	public  bool // only login: no session needed
-	handle  handler
+	action     Action
+	tokenScope string // non-empty allows Bearer API tokens with this scope; empty forbids token auth
+	public     bool   // only login: no session needed
+	handle     handler
 }
 
 func (s *Server) routes() []route {
@@ -155,13 +173,21 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/me/totp/reset", action: ActionSelf, handle: s.resetMyTOTP},
 		{pattern: "GET /api/me/sessions", action: ActionSelf, handle: s.mySessions},
 		{pattern: "POST /api/me/sessions/revoke-others", action: ActionSelf, handle: s.revokeOtherSessions},
+		{pattern: "GET /api/me/telegram", action: ActionSelf, handle: s.getMyTelegram},
+		{pattern: "POST /api/me/telegram/link", action: ActionSelf, handle: s.linkMyTelegram},
+		{pattern: "DELETE /api/me/telegram", action: ActionSelf, handle: s.unlinkMyTelegram},
 
 		{pattern: "GET /api/audit", action: ActionAudit, handle: s.history},
 		{pattern: "GET /api/overview", action: ActionView, handle: s.overview},
+		{pattern: "GET /api/runs/active", action: ActionView, handle: s.activeRuns},
+		{pattern: "GET /api/runs", action: ActionView, handle: s.listRuns},
+		{pattern: "GET /api/runs/{id}", action: ActionView, tokenScope: store.ScopeTriggerPlaybook, handle: s.getRun},
+		{pattern: "POST /api/runs/{id}/retry", action: ActionOperate, handle: s.retryRun},
 
 		{pattern: "GET /api/ssh-key", action: ActionSettings, handle: s.sshKey},
 
-		{pattern: "GET /api/hosts", action: ActionView, handle: s.listHosts},
+		{pattern: "GET /api/inventory", action: ActionView, tokenScope: store.ScopeReadInventory, handle: s.inventoryAPI},
+		{pattern: "GET /api/hosts", action: ActionView, tokenScope: store.ScopeReadInventory, handle: s.listHosts},
 		{pattern: "POST /api/hosts", action: ActionManageHosts, handle: s.addHost},
 		{pattern: "POST /api/hosts/{id}/edit", action: ActionManageHosts, handle: s.editHost},
 		{pattern: "POST /api/hosts/{id}/check", action: ActionOperate, handle: s.checkHost},
@@ -180,6 +206,7 @@ func (s *Server) routes() []route {
 		// variables on a host remain readable to operators.
 		{pattern: "GET /api/groups", action: ActionManageGroups, handle: s.listGroups},
 		{pattern: "POST /api/groups", action: ActionManageGroups, handle: s.createGroup},
+		{pattern: "POST /api/groups/{id}", action: ActionManageGroups, handle: s.updateGroup},
 		{pattern: "POST /api/groups/{id}/rename", action: ActionManageGroups, handle: s.renameGroup},
 		{pattern: "POST /api/groups/{id}/delete", action: ActionManageGroups, handle: s.deleteGroup},
 		{pattern: "POST /api/groups/{id}/hosts", action: ActionManageGroups, handle: s.changeGroupHosts},
@@ -224,11 +251,12 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/playbooks", action: ActionPlaybooks, handle: s.listPlaybooks},
 		{pattern: "GET /api/playbooks/catalog", action: ActionPlaybooks, handle: s.playbookCatalog},
 		{pattern: "POST /api/playbooks/render", action: ActionPlaybooks, handle: s.renderPlaybookBuilder},
+		{pattern: "POST /api/playbooks/check", action: ActionPlaybooks, handle: s.checkPlaybookDraft},
 		{pattern: "GET /api/playbooks/{name}", action: ActionPlaybooks, handle: s.getPlaybook},
 		{pattern: "GET /api/playbooks/{name}/export", action: ActionPlaybooks, handle: s.exportPlaybook},
 		{pattern: "POST /api/playbooks", action: ActionPlaybooks, handle: s.savePlaybook},
 		{pattern: "POST /api/playbooks/{name}/delete", action: ActionPlaybooks, handle: s.deletePlaybook},
-		{pattern: "POST /api/playbooks/{name}/run", action: ActionPlaybooks, handle: s.runPlaybook},
+		{pattern: "POST /api/playbooks/{name}/run", action: ActionPlaybooks, tokenScope: store.ScopeTriggerPlaybook, handle: s.runPlaybook},
 
 		{pattern: "GET /api/ansible", action: ActionView, handle: s.ansibleInfo},
 		{pattern: "GET /api/ansible/export", action: ActionSettings, handle: s.exportAnsibleBundle},
@@ -366,15 +394,44 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/settings/guardrail-rules/{id}/delete", action: ActionSettings, handle: s.deleteGuardrailRule},
 		{pattern: "GET /api/settings/snapshots", action: ActionSettings, handle: s.getSnapshotSettings},
 		{pattern: "POST /api/settings/snapshots", action: ActionSettings, handle: s.saveSnapshotSettings},
+		{pattern: "GET /api/settings/telegram", action: ActionSettings, handle: s.getTelegramSettings},
+		{pattern: "PUT /api/settings/telegram", action: ActionSettings, handle: s.saveTelegramSettings},
+		{pattern: "DELETE /api/settings/telegram", action: ActionSettings, handle: s.deleteTelegramSettings},
+		{pattern: "POST /api/settings/telegram/test", action: ActionSettings, handle: s.testTelegramSettings},
+		{pattern: "GET /api/settings/r2", action: ActionSettings, handle: s.getR2Settings},
+		{pattern: "PUT /api/settings/r2", action: ActionSettings, handle: s.saveR2Settings},
+		{pattern: "DELETE /api/settings/r2", action: ActionSettings, handle: s.deleteR2Settings},
+		{pattern: "POST /api/settings/r2/test", action: ActionSettings, handle: s.testR2Settings},
+		{pattern: "POST /api/settings/r2/migrate", action: ActionSettings, handle: s.migrateStateToR2},
+		{pattern: "GET /api/backup/list", action: ActionSettings, handle: s.listR2Backups},
+		{pattern: "POST /api/backup/run", action: ActionSettings, handle: s.runOffsiteBackup},
+		{pattern: "GET /api/git/sync", action: ActionSettings, handle: s.getGitSync},
+		{pattern: "POST /api/git/sync", action: ActionSettings, tokenScope: store.ScopeTriggerGitSync, handle: s.syncGitNow},
+		{pattern: "PUT /api/git/sync", action: ActionSettings, handle: s.saveGitSync},
+		{pattern: "DELETE /api/git/sync", action: ActionSettings, handle: s.deleteGitSync},
+		{pattern: "POST /api/git/sync/now", action: ActionSettings, tokenScope: store.ScopeTriggerGitSync, handle: s.syncGitNow},
+		{pattern: "GET /api/git/sources", action: ActionSettings, handle: s.listGitSources},
+		{pattern: "POST /api/git/sources", action: ActionSettings, handle: s.createGitSource},
+		{pattern: "POST /api/git/sources/{id}/delete", action: ActionSettings, handle: s.deleteGitSource},
+		{pattern: "POST /api/git/sources/{id}/sync", action: ActionSettings, tokenScope: store.ScopeTriggerGitSync, handle: s.syncGitSource},
+		{pattern: "POST /api/drift/snooze", action: ActionOperate, handle: s.snoozeDrift},
+		{pattern: "DELETE /api/drift/snooze", action: ActionOperate, handle: s.unsnoozeDrift},
 		{pattern: "GET /api/topology", action: ActionView, handle: s.topology},
 
 		{pattern: "GET /api/users", action: ActionManageUsers, handle: s.listUsers},
 		{pattern: "POST /api/users", action: ActionManageUsers, handle: s.createUser},
 		{pattern: "POST /api/users/{id}/role", action: ActionManageUsers, handle: s.setUserRole},
+		{pattern: "GET /api/users/{id}/group-roles", action: ActionManageUsers, handle: s.getUserGroupRoles},
+		{pattern: "POST /api/users/{id}/group-roles", action: ActionManageUsers, handle: s.setUserGroupRoles},
 		{pattern: "POST /api/users/{id}/password", action: ActionManageUsers, handle: s.resetUserPassword},
 		{pattern: "POST /api/users/{id}/totp-reset", action: ActionManageUsers, handle: s.resetUserTOTP},
 		{pattern: "POST /api/users/{id}/disable", action: ActionManageUsers, handle: s.disableUser},
 		{pattern: "POST /api/users/{id}/enable", action: ActionManageUsers, handle: s.enableUser},
+
+		{pattern: "GET /api/tokens", action: ActionManageUsers, handle: s.listTokens},
+		{pattern: "POST /api/tokens", action: ActionManageUsers, handle: s.createToken},
+		{pattern: "POST /api/tokens/{id}/revoke", action: ActionManageUsers, handle: s.revokeToken},
+		{pattern: "DELETE /api/tokens/{id}", action: ActionManageUsers, handle: s.deleteToken},
 
 		// Everything else under /api: a person who is not logged in gets the same
 		// 401 as for a real route (nothing about the API is learned without a
@@ -390,19 +447,48 @@ func (s *Server) Routes(mux *http.ServeMux) {
 		case rt.public:
 			mux.HandleFunc(rt.pattern, s.login)
 		default:
-			mux.HandleFunc(rt.pattern, s.api(rt.action, rt.handle))
+			mux.HandleFunc(rt.pattern, s.api(rt.action, rt.tokenScope, rt.handle))
 		}
 	}
 }
 
 // api wraps every route except login: it finds the person behind the session
-// cookie (401 if there is none), asks can() whether their role allows the
-// action (403 if not), and only then runs the handler. A change from another
-// website is already refused before this, by Secure.
+// cookie or scoped Bearer API token (401 if neither), verifies route tokenScope
+// and user role/group permissions (403 if not), and only then runs the handler.
 //
 // A refusal is written to History, so it can be seen who tried what.
-func (s *Server) api(action Action, h handler) http.HandlerFunc {
+func (s *Server) api(action Action, tokenScope string, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if rawTok, ok := bearerTokenFromRequest(r); ok {
+			tok, me, err := store.AuthenticateAPIToken(s.db, rawTok, s.now())
+			if errors.Is(err, store.ErrNotFound) {
+				s.recordCapped(r, store.User{}, "token.refused", store.ResultRefused, "invalid or expired token: "+r.Method+" "+r.URL.Path)
+				writeError(w, http.StatusUnauthorized, "Invalid or expired API token.")
+				return
+			}
+			if err != nil {
+				serverError(w, "check the API token", err)
+				return
+			}
+			if tokenScope == "" || !tok.HasScope(tokenScope) {
+				s.record(r, me, "token.refused", tok.Name, store.ResultRefused, "scope mismatch ("+tokenScope+"): "+r.Method+" "+r.URL.Path)
+				writeError(w, http.StatusForbidden, "Your API token is not permitted to access this endpoint.")
+				return
+			}
+			sc, err := s.loadUserScope(me)
+			if err != nil {
+				serverError(w, "check user scope", err)
+				return
+			}
+			if !sc.canAction(me, action) {
+				s.record(r, me, string(action), tok.Name, store.ResultRefused, r.Method+" "+r.URL.Path)
+				writeError(w, http.StatusForbidden, "Your role is not allowed to do that.")
+				return
+			}
+			h(w, r, me)
+			return
+		}
+
 		me, err := s.sessionUser(r)
 		if errors.Is(err, store.ErrNotFound) {
 			s.recordCapped(r, store.User{}, "unauthenticated", store.ResultRefused, r.Method+" "+r.URL.Path)
@@ -413,7 +499,12 @@ func (s *Server) api(action Action, h handler) http.HandlerFunc {
 			serverError(w, "check the session", err)
 			return
 		}
-		if !can(me, action) {
+		sc, err := s.loadUserScope(me)
+		if err != nil {
+			serverError(w, "check user scope", err)
+			return
+		}
+		if !sc.canAction(me, action) {
 			s.record(r, me, string(action), "", store.ResultRefused, r.Method+" "+r.URL.Path)
 			writeError(w, http.StatusForbidden, "Your role is not allowed to do that.")
 			return
@@ -452,6 +543,9 @@ func (s *Server) recordFrom(ip string, who store.User, action, target, result, d
 	})
 	if err != nil {
 		slog.Error("write history", "err", err)
+	}
+	if result == store.ResultOK && gitOpsAutoPushActions[action] {
+		s.maybeQueueGitOpsMirror(action + " " + target)
 	}
 }
 

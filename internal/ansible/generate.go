@@ -31,9 +31,39 @@ type Host struct {
 	Address       string
 	Port          int
 	User          string
+	JumpHost      string
+	JumpUser      string
+	JumpPort      int
 	Vars          []Var
 	EncryptedVars map[string]string // key -> !vault ciphertext for host_vars/<name>.yml
 	EncryptedKeys []string          // redacted key names for portable export
+}
+
+// ProxyJumpSpec validates optional bastion settings and returns an OpenSSH
+// ProxyJump target ([user@]host[:port]), or "" when jumpHost is empty.
+func ProxyJumpSpec(jumpHost, jumpUser string, jumpPort int) (string, error) {
+	jh := strings.TrimSpace(jumpHost)
+	if jh == "" {
+		return "", nil
+	}
+	if !addrRe.MatchString(jh) {
+		return "", fmt.Errorf("jump host %q is invalid", jh)
+	}
+	ju := strings.TrimSpace(jumpUser)
+	if ju != "" && !userRe.MatchString(ju) {
+		return "", fmt.Errorf("jump user %q is invalid", ju)
+	}
+	if jumpPort < 0 || jumpPort > 65535 {
+		return "", fmt.Errorf("jump port %d is invalid", jumpPort)
+	}
+	spec := jh
+	if ju != "" {
+		spec = ju + "@" + spec
+	}
+	if jumpPort > 0 && jumpPort != 22 {
+		spec = fmt.Sprintf("%s:%d", spec, jumpPort)
+	}
+	return spec, nil
 }
 
 type Group struct {
@@ -259,7 +289,15 @@ become_method = sudo
 		if err := checkScopedVars(h.Vars, h.EncryptedVars); err != nil {
 			return nil, fmt.Errorf("The host %q has an invalid variable: %w", h.Name, err)
 		}
-		fmt.Fprintf(&inv, "%s ansible_host=%s ansible_port=%d ansible_user=%s\n", h.Name, h.Address, h.Port, h.User)
+		jumpSpec, err := ProxyJumpSpec(h.JumpHost, h.JumpUser, h.JumpPort)
+		if err != nil {
+			return nil, fmt.Errorf("The host %q has an invalid jump host: %w", h.Name, err)
+		}
+		if jumpSpec != "" {
+			fmt.Fprintf(&inv, "%s ansible_host=%s ansible_port=%d ansible_user=%s ansible_ssh_common_args='-o ProxyJump=%s'\n", h.Name, h.Address, h.Port, h.User, jumpSpec)
+		} else {
+			fmt.Fprintf(&inv, "%s ansible_host=%s ansible_port=%d ansible_user=%s\n", h.Name, h.Address, h.Port, h.User)
+		}
 		if text := renderHostVars(in.Plans[h.Name], h.Vars, h.EncryptedVars, in.Access[h.Name]); text != "" {
 			files["host_vars/"+h.Name+".yml"] = text
 		}

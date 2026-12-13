@@ -16,10 +16,19 @@ var (
 // Group is a named set of hosts: what a profile is given to, and what an Ansible
 // run is aimed at.
 type Group struct {
-	ID        int64   `json:"id"`
-	Name      string  `json:"name"`
-	CreatedAt int64   `json:"created_at"`
-	HostIDs   []int64 `json:"host_ids"`
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	Environment string  `json:"environment"`
+	Notes       string  `json:"notes"`
+	CreatedAt   int64   `json:"created_at"`
+	HostIDs     []int64 `json:"host_ids"`
+}
+
+func (g Group) EffectiveEnvironment() string {
+	if g.Environment == "" {
+		return EnvProd
+	}
+	return g.Environment
 }
 
 // Var is one plain variable of a group or a host.
@@ -29,6 +38,17 @@ type Var struct {
 }
 
 func CreateGroup(db *sql.DB, name string, now time.Time) (Group, error) {
+	return CreateGroupWithMeta(db, name, EnvProd, "", now)
+}
+
+func CreateGroupWithMeta(db *sql.DB, name, environment, notes string, now time.Time) (Group, error) {
+	env := environment
+	if env == "" {
+		env = EnvProd
+	}
+	if !ValidEnvironment(env) {
+		return Group{}, ErrInvalidEnvironment
+	}
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM hosts WHERE name = ?`, name).Scan(&n); err != nil {
 		return Group{}, fmt.Errorf("check the group name: %w", err)
@@ -42,7 +62,7 @@ func CreateGroup(db *sql.DB, name string, now time.Time) (Group, error) {
 	if n > 0 {
 		return Group{}, ErrNameIsMachine
 	}
-	res, err := db.Exec(`INSERT INTO groups (name, created_at) VALUES (?, ?)`, name, now.Unix())
+	res, err := db.Exec(`INSERT INTO groups (name, environment, notes, created_at) VALUES (?, ?, ?, ?)`, name, env, notes, now.Unix())
 	if isUniqueViolation(err) {
 		return Group{}, ErrGroupNameTaken
 	}
@@ -53,12 +73,12 @@ func CreateGroup(db *sql.DB, name string, now time.Time) (Group, error) {
 	if err != nil {
 		return Group{}, fmt.Errorf("read the new group's id: %w", err)
 	}
-	return Group{ID: id, Name: name, CreatedAt: now.Unix(), HostIDs: []int64{}}, nil
+	return Group{ID: id, Name: name, Environment: env, Notes: notes, CreatedAt: now.Unix(), HostIDs: []int64{}}, nil
 }
 
 // ListGroups returns every group with the ids of its hosts, by name.
 func ListGroups(db *sql.DB) ([]Group, error) {
-	rows, err := db.Query(`SELECT id, name, created_at FROM groups ORDER BY name`)
+	rows, err := db.Query(`SELECT id, name, environment, notes, created_at FROM groups ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list groups: %w", err)
 	}
@@ -66,7 +86,7 @@ func ListGroups(db *sql.DB) ([]Group, error) {
 	byID := map[int64]int{}
 	for rows.Next() {
 		var g Group
-		if err := rows.Scan(&g.ID, &g.Name, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Environment, &g.Notes, &g.CreatedAt); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read a group: %w", err)
 		}
@@ -130,6 +150,21 @@ func RenameGroup(db *sql.DB, id int64, name string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("rename the group: %w", err)
+	}
+	return expectRow(res)
+}
+
+func UpdateGroupMeta(db *sql.DB, id int64, environment, notes string) error {
+	env := environment
+	if env == "" {
+		env = EnvProd
+	}
+	if !ValidEnvironment(env) {
+		return ErrInvalidEnvironment
+	}
+	res, err := db.Exec(`UPDATE groups SET environment = ?, notes = ? WHERE id = ?`, env, notes, id)
+	if err != nil {
+		return fmt.Errorf("update the group: %w", err)
 	}
 	return expectRow(res)
 }

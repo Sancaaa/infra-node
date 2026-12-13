@@ -368,3 +368,107 @@ func ResetTOTP(db *sql.DB, userID int64) error {
 	}
 	return nil
 }
+
+// UserGroupRole grants a non-admin user viewer or operator scope on a specific group.
+type UserGroupRole struct {
+	UserID    int64  `json:"user_id"`
+	GroupID   int64  `json:"group_id"`
+	GroupName string `json:"group_name,omitempty"`
+	Role      string `json:"role"`
+}
+
+var ErrInvalidGroupRole = errors.New("Group role must be viewer or operator.")
+
+func ValidGroupRole(role string) bool {
+	return role == RoleViewer || role == RoleOperator
+}
+
+// ListUserGroupRoles returns the group-scoped roles assigned to userID, ordered by group name.
+func ListUserGroupRoles(db *sql.DB, userID int64) ([]UserGroupRole, error) {
+	rows, err := db.Query(`SELECT ugr.user_id, ugr.group_id, g.name, ugr.role
+		FROM user_group_roles ugr
+		JOIN groups g ON g.id = ugr.group_id
+		WHERE ugr.user_id = ?
+		ORDER BY g.name`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user group roles: %w", err)
+	}
+	defer rows.Close()
+	out := []UserGroupRole{}
+	for rows.Next() {
+		var r UserGroupRole
+		if err := rows.Scan(&r.UserID, &r.GroupID, &r.GroupName, &r.Role); err != nil {
+			return nil, fmt.Errorf("read user group role: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AllUserGroupRoles returns all group-scoped roles keyed by user_id.
+func AllUserGroupRoles(db *sql.DB) (map[int64][]UserGroupRole, error) {
+	rows, err := db.Query(`SELECT ugr.user_id, ugr.group_id, g.name, ugr.role
+		FROM user_group_roles ugr
+		JOIN groups g ON g.id = ugr.group_id
+		ORDER BY g.name`)
+	if err != nil {
+		return nil, fmt.Errorf("list all user group roles: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]UserGroupRole{}
+	for rows.Next() {
+		var r UserGroupRole
+		if err := rows.Scan(&r.UserID, &r.GroupID, &r.GroupName, &r.Role); err != nil {
+			return nil, fmt.Errorf("read user group role: %w", err)
+		}
+		out[r.UserID] = append(out[r.UserID], r)
+	}
+	return out, rows.Err()
+}
+
+// SetUserGroupRoles replaces the group-scoped role assignments for userID.
+func SetUserGroupRoles(db *sql.DB, userID int64, roles []UserGroupRole) error {
+	if _, err := GetUser(db, userID); err != nil {
+		return err
+	}
+	seen := map[int64]bool{}
+	clean := make([]UserGroupRole, 0, len(roles))
+	for _, r := range roles {
+		role := strings.ToLower(strings.TrimSpace(r.Role))
+		if !ValidGroupRole(role) {
+			return ErrInvalidGroupRole
+		}
+		if r.GroupID <= 0 {
+			return ErrNotFound
+		}
+		if seen[r.GroupID] {
+			continue
+		}
+		seen[r.GroupID] = true
+		clean = append(clean, UserGroupRole{UserID: userID, GroupID: r.GroupID, Role: role})
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin user group roles: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM user_group_roles WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("clear user group roles: %w", err)
+	}
+	for _, r := range clean {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM groups WHERE id = ?`, r.GroupID).Scan(&n); err != nil {
+			return fmt.Errorf("check group: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT INTO user_group_roles (user_id, group_id, role) VALUES (?, ?, ?)`,
+			userID, r.GroupID, r.Role); err != nil {
+			return fmt.Errorf("insert user group role: %w", err)
+		}
+	}
+	return tx.Commit()
+}

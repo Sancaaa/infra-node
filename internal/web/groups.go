@@ -21,10 +21,12 @@ type groupHost struct {
 }
 
 type groupView struct {
-	ID        int64       `json:"id"`
-	Name      string      `json:"name"`
-	Hosts     []groupHost `json:"hosts"`
-	CreatedAt int64       `json:"created_at"`
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Environment string      `json:"environment"`
+	Notes       string      `json:"notes"`
+	Hosts       []groupHost `json:"hosts"`
+	CreatedAt   int64       `json:"created_at"`
 }
 
 func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -44,7 +46,10 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, me store.Use
 	}
 	views := make([]groupView, len(groups))
 	for i, g := range groups {
-		views[i] = groupView{ID: g.ID, Name: g.Name, CreatedAt: g.CreatedAt, Hosts: []groupHost{}}
+		views[i] = groupView{
+			ID: g.ID, Name: g.Name, Environment: g.EffectiveEnvironment(), Notes: g.Notes,
+			CreatedAt: g.CreatedAt, Hosts: []groupHost{},
+		}
 		for _, id := range g.HostIDs {
 			views[i].Hosts = append(views[i].Hosts, groupHost{ID: id, Name: names[id]})
 		}
@@ -79,7 +84,7 @@ func (s *Server) groupFailed(w http.ResponseWriter, r *http.Request, me store.Us
 		status = http.StatusConflict
 	case errors.Is(err, store.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ansible.ErrBadGroupName), errors.Is(err, ansible.ErrReservedName), errors.Is(err, ansible.ErrBadVarKey), errors.Is(err, ansible.ErrVarValue), errors.As(err, &refused):
+	case errors.Is(err, store.ErrInvalidEnvironment), errors.Is(err, ansible.ErrBadGroupName), errors.Is(err, ansible.ErrReservedName), errors.Is(err, ansible.ErrBadVarKey), errors.Is(err, ansible.ErrVarValue), errors.As(err, &refused):
 		// something the person typed: 400, and the sentence says what
 	default:
 		s.record(r, me, action, target, store.ResultFailed, "an internal error")
@@ -91,7 +96,9 @@ func (s *Server) groupFailed(w http.ResponseWriter, r *http.Request, me store.Us
 
 func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
-		Name string `json:"name"`
+		Name        string `json:"name"`
+		Environment string `json:"environment"`
+		Notes       string `json:"notes"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -102,13 +109,86 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, me store.Us
 		s.groupFailed(w, r, me, "group.create", target, err)
 		return
 	}
-	g, err := store.CreateGroup(s.db, name, time.Now())
+	env, err := store.CheckEnvironment(req.Environment)
 	if err != nil {
 		s.groupFailed(w, r, me, "group.create", target, err)
 		return
 	}
-	s.record(r, me, "group.create", target, store.ResultOK, "")
-	writeJSON(w, http.StatusCreated, groupView{ID: g.ID, Name: g.Name, CreatedAt: g.CreatedAt, Hosts: []groupHost{}})
+	notes := strings.TrimSpace(req.Notes)
+	if len(notes) > 1000 || strings.ContainsRune(notes, 0) {
+		s.failHost(w, r, me, "group.create", target, http.StatusBadRequest, "Notes must be at most 1000 characters with no NUL byte.")
+		return
+	}
+	g, err := store.CreateGroupWithMeta(s.db, name, env, notes, time.Now())
+	if err != nil {
+		s.groupFailed(w, r, me, "group.create", target, err)
+		return
+	}
+	s.record(r, me, "group.create", target, store.ResultOK, env)
+	writeJSON(w, http.StatusCreated, groupView{ID: g.ID, Name: g.Name, Environment: g.EffectiveEnvironment(), Notes: g.Notes, CreatedAt: g.CreatedAt, Hosts: []groupHost{}})
+}
+
+func (s *Server) updateGroup(w http.ResponseWriter, r *http.Request, me store.User) {
+	g, ok := s.loadGroup(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name        string  `json:"name"`
+		Environment string  `json:"environment"`
+		Notes       *string `json:"notes"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	target := "group " + g.Name
+	name := strings.ToLower(strings.TrimSpace(req.Name))
+	if name == "" {
+		name = g.Name
+	}
+	if err := ansible.CheckGroupName(name); err != nil {
+		s.groupFailed(w, r, me, "group.edit", target, err)
+		return
+	}
+	env := g.EffectiveEnvironment()
+	if req.Environment != "" {
+		var err error
+		env, err = store.CheckEnvironment(req.Environment)
+		if err != nil {
+			s.groupFailed(w, r, me, "group.edit", target, err)
+			return
+		}
+	}
+	notes := g.Notes
+	if req.Notes != nil {
+		notes = strings.TrimSpace(*req.Notes)
+		if len(notes) > 1000 || strings.ContainsRune(notes, 0) {
+			s.failHost(w, r, me, "group.edit", target, http.StatusBadRequest, "Notes must be at most 1000 characters with no NUL byte.")
+			return
+		}
+	}
+	if name != g.Name {
+		if err := store.RenameGroup(s.db, g.ID, name); err != nil {
+			s.groupFailed(w, r, me, "group.edit", target, err)
+			return
+		}
+	}
+	if err := store.UpdateGroupMeta(s.db, g.ID, env, notes); err != nil {
+		s.groupFailed(w, r, me, "group.edit", target, err)
+		return
+	}
+	var changes []string
+	if name != g.Name {
+		changes = append(changes, g.Name+" → "+name)
+	}
+	if env != g.EffectiveEnvironment() {
+		changes = append(changes, "env "+g.EffectiveEnvironment()+" → "+env)
+	}
+	if notes != g.Notes {
+		changes = append(changes, "notes updated")
+	}
+	s.record(r, me, "group.edit", target, store.ResultOK, strings.Join(changes, "; "))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) renameGroup(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -333,6 +413,9 @@ func (s *Server) groupVars(w http.ResponseWriter, r *http.Request, me store.User
 	if !ok {
 		return
 	}
+	if !s.requireGroupScope(w, r, me, g.ID, ActionOperate) {
+		return
+	}
 	vars, err := store.GroupVaultVars(s.db, g.ID)
 	if err != nil {
 		serverError(w, "read the variables", err)
@@ -381,6 +464,9 @@ func (s *Server) setGroupVars(w http.ResponseWriter, r *http.Request, me store.U
 func (s *Server) hostVars(w http.ResponseWriter, r *http.Request, me store.User) {
 	h, ok := s.loadHost(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireHostScope(w, r, me, h.ID, ActionOperate) {
 		return
 	}
 	vars, err := store.HostVaultVars(s.db, h.ID)

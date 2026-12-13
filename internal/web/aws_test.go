@@ -540,6 +540,7 @@ func TestStage12AWSProvisioningLifecycleAndGuardrails(t *testing.T) {
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{
 		"plan_id":               spWrap.Plan.ID,
 		"acknowledged_warnings": spWrap.Guardrails.Items,
+		"confirm_target":        "aws-s3-stack",
 	}), http.StatusOK)
 
 	// Cannot delete AWS target while EC2 or Custom Stack exist.
@@ -551,6 +552,7 @@ func TestStage12AWSProvisioningLifecycleAndGuardrails(t *testing.T) {
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{
 		"plan_id":               spWrap.Plan.ID,
 		"acknowledged_warnings": spWrap.Guardrails.Items,
+		"confirm_target":        "aws-s3-stack",
 	}), http.StatusOK)
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/delete", admin, map[string]any{}), http.StatusNoContent)
 

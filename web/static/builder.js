@@ -56,6 +56,45 @@ function defaultParamsFor(def) {
   return params;
 }
 
+const SNIPPET_DEFAULTS = {
+  apt_packages: { packages: ['curl'], state: 'present', update_cache: true },
+  copy_file: { dest: '/etc/myapp/config.conf', content: 'key=value\n', owner: 'root', group: 'root', mode: '0644' },
+  systemd_service: { name: 'nginx', state: 'started', enabled: true, daemon_reload: false },
+  ufw_rule: { port: '443', proto: 'tcp', rule: 'allow', from_ip: 'any' },
+  docker_compose: { project_dir: '/opt/app', compose_yaml: 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n', pull: true, state: 'up' },
+  cron_job: { job_name: 'nightly-job', user: 'root', minute: '0', hour: '2', day: '*', month: '*', weekday: '*', job: '/usr/local/bin/job.sh', state: 'present' },
+  controlled_shell: { cmd: 'sysctl --system', changed_when: 'false' },
+  http_healthcheck: { url: 'http://127.0.0.1:8080/healthz', method: 'GET', status_code: '200', retries: '10', delay: '3', timeout: '10', validate_certs: true },
+  file_path: { path: '/var/lib/myapp', state: 'directory', owner: 'root', group: 'root', mode: '0755' },
+  line_in_file: { path: '/etc/hosts', regexp: '^127\\.0\\.1\\.1', line: '127.0.1.1 app.internal', state: 'present', backup: true },
+  download_file: { url: 'https://example.com/archive.tar.gz', dest: '/opt/archive.tar.gz', checksum: 'sha256:0000000000000000000000000000000000000000000000000000000000000000', owner: 'root', group: 'root', mode: '0644' },
+};
+
+async function buildTaskSnippetYAML(taskType) {
+  const catalog = await getPlaybookCatalog();
+  const def = catalog.find((t) => t.type === taskType);
+  if (!def) return null;
+  const params = { ...defaultParamsFor(def), ...(SNIPPET_DEFAULTS[taskType] || {}) };
+  const r = await api('POST', '/api/playbooks/render', {
+    builder: {
+      version: 2,
+      hosts: 'all',
+      become: true,
+      tasks: [{ type: taskType, params }],
+    },
+  });
+  if (!r.ok || !r.data || !r.data.yaml) return null;
+  const lines = r.data.yaml.split('\n');
+  const start = lines.findIndex((l) => l.trim() === 'tasks:');
+  if (start < 0) return r.data.yaml;
+  const out = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^\s{2}handlers:\s*$/.test(lines[i])) break;
+    out.push(lines[i]);
+  }
+  return out.join('\n').replace(/\s+$/, '') + '\n';
+}
+
 function insertAtCursor(textarea, text) {
   const start = textarea.selectionStart ?? textarea.value.length;
   const end = textarea.selectionEnd ?? textarea.value.length;
@@ -84,12 +123,15 @@ async function playbookBuilderDialog(name) {
     : [];
   const byType = new Map(catalog.map((t) => [t.type, t]));
 
-  // Initial state: parsed builder_json when editing, or one starter task when creating.
+  // Initial state: parsed builder_json when editing (supports v1 & v2), or one starter task when creating.
   const state = {
-    version: 1,
+    version: 2,
     description: '',
     hosts: 'all',
     become: true,
+    serial: '',
+    max_fail_percentage: '',
+    gather_facts: true,
     tasks: [],
   };
   let initialContent = '';
@@ -101,6 +143,11 @@ async function playbookBuilderDialog(name) {
         state.description = parsed.description || '';
         state.hosts = parsed.hosts || 'all';
         state.become = parsed.become !== false;
+        state.serial = parsed.serial || '';
+        state.max_fail_percentage = parsed.max_fail_percentage !== undefined && parsed.max_fail_percentage !== null
+          ? String(parsed.max_fail_percentage)
+          : '';
+        state.gather_facts = parsed.gather_facts !== false;
         state.tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
       } catch (e) {
         infoDialog('Edit ' + name, notice('Saved builder definition could not be parsed. Opening raw YAML editor instead.'));
@@ -125,6 +172,13 @@ async function playbookBuilderDialog(name) {
     type: 'text', value: state.hosts, autocapitalize: 'none', spellcheck: 'false', placeholder: 'all',
   });
   const becomeBox = h('input', { type: 'checkbox', checked: state.become });
+  const serialBox = input({
+    type: 'text', value: state.serial, autocapitalize: 'none', spellcheck: 'false', placeholder: 'e.g. 1 or 25%',
+  });
+  const maxFailBox = input({
+    type: 'number', value: state.max_fail_percentage, min: '0', max: '100', placeholder: 'e.g. 0 (abort on first failure)',
+  });
+  const gatherFactsBox = h('input', { type: 'checkbox', checked: state.gather_facts });
 
   const tasksWrap = h('div', { class: 'builder-tasks' });
   const previewStatus = h('div', { class: 'builder-status' });
@@ -135,14 +189,22 @@ async function playbookBuilderDialog(name) {
   let renderTimer = null;
 
   function buildPayload() {
+    const maxFailRaw = maxFailBox.value.trim();
     return {
-      version: 1,
+      version: 2,
       description: descBox.value.trim(),
       hosts: hostsBox.value.trim() || 'all',
       become: becomeBox.checked,
+      serial: serialBox.value.trim() || undefined,
+      max_fail_percentage: maxFailRaw !== '' ? Number(maxFailRaw) : undefined,
+      gather_facts: gatherFactsBox.checked,
       tasks: state.tasks.map((t) => ({
         type: t.type,
         name: (t.name || '').trim(),
+        tags: Array.isArray(t.tags) && t.tags.length > 0 ? t.tags : undefined,
+        when: (t.when || '').trim() || undefined,
+        become_user: (t.become_user || '').trim() || undefined,
+        ignore_errors: Boolean(t.ignore_errors) || undefined,
         params: { ...(t.params || {}) },
       })),
     };
@@ -195,6 +257,9 @@ async function playbookBuilderDialog(name) {
   descBox.addEventListener('input', schedulePreview);
   hostsBox.addEventListener('input', schedulePreview);
   becomeBox.addEventListener('change', schedulePreview);
+  serialBox.addEventListener('input', schedulePreview);
+  maxFailBox.addEventListener('input', schedulePreview);
+  gatherFactsBox.addEventListener('change', schedulePreview);
 
   function renderFieldControl(task, f) {
     const val = task.params[f.key] !== undefined ? task.params[f.key] : f.default;
@@ -299,6 +364,60 @@ async function playbookBuilderDialog(name) {
         schedulePreview();
       });
 
+      const tagsBox = input({
+        type: 'text',
+        value: Array.isArray(task.tags) ? task.tags.join(', ') : '',
+        autocapitalize: 'none',
+        spellcheck: 'false',
+        placeholder: 'web, config',
+      });
+      tagsBox.addEventListener('input', () => {
+        task.tags = tagsBox.value.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+        schedulePreview();
+      });
+      const whenBox = input({
+        type: 'text',
+        value: task.when || '',
+        autocapitalize: 'none',
+        spellcheck: 'false',
+        placeholder: "ansible_distribution == 'Ubuntu'",
+      });
+      whenBox.addEventListener('input', () => {
+        task.when = whenBox.value;
+        schedulePreview();
+      });
+      const becomeUserBox = input({
+        type: 'text',
+        value: task.become_user || '',
+        autocapitalize: 'none',
+        spellcheck: 'false',
+        placeholder: 'postgres or www-data',
+      });
+      becomeUserBox.addEventListener('input', () => {
+        task.become_user = becomeUserBox.value;
+        schedulePreview();
+      });
+      const ignoreErrorsBox = h('input', { type: 'checkbox', checked: Boolean(task.ignore_errors) });
+      ignoreErrorsBox.addEventListener('change', () => {
+        task.ignore_errors = ignoreErrorsBox.checked;
+        schedulePreview();
+      });
+
+      const hasAdvanced = Boolean(
+        (Array.isArray(task.tags) && task.tags.length > 0) ||
+        (task.when && task.when.trim()) ||
+        (task.become_user && task.become_user.trim()) ||
+        task.ignore_errors
+      );
+      const advancedBox = h('details', { class: 'builder-advanced', open: hasAdvanced ? '' : null },
+        h('summary', {}, 'Advanced task options (tags, when, become_user, ignore_errors)'),
+        h('div', { class: 'row' },
+          field('Tags (comma-separated)', tagsBox),
+          field('Run condition (when)', whenBox)),
+        h('div', { class: 'row' },
+          field('Run as user (become_user)', becomeUserBox),
+          check(ignoreErrorsBox, 'Continue playbook on error (ignore_errors: true)')));
+
       return h('div', { class: 'builder-card' },
         h('div', { class: 'builder-card-head' },
           h('div', {},
@@ -307,7 +426,8 @@ async function playbookBuilderDialog(name) {
           h('div', { class: 'builder-card-actions' }, upBtn, downBtn, delBtn)),
         def && def.description ? h('div', { class: 'sub builder-card-desc' }, def.description) : null,
         field('Step name (optional)', taskNameBox),
-        ...(def ? def.fields.map((f) => renderFieldControl(task, f)) : [notice('Unknown task type: ' + task.type)]));
+        ...(def ? def.fields.map((f) => renderFieldControl(task, f)) : [notice('Unknown task type: ' + task.type)]),
+        advancedBox);
     }));
     schedulePreview();
   }
@@ -342,7 +462,12 @@ async function playbookBuilderDialog(name) {
         field('Name', nameBox, 'Lowercase letters, digits, dash and underscore.'),
         field('Target hosts', hostsBox, 'Usually "all" (narrowed to a group or host when run).')),
       field('Playbook description', descBox),
-      check(becomeBox, 'Run tasks with sudo (become: true)'),
+      h('div', { class: 'row' },
+        field('Serial batch size (optional)', serialBox, 'Roll out 1 host or percentage at a time (for example 1 or 25%).'),
+        field('Max fail percentage (optional)', maxFailBox, 'Abort play if failures exceed this % (0 = abort immediately).')),
+      h('div', { class: 'bp-checks-inline' },
+        check(becomeBox, 'Run tasks with sudo (become: true)'),
+        check(gatherFactsBox, 'Gather host facts (gather_facts)')),
       h('div', { class: 'review-head' },
         h('h3', {}, 'Tasks (executed in order)'),
         detachBtn),

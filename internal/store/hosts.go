@@ -9,9 +9,31 @@ import (
 )
 
 var (
-	ErrHostNameTaken    = errors.New("Another host already has that name.")
-	ErrHostAddressTaken = errors.New("Another host already has that address and port.")
+	ErrHostNameTaken      = errors.New("Another host already has that name.")
+	ErrHostAddressTaken   = errors.New("Another host already has that address and port.")
+	ErrInvalidEnvironment = errors.New("Environment must be dev, staging, or prod.")
 )
+
+const (
+	EnvDev     = "dev"
+	EnvStaging = "staging"
+	EnvProd    = "prod"
+)
+
+func ValidEnvironment(env string) bool {
+	return env == EnvDev || env == EnvStaging || env == EnvProd
+}
+
+func CheckEnvironment(env string) (string, error) {
+	e := strings.ToLower(strings.TrimSpace(env))
+	if e == "" {
+		return EnvProd, nil
+	}
+	if !ValidEnvironment(e) {
+		return "", ErrInvalidEnvironment
+	}
+	return e, nil
+}
 
 // Host is a machine the dashboard manages. There is no password in it: see
 // migration 5.
@@ -36,10 +58,23 @@ type Host struct {
 	HealthJSON       string `json:"-"` // the page gets it as "health", parsed
 	HealthAt         int64  `json:"health_at"`
 	LastSeen         int64  `json:"last_seen"` // the last time the host answered
+	Environment      string `json:"environment"`
+	Notes            string `json:"notes"`
+	JumpHost         string `json:"jump_host"`
+	JumpUser         string `json:"jump_user"`
+	JumpPort         int    `json:"jump_port"`
+}
+
+func (h Host) EffectiveEnvironment() string {
+	if h.Environment == "" {
+		return EnvProd
+	}
+	return h.Environment
 }
 
 const hostColumns = `id, name, address, port, username, sudo_ok, sudoers_installed, status, status_detail, status_at,
-	host_key_fp, presented_fp, facts, facts_at, created_at, health, health_at, last_seen`
+	host_key_fp, presented_fp, facts, facts_at, created_at, health, health_at, last_seen,
+	environment, notes, jump_host, jump_user, jump_port`
 
 type hostScanner interface{ Scan(dest ...any) error }
 
@@ -47,7 +82,8 @@ func scanHost(row hostScanner) (Host, error) {
 	var h Host
 	var sudo, installed int
 	err := row.Scan(&h.ID, &h.Name, &h.Address, &h.Port, &h.User, &sudo, &installed, &h.Status, &h.StatusDetail, &h.StatusAt,
-		&h.HostKeyFP, &h.PresentedFP, &h.FactsJSON, &h.FactsAt, &h.CreatedAt, &h.HealthJSON, &h.HealthAt, &h.LastSeen)
+		&h.HostKeyFP, &h.PresentedFP, &h.FactsJSON, &h.FactsAt, &h.CreatedAt, &h.HealthJSON, &h.HealthAt, &h.LastSeen,
+		&h.Environment, &h.Notes, &h.JumpHost, &h.JumpUser, &h.JumpPort)
 	h.SudoOK, h.SudoersInstalled = sudo == 1, installed == 1
 	return h, err
 }
@@ -95,11 +131,21 @@ func HostConflict(db *sql.DB, name, address string, port int, exceptID int64) er
 
 // CreateHost saves a new host. ID and CreatedAt are set.
 func CreateHost(db *sql.DB, h Host, now time.Time) (Host, error) {
+	env := h.EffectiveEnvironment()
+	if !ValidEnvironment(env) {
+		return Host{}, ErrInvalidEnvironment
+	}
+	jumpPort := h.JumpPort
+	if jumpPort <= 0 {
+		jumpPort = 22
+	}
 	res, err := db.Exec(`INSERT INTO hosts (name, address, port, username, sudo_ok, sudoers_installed, status, status_detail, status_at,
-			host_key_fp, presented_fp, facts, facts_at, created_at, health, health_at, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			host_key_fp, presented_fp, facts, facts_at, created_at, health, health_at, last_seen,
+			environment, notes, jump_host, jump_user, jump_port)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		h.Name, h.Address, h.Port, h.User, b2i(h.SudoOK), b2i(h.SudoersInstalled), h.Status, h.StatusDetail, h.StatusAt,
-		h.HostKeyFP, h.PresentedFP, h.FactsJSON, h.FactsAt, now.Unix(), h.HealthJSON, h.HealthAt, h.LastSeen)
+		h.HostKeyFP, h.PresentedFP, h.FactsJSON, h.FactsAt, now.Unix(), h.HealthJSON, h.HealthAt, h.LastSeen,
+		env, h.Notes, h.JumpHost, h.JumpUser, jumpPort)
 	if err != nil {
 		// Two requests adding the same host at the same moment get past
 		// HostConflict together; the UNIQUE constraints decide.
@@ -114,6 +160,8 @@ func CreateHost(db *sql.DB, h Host, now time.Time) (Host, error) {
 	if h.ID, err = res.LastInsertId(); err != nil {
 		return Host{}, fmt.Errorf("read the new host's id: %w", err)
 	}
+	h.Environment = env
+	h.JumpPort = jumpPort
 	h.CreatedAt = now.Unix()
 	return h, nil
 }
@@ -154,8 +202,18 @@ func ListHosts(db *sql.DB) ([]Host, error) {
 // check of IM3 writes those every minute, and one function that wrote
 // everything would let a check undo an edit made a second earlier.
 func UpdateHostConnection(db *sql.DB, h Host) error {
-	res, err := db.Exec(`UPDATE hosts SET name = ?, address = ?, port = ?, username = ?, sudo_ok = ?, sudoers_installed = ?, host_key_fp = ?
-		WHERE id = ?`, h.Name, h.Address, h.Port, h.User, b2i(h.SudoOK), b2i(h.SudoersInstalled), h.HostKeyFP, h.ID)
+	env := h.EffectiveEnvironment()
+	if !ValidEnvironment(env) {
+		return ErrInvalidEnvironment
+	}
+	jumpPort := h.JumpPort
+	if jumpPort <= 0 {
+		jumpPort = 22
+	}
+	res, err := db.Exec(`UPDATE hosts SET name = ?, address = ?, port = ?, username = ?, sudo_ok = ?, sudoers_installed = ?, host_key_fp = ?,
+		environment = ?, notes = ?, jump_host = ?, jump_user = ?, jump_port = ?
+		WHERE id = ?`, h.Name, h.Address, h.Port, h.User, b2i(h.SudoOK), b2i(h.SudoersInstalled), h.HostKeyFP,
+		env, h.Notes, h.JumpHost, h.JumpUser, jumpPort, h.ID)
 	if err != nil {
 		switch {
 		case isUniqueViolation(err) && strings.Contains(err.Error(), "hosts.name"):

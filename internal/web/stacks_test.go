@@ -202,7 +202,7 @@ func TestStage9CustomStacksLifecycleGuardrailsAndIsolation(t *testing.T) {
 		t.Fatalf("expected applicable stack plan: %s", planRec.Body.String())
 	}
 
-	applyRec := a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{"plan_id": pResp.Plan.ID})
+	applyRec := a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{"plan_id": pResp.Plan.ID, "confirm_target": "lab-pool"})
 	want(t, applyRec, http.StatusOK)
 	if strings.Contains(applyRec.Body.String(), secret) || !strings.Contains(applyRec.Body.String(), `"applied":true`) {
 		t.Fatalf("unexpected stack apply SSE output: %s", applyRec.Body.String())
@@ -246,6 +246,7 @@ func TestStage9CustomStacksLifecycleGuardrailsAndIsolation(t *testing.T) {
 	want(t, a.do("POST", "/api/stacks/"+jsonInt(sid)+"/apply", admin, map[string]any{
 		"plan_id":               dResp.Plan.ID,
 		"acknowledged_warnings": dResp.Guardrails.Items,
+		"confirm_target":        "lab-pool",
 	}), http.StatusOK)
 
 	// Backups exist (created before destroy apply).

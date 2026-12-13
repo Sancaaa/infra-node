@@ -477,9 +477,82 @@ const view = document.getElementById('view');
 const nav = document.getElementById('nav');
 let me = null; // the person who is logged in, from /api/me
 
-// Called by the kit's showLogin: nothing in infra-node runs on a timer while
-// somebody is logged in, so there is nothing to stop.
-function leaveApp() {}
+// Active runs polling timer (cleared on logout in leaveApp).
+let runsTimer = null;
+let lastActiveRuns = { max_concurrent: 3, running: 0, waiting: 0, runs: [] };
+
+function leaveApp() {
+  if (runsTimer) {
+    clearInterval(runsTimer);
+    runsTimer = null;
+  }
+  lastActiveRuns = { max_concurrent: 3, running: 0, waiting: 0, runs: [] };
+  const bar = document.getElementById('topbar');
+  const wrap = document.getElementById('active-runs-wrap');
+  if (bar) bar.hidden = true;
+  if (wrap) wrap.replaceChildren();
+}
+
+function renderActiveRunsPill() {
+  const bar = document.getElementById('topbar');
+  const wrap = document.getElementById('active-runs-wrap');
+  if (!bar || !wrap) return;
+  if (!me) {
+    bar.hidden = true;
+    wrap.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const rCount = lastActiveRuns.running || 0;
+  const wCount = lastActiveRuns.waiting || 0;
+  const maxC = lastActiveRuns.max_concurrent || 3;
+  const busy = rCount > 0 || wCount > 0;
+  const label = busy
+    ? rCount + '/' + maxC + ' running' + (wCount > 0 ? ' · ' + wCount + ' waiting' : '')
+    : 'Idle (0/' + maxC + ' runs)';
+  const pill = h('button', {
+    class: busy ? 'active-runs-pill busy' : 'active-runs-pill',
+    type: 'button',
+    title: 'Active and queued Ansible / Terraform runs',
+  }, dot(busy ? 'warn' : 'ok'), h('span', {}, label));
+  pill.addEventListener('click', activeRunsDialog);
+  const cmdTrigger = h('button', {
+    class: 'cmd-palette-trigger',
+    type: 'button',
+    title: 'Command Palette — jump to any host, group, stack, playbook, or action',
+  }, h('span', {}, 'Jump…'), h('kbd', { class: 'cmd-palette-kbd' }, 'Ctrl+K'));
+  cmdTrigger.addEventListener('click', () => openCommandPalette());
+  wrap.replaceChildren(cmdTrigger, pill);
+}
+
+async function refreshActiveRuns() {
+  if (!me) return;
+  const r = await api('GET', '/api/runs/active');
+  if (!r.ok || !me) return;
+  lastActiveRuns = r.data || { max_concurrent: 3, running: 0, waiting: 0, runs: [] };
+  renderActiveRunsPill();
+}
+
+function activeRunsDialog() {
+  const runs = Array.isArray(lastActiveRuns.runs) ? lastActiveRuns.runs : [];
+  openDialog({
+    title: 'Active & Queued Runs (' + (lastActiveRuns.running || 0) + ' / ' + (lastActiveRuns.max_concurrent || 3) + ' slots)',
+    submitLabel: '',
+    wide: true,
+    body: [
+      runs.length === 0
+        ? h('p', { class: 'sub' }, 'No Ansible or Terraform runs are currently active or waiting.')
+        : h('table', {},
+          h('thead', {}, h('tr', {}, th('Kind'), th('Target'), th('User'), th('Status'), th('Started'))),
+          h('tbody', {}, runs.map((x) => h('tr', {},
+            h('td', { class: 'mono' }, x.kind),
+            h('td', { class: 'name' }, x.target || '—'),
+            h('td', {}, x.user || '—'),
+            h('td', {}, dot(x.status === 'running' ? 'ok' : 'warn'), x.status),
+            h('td', { class: 'num sub' }, x.started_at ? ago(x.started_at) : '—'))))),
+    ],
+  });
+}
 
 // kit:begin server-line — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
 // Copied from headnode web/app.js on 2026-12-04 (OD-33).
@@ -645,7 +718,54 @@ function check(control, label) {
 }
 
 function isAdmin() { return me.role === 'admin'; }
-function canOperate() { return me.role === 'operator' || me.role === 'admin'; }
+function hasGroupScopes() { return Array.isArray(me.group_roles) && me.group_roles.length > 0; }
+function canOperate() {
+  if (isAdmin()) return true;
+  if (hasGroupScopes()) return me.group_roles.some((r) => r.role === 'operator');
+  return me.role === 'operator';
+}
+function canOperateGroup(groupID) {
+  if (isAdmin()) return true;
+  if (hasGroupScopes()) return me.group_roles.some((r) => r.group_id === groupID && r.role === 'operator');
+  return me.role === 'operator';
+}
+function canOperateHost(host) {
+  if (isAdmin()) return true;
+  if (hasGroupScopes()) {
+    const names = host.groups || [];
+    return me.group_roles.some((r) => r.role === 'operator' && names.includes(r.group_name));
+  }
+  return me.role === 'operator';
+}
+
+function envBadge(env) {
+  const e = env === 'dev' || env === 'staging' || env === 'prod' ? env : 'prod';
+  return h('span', { class: 'env-badge env-' + e, title: 'Environment: ' + e }, e.toUpperCase());
+}
+
+function envSelect(value) {
+  const cur = value === 'dev' || value === 'staging' || value === 'prod' ? value : 'prod';
+  return h('select', { class: 'input' },
+    ['dev', 'staging', 'prod'].map((e) => h('option', { value: e, selected: cur === e }, e)));
+}
+
+function typedConfirmControl(targetName, badgeText, onChange) {
+  const expected = String(targetName || '').trim();
+  const boxInput = input({
+    type: 'text',
+    autocapitalize: 'none',
+    spellcheck: 'false',
+    autocomplete: 'off',
+    placeholder: expected,
+  });
+  const isValid = () => boxInput.value.trim() === expected;
+  if (onChange) boxInput.addEventListener('input', () => onChange(isValid()));
+  const node = h('div', { class: 'confirm-box' },
+    h('div', { class: 'confirm-badge' }, badgeText || 'PRODUCTION GUARDRAIL'),
+    h('p', {}, 'Type ', h('strong', { class: 'mono' }, expected), ' to confirm this change.'),
+    field('Confirm target name', boxInput));
+  return { node, input: boxInput, isValid, value: () => boxInput.value.trim() };
+}
 
 const STATUS = {
   online: { dot: 'ok', text: 'Online' },
@@ -792,10 +912,13 @@ function hostRow(host) {
   }
 
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
+  const opHost = canOperateHost(host);
   return h('tr', {},
     h('td', { class: 'name' }, button(host.name, 'link-button host-name-btn', () => detailsDialog(host)),
+      envBadge(host.environment),
       facts && facts.pve_version ? h('span', { class: 'tag bp-kind', title: 'Detected Proxmox VE hypervisor node' }, 'Proxmox VE ' + facts.pve_version) : null,
       host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
+      host.jump_host ? h('span', { class: 'tag', title: 'Jump host: ' + host.jump_host }, 'via ' + host.jump_host) : null,
       host.sudo_ok ? null : h('span', { class: 'tag tag-warn', title: 'sudo asks for a password, so this host can be looked at but not configured' }, 'no sudo')),
     h('td', {}, host.address + (host.port === 22 ? '' : ':' + host.port), h('div', { class: 'sub' }, 'as ' + host.user)),
     h('td', { class: 'col-hide' }, (host.groups || []).length ? host.groups.map((g) => h('span', { class: 'tag' }, g)) : h('span', { class: 'sub' }, '—')),
@@ -812,24 +935,24 @@ function hostRow(host) {
     h('td', { class: 'col-act' }, groupedMenu([
       { label: 'Details', run: () => detailsDialog(host) },
       isAdmin() && host.status === 'key_changed' && { label: 'Trust the new key…', run: () => trustKeyDialog(host) },
-      canOperate() && { label: 'Check now', run: () => checkNow(host) },
-      canOperate() && { label: 'Update packages…', run: () => patchDialog('host ' + host.name, { host_id: host.id }) },
+      opHost && { label: 'Check now', run: () => checkNow(host) },
+      opHost && { label: 'Update packages…', run: () => patchDialog('host ' + host.name, { host_id: host.id }) },
       {
         group: 'Host & Service',
         items: [
-          canOperate() && { label: 'Restart a service…', run: () => restartDialog(host) },
-          canOperate() && { label: 'Service logs…', run: () => logsDialog(host) },
-          canOperate() && { label: 'Reboot…', danger: true, run: () => rebootDialog(host) },
+          opHost && { label: 'Restart a service…', run: () => restartDialog(host) },
+          opHost && { label: 'Service logs…', run: () => logsDialog(host) },
+          opHost && { label: 'Reboot…', danger: true, run: () => rebootDialog(host) },
           isAdmin() && { label: 'Run a command…', run: () => runDialog(host) },
         ],
       },
       {
         group: 'Ansible',
         items: [
-          canOperate() && { label: isAdmin() ? 'Template Config…' : 'See template config…', run: () => profileDialog({ title: 'Template Config of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
-          canOperate() && { label: 'Variables…', run: () => varsDialog({ title: 'Variables of ' + host.name, url: '/api/hosts/' + host.id + '/vars' }) },
-          canOperate() && { label: 'Preview…', run: () => previewDialog(host.name, { host_id: host.id }) },
-          canOperate() && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
+          opHost && { label: isAdmin() ? 'Template Config…' : 'See template config…', run: () => profileDialog({ title: 'Template Config of ' + host.name, url: '/api/hosts/' + host.id + '/profile', intro: 'The roles this host is configured with, on top of those of its groups.', isPVE: Boolean(host.facts && host.facts.pve_version) }) },
+          opHost && { label: 'Variables…', run: () => varsDialog({ title: 'Variables of ' + host.name, url: '/api/hosts/' + host.id + '/vars' }) },
+          opHost && { label: 'Dry Run (--check --diff)…', run: () => previewDialog(host.name, { host_id: host.id }) },
+          opHost && { label: 'Apply…', run: () => applyDialog(host.name, { host_id: host.id }) },
         ],
       },
       {
@@ -921,12 +1044,25 @@ function hostFields(host) {
   const address = input({ type: 'text', value: host.address || '', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: '192.168.1.20 or web-1.lab' });
   const port = input({ type: 'number', value: String(host.port || 22), min: '1', max: '65535', required: '' });
   const user = input({ type: 'text', value: host.user || '', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'root or deploy' });
+  const environment = envSelect(host.environment || 'prod');
+  const notes = h('textarea', { class: 'input', rows: '2', placeholder: 'Role, rack, owner, or maintenance notes' }, host.notes || '');
+  const jumpHost = input({ type: 'text', value: host.jump_host || '', autocapitalize: 'none', spellcheck: 'false', placeholder: 'bastion.example.com' });
+  const jumpUser = input({ type: 'text', value: host.jump_user || '', autocapitalize: 'none', spellcheck: 'false', placeholder: 'deploy' });
+  const jumpPort = input({ type: 'number', value: String(host.jump_port || 22), min: '1', max: '65535' });
+  const jumpDetails = h('details', { class: 'host-jump-box', ...(host.jump_host ? { open: '' } : {}) },
+    h('summary', {}, 'SSH Jump / Bastion Host (optional)'),
+    field('Jump host', jumpHost),
+    h('div', { class: 'row' }, field('Jump user', jumpUser), field('Jump port', jumpPort)));
   return {
-    name, address, port, user,
+    name, address, port, user, environment, notes, jumpHost, jumpUser, jumpPort,
     nodes: [
-      field('Name', name, 'What the dashboard calls it: lowercase letters, digits, dot, dash or underscore.'),
+      h('div', { class: 'row' },
+        field('Name', name, 'What the dashboard calls it: lowercase letters, digits, dot, dash or underscore.'),
+        field('Environment', environment, 'Prod hosts require typed confirmation for mutating runs.')),
       h('div', { class: 'row' }, field('Address', address), field('SSH port', port)),
       field('SSH user', user, 'The account the dashboard logs in as.'),
+      field('Notes (optional)', notes),
+      jumpDetails,
     ],
   };
 }
@@ -995,7 +1131,11 @@ function addHostDialog(prefill = {}) {
     busyLabel: 'Connecting…',
     body: [f.nodes, field('How does the dashboard get in?', method), passwordBlock, keyBlock],
     onSubmit: async () => {
-      const body = { name: f.name.value, address: f.address.value, port: Number(f.port.value), user: f.user.value, method: method.value };
+      const body = {
+        name: f.name.value, address: f.address.value, port: Number(f.port.value), user: f.user.value, method: method.value,
+        environment: f.environment.value, notes: f.notes.value.trim(),
+        jump_host: f.jumpHost.value.trim(), jump_user: f.jumpUser.value.trim(), jump_port: Number(f.jumpPort.value || 22),
+      };
       if (method.value === 'password') {
         body.password = password.value;
         body.sudo_nopasswd = sudo.box.checked;
@@ -1036,6 +1176,8 @@ function editHostDialog(host) {
     onSubmit: async () => {
       const r = await api('POST', '/api/hosts/' + host.id + '/edit', {
         name: f.name.value, address: owned ? host.address : f.address.value, port: Number(f.port.value), user: f.user.value,
+        environment: f.environment.value, notes: f.notes.value.trim(),
+        jump_host: f.jumpHost.value.trim(), jump_user: f.jumpUser.value.trim(), jump_port: Number(f.jumpPort.value || 22),
         password: password.value, sudo_nopasswd: sudo.box.checked,
       });
       password.value = '';
@@ -1092,15 +1234,79 @@ function insideSections(f, health, ports) {
   ];
 }
 
+function sshCommandForHost(host) {
+  const parts = ['ssh'];
+  if (host.port && Number(host.port) !== 22) parts.push('-p', String(host.port));
+  if (host.jump_host) {
+    const jUser = host.jump_user || host.user;
+    const jPort = host.jump_port && Number(host.jump_port) !== 22 ? ':' + host.jump_port : '';
+    parts.push('-J', (jUser ? jUser + '@' : '') + host.jump_host + jPort);
+  }
+  parts.push((host.user ? host.user + '@' : '') + host.address);
+  return parts.join(' ');
+}
+
+function renderNotesValue(notes) {
+  const text = (notes || '').trim();
+  if (!text) return h('span', { class: 'sub' }, '—');
+  const out = [];
+  const re = /(https?:\/\/[^\s<>"]+)/g;
+  let last = 0;
+  let m = null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const url = m[1];
+    out.push(h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url + ' ↗'));
+    last = m.index + url.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function editHostNotesDialog(host, onSaved) {
+  const notesEl = h('textarea', { class: 'input', rows: '3', placeholder: 'Owner notes, rack, or runbook URL (https://...)' }, host.notes || '');
+  openDialog({
+    title: 'Notes / Runbook URL · ' + host.name,
+    submitLabel: 'Save',
+    body: [field('Notes / Runbook URL', notesEl, 'URLs starting with http:// or https:// become clickable links in Host Details.')],
+    onSubmit: async () => {
+      const val = notesEl.value.trim();
+      const message = await submitting('POST', '/api/hosts/' + host.id + '/edit', {
+        name: host.name,
+        address: host.address,
+        port: host.port,
+        user: host.user,
+        environment: host.environment || 'prod',
+        notes: val,
+      });
+      if (!message) {
+        host.notes = val;
+        if (onSaved) onSaved(val);
+        route();
+      }
+      return message;
+    },
+  });
+}
+
 function detailsDialog(host) {
   const status = STATUS[host.status] || STATUS.unknown;
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   const live = h('div', {}, h('div', { class: 'sub' }, 'Reading the host…'));
+  const sshCmd = sshCommandForHost(host);
+  const notesBody = h('span', {}, renderNotesValue(host.notes));
   let dlg = null;
   const actions = [
+    button('Copy SSH Command', 'btn', () => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(sshCmd).then(() => toast('Copied: ' + sshCmd)()).catch(() => infoDialog('SSH Command', codeBlock(sshCmd)));
+      } else {
+        infoDialog('SSH Command', codeBlock(sshCmd));
+      }
+    }),
     headnodeURL ? h('a', { class: 'btn', href: headnodeURL, target: '_blank', rel: 'noopener noreferrer' }, 'Open in headnode ↗') : null,
-    canOperate() ? button('Ping with Ansible', 'btn', () => { dlg.close(); pingDialog(host.name, { host_id: host.id }); }) : null,
-    canOperate() ? button('Ansible facts…', 'btn', () => { dlg.close(); factsDialog(host); }) : null,
+    canOperateHost(host) ? button('Ping with Ansible', 'btn', () => { dlg.close(); pingDialog(host.name, { host_id: host.id }); }) : null,
+    canOperateHost(host) ? button('Ansible facts…', 'btn', () => { dlg.close(); factsDialog(host); }) : null,
   ].filter(Boolean);
   dlg = openDialog({
     title: host.name,
@@ -1108,7 +1314,13 @@ function detailsDialog(host) {
     wide: true,
     body: [
       factRows([
+        ['Environment', envBadge(host.environment)],
         ['Address', host.address + ':' + host.port + ' as ' + host.user],
+        ...(host.jump_host ? [['Jump host', (host.jump_user ? host.jump_user + '@' : '') + host.jump_host + ':' + (host.jump_port || 22)]] : []),
+        ['SSH command', h('span', { class: 'mono' }, sshCmd)],
+        ['Notes / Runbook', h('div', { class: 'notes-inline' },
+          notesBody,
+          isAdmin() ? button('Edit…', 'btn btn-small', () => editHostNotesDialog(host, (v) => notesBody.replaceChildren(...[].concat(renderNotesValue(v))))) : null)],
         ...(host.machine_id ? [['Machine', host.machine_name + ' (Proxmox / Terraform)']] : []),
         ['Status', [dot(status.dot), status.text, host.status_detail ? h('div', { class: 'sub' }, host.status_detail) : null]],
         ['Last seen', host.last_seen ? when(host.last_seen) + ' (' + ago(host.last_seen) + ')' : 'never'],
@@ -1157,14 +1369,23 @@ function servicePicker(host) {
 
 function restartDialog(host) {
   const picker = servicePicker(host);
-  openDialog({
+  const needsConfirm = (host.environment || 'prod') === 'prod';
+  let submitBtn = null;
+  const confirmCtrl = needsConfirm ? typedConfirmControl(host.name, 'PROD GUARDRAIL · Host ' + host.name, () => {
+    if (submitBtn) submitBtn.disabled = !confirmCtrl.isValid();
+  }) : null;
+  const dlg = openDialog({
     title: 'Restart a service on ' + host.name,
     submitLabel: 'Restart',
     busyLabel: 'Restarting…',
-    body: [field('Service', picker.select), picker.status],
+    body: [field('Service', picker.select), picker.status, confirmCtrl ? confirmCtrl.node : null],
     onSubmit: async () => {
       if (!picker.select.value) return 'Pick a service.';
-      const r = await api('POST', '/api/hosts/' + host.id + '/restart', { unit: picker.select.value });
+      if (confirmCtrl && !confirmCtrl.isValid()) return 'Type ' + host.name + ' to confirm.';
+      const r = await api('POST', '/api/hosts/' + host.id + '/restart', {
+        unit: picker.select.value,
+        ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
+      });
       if (!r.ok) return r.data.error;
       route();
       infoDialog(r.data.exit === 0 ? 'Restarted ' + r.data.unit : 'The restart failed',
@@ -1173,6 +1394,8 @@ function restartDialog(host) {
       return null;
     },
   });
+  submitBtn = dlg.querySelector('button[type="submit"]');
+  if (submitBtn && confirmCtrl) submitBtn.disabled = true;
 }
 
 function logsDialog(host) {
@@ -1196,20 +1419,31 @@ function logsDialog(host) {
 }
 
 function rebootDialog(host) {
-  openDialog({
+  const needsConfirm = (host.environment || 'prod') === 'prod';
+  let submitBtn = null;
+  const confirmCtrl = needsConfirm ? typedConfirmControl(host.name, 'PROD GUARDRAIL · Host ' + host.name, () => {
+    if (submitBtn) submitBtn.disabled = !confirmCtrl.isValid();
+  }) : null;
+  const dlg = openDialog({
     title: 'Reboot ' + host.name + '?',
     submitLabel: 'Reboot',
     danger: true,
     busyLabel: 'Sending…',
-    body: [h('p', {}, 'The host restarts now. Everything running on it stops, and it is unreachable for a minute or more. ' +
-      'The dashboard waits for it, and shows it as Rebooting until it answers again.')],
+    body: [
+      h('p', {}, 'The host restarts now. Everything running on it stops, and it is unreachable for a minute or more. ' +
+        'The dashboard waits for it, and shows it as Rebooting until it answers again.'),
+      confirmCtrl ? confirmCtrl.node : null,
+    ],
     onSubmit: async () => {
-      const r = await api('POST', '/api/hosts/' + host.id + '/reboot');
+      if (confirmCtrl && !confirmCtrl.isValid()) return 'Type ' + host.name + ' to confirm.';
+      const r = await api('POST', '/api/hosts/' + host.id + '/reboot', confirmCtrl ? { confirm_target: confirmCtrl.value() } : undefined);
       if (!r.ok) return r.data.error;
       route();
       return null;
     },
   });
+  submitBtn = dlg.querySelector('button[type="submit"]');
+  if (submitBtn && confirmCtrl) submitBtn.disabled = true;
 }
 
 function runDialog(host) {
@@ -1219,8 +1453,13 @@ function runDialog(host) {
     [10, 30, 60, 120].map((s) => h('option', { value: String(s), selected: s === 30 }, s + ' seconds')));
   const result = h('div');
   const canRoot = host.user !== 'root' && host.sudo_ok;
+  const needsConfirm = (host.environment || 'prod') === 'prod';
+  let submitBtn = null;
+  const confirmCtrl = needsConfirm ? typedConfirmControl(host.name, 'PROD GUARDRAIL · Host ' + host.name, () => {
+    if (submitBtn) submitBtn.disabled = !confirmCtrl.isValid();
+  }) : null;
 
-  openDialog({
+  const dlg = openDialog({
     title: 'Run a command on ' + host.name,
     submitLabel: 'Run',
     busyLabel: 'Running…',
@@ -1231,11 +1470,14 @@ function runDialog(host) {
       field('Command', command),
       canRoot ? check(root, 'Run it as root (sudo)') : null,
       field('Stop it after', timeout),
+      confirmCtrl ? confirmCtrl.node : null,
       result,
     ],
     onSubmit: async () => {
+      if (confirmCtrl && !confirmCtrl.isValid()) return 'Type ' + host.name + ' to confirm.';
       const r = await api('POST', '/api/hosts/' + host.id + '/run', {
         command: command.value, root: canRoot && root.checked, timeout: Number(timeout.value),
+        ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
       });
       if (!r.ok) return r.data.error;
       const d = r.data;
@@ -1247,6 +1489,8 @@ function runDialog(host) {
       return KEEP_OPEN;
     },
   });
+  submitBtn = dlg.querySelector('button[type="submit"]');
+  if (submitBtn && confirmCtrl) submitBtn.disabled = true;
 }
 
 // ------------------------------------------------------- groups and Ansible
@@ -1278,14 +1522,15 @@ async function groupsPage(container) {
       : h('table', {},
         h('thead', {}, h('tr', {}, th('Group'), th('Hosts'), th('', 'col-act'))),
         h('tbody', {}, groups.map((g) => {
+          const opGroup = canOperateGroup(g.id);
           const openTemplate = () => profileDialog({ title: 'Template Config of ' + g.name, url: '/api/groups/' + g.id + '/profile', intro: 'The roles every host of this group is configured with.' });
           const membersBtn = isAdmin() ? iconOnly('Hosts in it…', ICON_GROUP_HOSTS, () => membersDialog(g)) : null;
-          const templateBtn = canOperate() ? iconOnly(isAdmin() ? 'Template Config…' : 'See template config…', ICON_LAYERS, openTemplate) : null;
-          const applyBtn = canOperate() ? iconOnly('Apply…', ICON_PLAY, () => applyDialog('group ' + g.name, { group_id: g.id })) : null;
+          const templateBtn = opGroup ? iconOnly(isAdmin() ? 'Template Config…' : 'See template config…', ICON_LAYERS, openTemplate) : null;
+          const applyBtn = opGroup ? iconOnly('Apply…', ICON_PLAY, () => applyDialog('group ' + g.name, { group_id: g.id })) : null;
           if (applyBtn) applyBtn.classList.add('pb-run');
-          const upgradeBtn = canOperate() ? iconOnly('Update packages…', ICON_UPGRADE, () => patchDialog('group ' + g.name, { group_id: g.id })) : null;
+          const upgradeBtn = opGroup ? iconOnly('Update packages…', ICON_UPGRADE, () => patchDialog('group ' + g.name, { group_id: g.id })) : null;
           const menuBtn = groupedMenu([
-            canOperate() && { label: 'Dry-run preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
+            opGroup && { label: 'Dry-run preview…', run: () => previewDialog('group ' + g.name, { group_id: g.id }) },
             {
               group: 'Hosts',
               count: g.hosts.length,
@@ -1296,20 +1541,24 @@ async function groupsPage(container) {
             {
               group: 'Config & Check',
               items: [
-                canOperate() && { label: isAdmin() ? 'Variables…' : 'See variables…', run: () => varsDialog({ title: 'Variables of ' + g.name, url: '/api/groups/' + g.id + '/vars' }) },
-                canOperate() && { label: 'Ping with Ansible', run: () => pingDialog(g.name, { group_id: g.id }) },
+                opGroup && { label: isAdmin() ? 'Variables…' : 'See variables…', run: () => varsDialog({ title: 'Variables of ' + g.name, url: '/api/groups/' + g.id + '/vars' }) },
+                opGroup && { label: 'Ping with Ansible', run: () => pingDialog(g.name, { group_id: g.id }) },
               ],
             },
             {
               group: 'Manage',
               items: [
+                isAdmin() && { label: 'Environment & notes…', run: () => editGroupDialog(g) },
                 isAdmin() && { label: 'Rename…', run: () => renameGroupDialog(g) },
                 isAdmin() && { label: 'Delete…', danger: true, run: () => deleteGroupDialog(g) },
               ],
             },
           ]);
           return h('tr', {},
-            h('td', { class: 'name' }, canOperate() ? button(g.name, 'link-button host-name-btn', openTemplate) : g.name),
+            h('td', { class: 'name' },
+              opGroup ? button(g.name, 'link-button host-name-btn', openTemplate) : g.name,
+              envBadge(g.environment),
+              g.notes ? h('div', { class: 'sub' }, g.notes) : null),
             h('td', { class: 'num', title: g.hosts.length ? g.hosts.map((x) => x.name).join(', ') : 'No hosts' },
               g.hosts.length ? String(g.hosts.length) : h('span', { class: 'sub' }, '0')),
             h('td', { class: 'col-act' }, h('div', { class: 'col-act-group' }, membersBtn, templateBtn, applyBtn, upgradeBtn, menuBtn)));
@@ -1318,12 +1567,36 @@ async function groupsPage(container) {
 
 function createGroupDialog() {
   const name = input({ type: 'text', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'web' });
+  const env = envSelect('prod');
+  const notes = h('textarea', { class: 'input', rows: '2', placeholder: 'Optional description or owner notes' });
   openDialog({
     title: 'Create group',
     submitLabel: 'Create',
-    body: [field('Name', name, 'Lowercase letters, digits and underscore, starting with a letter. A group and a host cannot have the same name.')],
+    body: [
+      field('Name', name, 'Lowercase letters, digits and underscore, starting with a letter. A group and a host cannot have the same name.'),
+      field('Environment', env, 'Prod groups require typed confirmation for mutating runs.'),
+      field('Notes (optional)', notes),
+    ],
     onSubmit: async () => {
-      const message = await submitting('POST', '/api/groups', { name: name.value });
+      const message = await submitting('POST', '/api/groups', { name: name.value, environment: env.value, notes: notes.value.trim() });
+      if (!message) route();
+      return message;
+    },
+  });
+}
+
+function editGroupDialog(g) {
+  const env = envSelect(g.environment || 'prod');
+  const notes = h('textarea', { class: 'input', rows: '2', placeholder: 'Optional description or owner notes' }, g.notes || '');
+  openDialog({
+    title: 'Edit ' + g.name + ' settings',
+    submitLabel: 'Save',
+    body: [
+      field('Environment', env),
+      field('Notes (optional)', notes),
+    ],
+    onSubmit: async () => {
+      const message = await submitting('POST', '/api/groups/' + g.id, { environment: env.value, notes: notes.value.trim() });
       if (!message) route();
       return message;
     },
@@ -1938,7 +2211,7 @@ function driftChangesBlock(changes) {
   return [...byRole.entries()].map(([role, list]) => h('div', { class: 'preview-role' },
     h('div', { class: 'cmd-label-plain' }, role),
     h('ul', {}, list.map((c) => h('li', {}, c.title,
-      c.diff ? h('details', { class: 'raw' }, h('summary', {}, 'Show the file changes'), h('pre', { class: 'file' }, c.diff)) : null)))));
+      c.diff ? h('details', { class: 'raw' }, h('summary', {}, 'Show the file changes'), renderUnifiedDiff(c.diff)) : null)))));
 }
 
 function profileDriftDialog(hostID, hostName, changes) {
@@ -1997,12 +2270,15 @@ function previewDialog(label, target, role, opts = {}) {
     const applyButton = canApply
       ? button(opts.applyLabel || 'Apply these changes…', 'btn btn-primary', () => { dlg.close(); (opts.onApply || (() => applyDialog(label, target, role)))(); })
       : null;
+    const permalinkBtn = r.data.run_id
+      ? button('View saved dry-run…', 'btn', () => openRunPermalink(r.data.run_id))
+      : null;
     setContent(result,
       h('p', { class: 'sub' }, opts.note || 'Nothing was changed. This is what applying would do right now.'),
       r.data.hosts.map((host) => hostPreviewBlock(host, opts)),
       leftOut(r.data.skipped, r.data.notes),
       ranBlock(r.data.commands),
-      applyButton ? h('div', { class: 'toolbar' }, applyButton) : null);
+      applyButton || permalinkBtn ? h('div', { class: 'toolbar' }, applyButton, permalinkBtn) : null);
   });
 }
 
@@ -2029,7 +2305,7 @@ function hostPreviewBlock(host, opts = {}) {
       : [...byRole.entries()].map(([role, changes]) => h('div', { class: 'preview-role' },
         h('div', { class: 'cmd-label-plain' }, role),
         h('ul', {}, changes.map((c) => h('li', {}, c.title,
-          c.diff ? h('details', { class: 'raw' }, h('summary', {}, c.diff_label || 'Show the file changes'), h('pre', { class: 'file' }, c.diff)) : null))))));
+          c.diff ? h('details', { class: 'raw' }, h('summary', {}, c.diff_label || 'Show the file changes'), renderUnifiedDiff(c.diff)) : null))))));
 }
 
 // Rolling: how many hosts are done at a time. A run that is rolling stops at the
@@ -2061,7 +2337,29 @@ async function applyDialog(label, target, role, opts = {}) {
   const gr = r.data.guardrails;
   const needsAck = Boolean(gr && gr.status === 'warning');
   const blocked = Boolean(gr && gr.status === 'blocked');
+  const needsConfirm = hosts.length > 0 && Boolean(r.data.requires_confirm);
+  const confirmTargetName = r.data.target_name || '';
   let acked = false;
+  let submitBtn = null;
+  const syncSubmit = () => {
+    if (!submitBtn) return;
+    submitBtn.disabled = blocked || (needsAck && !acked) || (confirmCtrl && !confirmCtrl.isValid());
+  };
+  const confirmCtrl = needsConfirm ? typedConfirmControl(
+    confirmTargetName,
+    'PROD GUARDRAIL · ' + (r.data.environment || 'prod').toUpperCase() + ' (' + confirmTargetName + ')',
+    syncSubmit
+  ) : null;
+  const tagsInput = input({ placeholder: 'e.g. nginx,ssl (optional)', value: target.tags_expr || (Array.isArray(target.tags) ? target.tags.join(',') : '') });
+  const limitInput = input({ placeholder: 'e.g. web-1,web-2 (optional)', value: Array.isArray(target.limit_hosts) ? target.limit_hosts.join(',') : '' });
+  const readFilters = () => {
+    const out = {};
+    const t = tagsInput.value.trim();
+    if (t) out.tags_expr = t;
+    const lim = limitInput.value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (lim.length) out.limit_hosts = lim;
+    return out;
+  };
   const snapOpt = renderSnapshotOptIn(r.data.snapshot_policy, (r.data.proxmox_hosts || []).join(', '));
   const rolling = rollingSelect(opts.serial || 0, opts.allowAll !== false);
   let dlg = null;
@@ -2075,9 +2373,21 @@ async function applyDialog(label, target, role, opts = {}) {
           h('table', {}, h('thead', {}, h('tr', {}, th('Host'), th(opts.rolesHead || 'Roles'))),
             h('tbody', {}, hosts.map((x) => h('tr', {}, h('td', { class: 'name' }, x.name), h('td', {}, x.roles.join(', '))))))]
         : emptyText('There is nothing to configure.'),
-      gr ? renderGuardrailsBox(gr, needsAck ? (v) => { acked = v; } : null) : null,
+      gr ? renderGuardrailsBox(gr, needsAck ? (v) => { acked = v; syncSubmit(); } : null) : null,
+      confirmCtrl ? confirmCtrl.node : null,
       hosts.length ? snapOpt.node : null,
       hosts.length && opts.rolling !== false && hosts.length > 1 ? rolling.node : null,
+      hosts.length ? h('details', { class: 'raw' },
+        h('summary', {}, 'Targeted execution (--tags & --limit)'),
+        h('div', { class: 'grid-2' },
+          field('Tags (--tags)', tagsInput, 'Comma-separated Ansible tags.'),
+          field('Host limit (--limit)', limitInput, 'Comma-separated subset of hosts.')),
+        h('div', { class: 'bar' },
+          button('Dry Run (--check --diff)', () => {
+            const filters = readFilters();
+            dlg.close();
+            previewDialog(label, { ...target, ...filters }, role, opts);
+          }))) : null,
       leftOut(r.data.skipped, r.data.notes),
       r.data.commands ? h('div', { class: 'cmd' }, h('div', { class: 'cmd-label' }, 'Will run'), cmdBlock(r.data.commands[1])) : null,
       opts.extra ? opts.extra(() => dlg.close()) : null,
@@ -2085,10 +2395,13 @@ async function applyDialog(label, target, role, opts = {}) {
     onSubmit: async () => {
       if (blocked) return 'Blocked by guardrails.';
       if (needsAck && !acked) return 'Tick the acknowledgement box to proceed with guardrail warnings.';
+      if (confirmCtrl && !confirmCtrl.isValid()) return 'Type ' + confirmTargetName + ' to confirm.';
       const snapVal = snapOpt.read();
       logDialog(opts.runTitle || 'Applying to ' + label, {
         mode: 'apply',
         ...base,
+        ...readFilters(),
+        ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
         ...(opts.rolling === false ? {} : { serial: hosts.length > 1 ? rolling.read() : 0 }),
         ...(snapVal !== undefined ? { take_snapshot: snapVal } : {}),
         ...(needsAck ? { acknowledged_warnings: gr.items || [] } : {}),
@@ -2096,6 +2409,8 @@ async function applyDialog(label, target, role, opts = {}) {
       return null;
     },
   });
+  submitBtn = dlg.querySelector('button[type="submit"]');
+  syncSubmit();
 }
 
 // Update packages: always rolling, one host at a time unless a bigger number is
@@ -2218,7 +2533,15 @@ async function rebootOneByOneDialog(names) {
   }
   const byName = new Map(r.data.hosts.map((x) => [x.name, x]));
   const hosts = names.map((n) => byName.get(n)).filter(Boolean);
-  openDialog({
+  const hasProd = hosts.some((x) => (x.environment || 'prod') === 'prod');
+  const expectedConfirm = hosts.length === 1 ? hosts[0].name : 'reboot';
+  let submitBtn = null;
+  const confirmCtrl = hosts.length && hasProd ? typedConfirmControl(
+    expectedConfirm,
+    'PROD GUARDRAIL · Rebooting ' + hosts.length + (hosts.length === 1 ? ' host' : ' hosts'),
+    () => { if (submitBtn) submitBtn.disabled = !confirmCtrl.isValid(); }
+  ) : null;
+  const dlg = openDialog({
     title: 'Reboot ' + hosts.length + (hosts.length === 1 ? ' host' : ' hosts') + ' one by one?',
     submitLabel: hosts.length ? 'Reboot one by one' : '',
     danger: true,
@@ -2226,13 +2549,20 @@ async function rebootOneByOneDialog(names) {
     body: [
       h('p', {}, 'They are rebooted in this order, and each one must answer again before the next is touched. ' +
         'If a host does not come back, it stops there and the others are left alone.'),
-      h('ol', {}, hosts.map((x) => h('li', {}, x.name))),
+      h('ol', {}, hosts.map((x) => h('li', {}, x.name, ' ', envBadge(x.environment)))),
+      confirmCtrl ? confirmCtrl.node : null,
     ],
     onSubmit: async () => {
-      logDialog('Rebooting one by one', { host_ids: hosts.map((x) => x.id) }, { path: '/api/patch/reboot', recap: rebootRecap, failed: (a) => a.steps.some((s) => !s.ok) });
+      if (confirmCtrl && !confirmCtrl.isValid()) return 'Type ' + expectedConfirm + ' to confirm.';
+      logDialog('Rebooting one by one', {
+        host_ids: hosts.map((x) => x.id),
+        ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
+      }, { path: '/api/patch/reboot', recap: rebootRecap, failed: (a) => a.steps.some((s) => !s.ok) });
       return null;
     },
   });
+  submitBtn = dlg.querySelector('button[type="submit"]');
+  if (submitBtn && confirmCtrl) submitBtn.disabled = true;
 }
 
 function rebootRecap(answer) {
@@ -2281,12 +2611,20 @@ function runRecap(answer, request, path) {
     ? h('div', { class: 'toolbar' }, button('Check again', 'btn', () => logDialog('Checking again', { ...request, mode: 'check_again' })),
       h('span', { class: 'sub' }, 'Runs it a second time: nothing should change.'))
     : null;
+  const failedNames = (answer.hosts || []).filter((x) => !x.ok && !x.not_reached).map((x) => x.name);
+  const runActions = (answer.run_id || (failedNames.length > 0 && answer.run_id))
+    ? h('div', { class: 'toolbar me-gap' },
+      answer.run_id ? button('Open permalink log', 'btn btn-small', () => openRunPermalink(answer.run_id)) : null,
+      failedNames.length > 0 && answer.run_id
+        ? button('Retry ' + failedNames.length + ' failed host(s)…', 'btn btn-small btn-primary', () => retryRunByID(answer.run_id))
+        : null)
+    : null;
   return [
     h('table', {}, h('thead', {}, h('tr', {}, th('Host'), th('Result'), th('Changed'), th('What'))), h('tbody', {}, rows)),
     answer.not_reached > 0
       ? notice('The run stopped at a failure. ' + answer.not_reached + (answer.not_reached === 1 ? ' host was' : ' hosts were') + ' not touched.')
       : null,
-    verdict, leftOut(answer.skipped, answer.notes), rebootNeeded(answer), again,
+    verdict, leftOut(answer.skipped, answer.notes), rebootNeeded(answer), again, runActions,
   ];
 }
 
@@ -2342,19 +2680,41 @@ async function overviewPage(container) {
     canOperate() && o.proxmox_configured ? button('Check Proxmox drift', 'btn', runDriftCheck) : null,
   ];
 
+  const snoozeMap = new Map((o.snoozes || []).map((sn) => [sn.kind + ':' + sn.target_key, sn]));
+  const snoozeBadge = (sn) => sn ? h('div', { class: 'sub' },
+    h('span', { class: 'tag', title: 'Alert snoozed until ' + when(sn.expires_at) }, 'Snoozed until ' + when(sn.expires_at) + ' (' + sn.snoozed_by + ')'),
+    ' Reason: ', sn.reason) : null;
+  const snoozeBtn = (kind, key, tid, sn) => sn
+    ? button('Unsnooze', 'btn btn-small', async () => {
+      const dr = await api('DELETE', '/api/drift/snooze?id=' + sn.id);
+      if (!dr.ok) infoDialog('Unsnooze drift', notice(dr.data.error));
+      else route();
+    })
+    : button('Snooze…', 'btn btn-small', () => snoozeDriftDialog(kind, key, tid));
+
   const driftRows = [
-    ...(o.profile_drift || []).map((d) => h('tr', {},
-      h('td', { class: 'name' }, h('a', { href: '#/hosts' }, d.host_name), ' ', h('span', { class: 'tag tag-warn' }, 'template config')),
-      h('td', {}, driftChangesBlock(d.changes)),
-      h('td', { class: 'col-act' }, canOperate()
-        ? button('Fix…', 'btn btn-primary btn-small', () => applyDialog(d.host_name, { host_id: d.host_id }))
-        : button('Diff…', 'btn btn-small', () => profileDriftDialog(d.host_id, d.host_name, d.changes))))),
-    ...(o.machine_drift || []).map((d) => h('tr', {},
-      h('td', { class: 'name' }, h('a', { href: '#/machines' }, d.machine), ' ', h('span', { class: 'tag tag-warn' }, 'proxmox')),
-      h('td', {}, d.sentence),
-      h('td', { class: 'col-act' }, isAdmin()
-        ? button('Put it back…', 'btn btn-small', () => reviewTerraformDialog())
-        : h('a', { class: 'btn btn-small', href: '#/machines' }, 'Machines')))),
+    ...(o.profile_drift || []).map((d) => {
+      const sn = snoozeMap.get('ansible:' + d.host_name);
+      return h('tr', {},
+        h('td', { class: 'name' }, h('a', { href: '#/hosts' }, d.host_name), ' ', h('span', { class: 'tag tag-warn' }, 'template config'), snoozeBadge(sn)),
+        h('td', {}, driftChangesBlock(d.changes)),
+        h('td', { class: 'col-act' }, h('div', { class: 'col-act-group' },
+          canOperate() ? snoozeBtn('ansible', d.host_name, d.host_id, sn) : null,
+          canOperate()
+            ? button('Fix…', 'btn btn-primary btn-small', () => applyDialog(d.host_name, { host_id: d.host_id }))
+            : button('Diff…', 'btn btn-small', () => profileDriftDialog(d.host_id, d.host_name, d.changes)))));
+    }),
+    ...(o.machine_drift || []).map((d) => {
+      const sn = snoozeMap.get('terraform:' + d.machine);
+      return h('tr', {},
+        h('td', { class: 'name' }, h('a', { href: '#/machines' }, d.machine), ' ', h('span', { class: 'tag tag-warn' }, 'proxmox'), snoozeBadge(sn)),
+        h('td', {}, d.sentence),
+        h('td', { class: 'col-act' }, h('div', { class: 'col-act-group' },
+          canOperate() ? snoozeBtn('terraform', d.machine, d.target_id || 0, sn) : null,
+          isAdmin()
+            ? button('Put it back…', 'btn btn-small', () => reviewTerraformDialog())
+            : h('a', { class: 'btn btn-small', href: '#/machines' }, 'Machines'))));
+    }),
   ];
 
   container.replaceChildren(...[
@@ -2397,6 +2757,39 @@ async function overviewPage(container) {
       ]
       : []),
   ].filter(Boolean));
+}
+
+function snoozeDriftDialog(kind, targetKey, targetID) {
+  const duration = h('select', { class: 'input' },
+    h('option', { value: '24', selected: '' }, '24 hours'),
+    h('option', { value: '168' }, '7 days'));
+  const reason = h('textarea', {
+    class: 'input',
+    rows: '2',
+    required: '',
+    placeholder: 'Why is this drift expected or intentionally deferred?',
+  });
+  openDialog({
+    title: 'Snooze ' + kind + ' drift alerts for ' + targetKey,
+    submitLabel: 'Snooze alerts',
+    body: [
+      h('p', { class: 'sub' }, 'Suppresses repeat Telegram alerts for this target while keeping it visible on Overview.'),
+      field('Snooze duration', duration),
+      field('Reason (required)', reason),
+    ],
+    onSubmit: async () => {
+      if (!reason.value.trim()) return 'Enter a reason for snoozing this drift.';
+      const message = await submitting('POST', '/api/drift/snooze', {
+        kind,
+        target_key: targetKey,
+        target_id: targetID || 0,
+        hours: Number(duration.value),
+        reason: reason.value.trim(),
+      });
+      if (!message) route();
+      return message;
+    },
+  });
 }
 
 function trustKeyDialog(host) {
@@ -2633,14 +3026,475 @@ function proxmoxTargetDefaultsDialog(target, onSaved) {
   });
 }
 
+function formatBytes(n) {
+  const num = Number(n || 0);
+  if (num < 1024) return num + ' B';
+  if (num < 1024 * 1024) return (num / 1024).toFixed(1) + ' KB';
+  return (num / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function renderR2AndBackupsSection(r2Set, backupData, reload) {
+  const r2 = r2Set || { enabled: false, endpoint: '', bucket: '', region: 'auto', prefix: 'infra-node', use_lockfile: true, has_credentials: false, backup_auto_hours: 0 };
+  const backups = (backupData && backupData.backups) || [];
+
+  const badge = h('span', { class: r2.enabled ? 'tag' : 'sub' },
+    r2.enabled ? ('R2 active (' + (r2.bucket || 'bucket') + ')') : (r2.has_credentials ? 'Credentials saved (local state)' : 'Local state'));
+
+  const enabledChk = h('input', { type: 'checkbox', checked: Boolean(r2.enabled) });
+  const endpointEl = input({ type: 'url', value: r2.endpoint || '', placeholder: 'https://<account-id>.r2.cloudflarestorage.com', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const bucketEl = input({ type: 'text', value: r2.bucket || '', placeholder: 'infra-node-state', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const prefixEl = input({ type: 'text', value: r2.prefix || 'infra-node', placeholder: 'infra-node', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const regionEl = input({ type: 'text', value: r2.region || 'auto', placeholder: 'auto', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const lockfileChk = h('input', { type: 'checkbox', checked: r2.use_lockfile !== false });
+  const akEl = input({ type: 'password', autocomplete: 'off', placeholder: r2.has_credentials ? '(stored write-only — paste new key pair to replace)' : 'R2 Access Key ID' });
+  const skEl = input({ type: 'password', autocomplete: 'off', placeholder: r2.has_credentials ? '(stored write-only — paste new key pair to replace)' : 'R2 Secret Access Key' });
+  const recipEl = input({ type: 'text', value: r2.backup_age_recipient || '', placeholder: 'age1... (optional public key for scheduled/UI off-site backups)', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const autoHoursEl = input({ type: 'number', value: String(r2.backup_auto_hours || 0), min: '0', max: '720' });
+
+  const statusBox = h('div');
+
+  const saveBtn = button('Save R2 & Backup settings', 'btn btn-primary', async () => {
+    saveBtn.disabled = true;
+    statusBox.replaceChildren();
+    const payload = {
+      enabled: enabledChk.checked,
+      endpoint: endpointEl.value.trim(),
+      bucket: bucketEl.value.trim(),
+      region: regionEl.value.trim() || 'auto',
+      prefix: prefixEl.value.trim() || 'infra-node',
+      use_lockfile: lockfileChk.checked,
+      backup_age_recipient: recipEl.value.trim(),
+      backup_auto_hours: Number(autoHoursEl.value || 0),
+    };
+    if (akEl.value.trim() || skEl.value.trim()) {
+      payload.access_key_id = akEl.value.trim();
+      payload.secret_access_key = skEl.value.trim();
+    }
+    const res = await api('PUT', '/api/settings/r2', payload);
+    saveBtn.disabled = false;
+    if (!res.ok) {
+      statusBox.replaceChildren(notice(res.data.error));
+      return;
+    }
+    akEl.value = '';
+    skEl.value = '';
+    statusBox.replaceChildren(h('div', { class: 'notice ok-box' }, 'R2 & Backup settings saved.'));
+    badge.className = res.data.enabled ? 'tag' : 'sub';
+    badge.textContent = res.data.enabled ? ('R2 active (' + (res.data.bucket || 'bucket') + ')') : 'Local state';
+  });
+
+  const testBtn = button('Test R2 Connection', 'btn', async () => {
+    testBtn.disabled = true;
+    statusBox.replaceChildren();
+    const payload = {
+      endpoint: endpointEl.value.trim(),
+      bucket: bucketEl.value.trim(),
+      region: regionEl.value.trim() || 'auto',
+      prefix: prefixEl.value.trim() || 'infra-node',
+    };
+    if (akEl.value.trim() || skEl.value.trim()) {
+      payload.access_key_id = akEl.value.trim();
+      payload.secret_access_key = skEl.value.trim();
+    }
+    const res = await api('POST', '/api/settings/r2/test', payload);
+    testBtn.disabled = false;
+    if (!res.ok) {
+      statusBox.replaceChildren(notice(res.data.error));
+      return;
+    }
+    statusBox.replaceChildren(h('div', { class: 'notice ok-box' }, res.data.message || 'R2 bucket connection verified.'));
+  });
+
+  const migrateBtn = button('Migrate Local State → R2', 'btn', () => {
+    openDialog({
+      title: 'Migrate Local Terraform State to Cloudflare R2?',
+      submitLabel: 'Migrate workspaces',
+      busyLabel: 'Migrating…',
+      body: [
+        h('p', {}, 'Each configured workspace (Proxmox targets, Cloudflare DNS, AWS EC2, and Custom Stacks) will save a local pre-migration state backup and run `terraform init -migrate-state -force-copy`.'),
+        h('p', { class: 'note' }, 'Make sure you have enabled R2 and clicked Save first.'),
+      ],
+      onSubmit: async () => {
+        const res = await api('POST', '/api/settings/r2/migrate', {});
+        if (!res.ok) return res.data.error || 'Migration failed.';
+        statusBox.replaceChildren(h('div', { class: 'notice ok-box' }, res.data.message || 'Migration complete.'));
+        reload();
+        return null;
+      },
+    });
+  });
+
+  const runBackupNow = async (passphrase) => {
+    statusBox.replaceChildren();
+    const res = await api('POST', '/api/backup/run', passphrase ? { passphrase } : {});
+    if (!res.ok) {
+      statusBox.replaceChildren(notice(res.data.error));
+      return res.data.error;
+    }
+    statusBox.replaceChildren(h('div', { class: 'notice ok-box' }, 'Uploaded encrypted snapshot: ' + res.data.key + ' (' + formatBytes(res.data.size_bytes) + ')'));
+    reload();
+    return null;
+  };
+
+  const backupBtn = button('Run Off-Site Backup', 'btn', async () => {
+    if (recipEl.value.trim()) {
+      backupBtn.disabled = true;
+      await runBackupNow('');
+      backupBtn.disabled = false;
+      return;
+    }
+    const pwEl = input({ type: 'password', autocomplete: 'new-password', placeholder: 'Minimum 12 characters', required: '' });
+    openDialog({
+      title: 'Encrypt & Upload Off-Site Backup to R2',
+      submitLabel: 'Encrypt & Upload',
+      busyLabel: 'Uploading…',
+      body: [
+        h('p', { class: 'sub' }, 'No Age Public Recipient is set, so this snapshot will be encrypted using a one-time scrypt passphrase (never stored on the server).'),
+        field('Encryption passphrase', pwEl),
+      ],
+      onSubmit: async () => {
+        const err = await runBackupNow(pwEl.value);
+        return err || null;
+      },
+    });
+  });
+
+  const clearBtn = r2.has_credentials ? button('Remove R2 credentials', 'btn btn-danger', async () => {
+    clearBtn.disabled = true;
+    const res = await api('DELETE', '/api/settings/r2');
+    clearBtn.disabled = false;
+    if (!res.ok) {
+      statusBox.replaceChildren(notice(res.data.error));
+      return;
+    }
+    reload();
+  }) : null;
+
+  const metaParts = [];
+  if (r2.migrated_at) metaParts.push('State migrated ' + when(r2.migrated_at));
+  if (r2.backup_last_at) metaParts.push('Last backup ' + when(r2.backup_last_at) + (r2.backup_last_key ? ' (' + r2.backup_last_key + ')' : ''));
+  if (r2.backup_last_error) metaParts.push('Last backup error: ' + r2.backup_last_error);
+
+  const backupTable = backups.length > 0
+    ? h('table', { class: 'me-gap' },
+      h('thead', {}, h('tr', {}, th('Encrypted snapshot (R2)'), th('Size', 'col-hide'), th('Uploaded'))),
+      h('tbody', {}, backups.slice(0, 8).map((b) => h('tr', {},
+        h('td', { class: 'mono' }, b.key),
+        h('td', { class: 'col-hide sub' }, formatBytes(b.size_bytes)),
+        h('td', { class: 'sub' }, b.last_modified ? when(b.last_modified) : '—')))))
+    : null;
+
+  return h('div', { class: 'me-gap' },
+    sectionHead('Cloudflare R2 Remote State & Backups', 'Store Terraform state remotely in Cloudflare R2 (isolated from AWS EC2 env vars) and upload age-encrypted DB + keys + secrets snapshots.', badge),
+    h('div', { class: 'settings-form' },
+      check(enabledChk, 'Use Cloudflare R2 as Terraform remote state backend'),
+      h('div', { class: 'row' }, field('R2 S3 endpoint', endpointEl), field('Bucket name', bucketEl)),
+      h('div', { class: 'row three' }, field('State prefix', prefixEl), field('Region', regionEl), check(lockfileChk, 'Use native S3 lockfile')),
+      h('div', { class: 'row' },
+        field('R2 Access Key ID (write-only)', akEl, 'Saved mode 0600 in secrets/r2-backend.json.'),
+        field('R2 Secret Access Key (write-only)', skEl, 'Never returned to browser or written into logs.')),
+      h('div', { class: 'row' },
+        field('Age Public Recipient (optional)', recipEl, 'Generate offline with `age-keygen`. Enables scheduled backups without storing any decryption secret on the VPS.'),
+        field('Scheduled backup interval (hours, 0 = manual)', autoHoursEl, 'Automatically uploads age-encrypted snapshot to R2 when Age Public Recipient is set.')),
+      metaParts.length > 0 ? h('p', { class: r2.backup_last_error ? 'note danger-text' : 'sub' }, metaParts.join(' · ')) : null,
+      h('div', { class: 'toolbar' }, saveBtn, testBtn, migrateBtn, backupBtn, clearBtn)),
+    statusBox,
+    backupTable);
+}
+
+function renderGitOpsSection(gitSync, gitSourcesData, reload) {
+  const gs = gitSync || { enabled: false, repo_url: '', branch: 'main', known_hosts: '', auto_push: true, has_deploy_key: false };
+  const sources = (gitSourcesData && gitSourcesData.sources) || [];
+
+  const badge = h('span', { class: gs.enabled ? 'tag' : 'sub' },
+    gs.enabled ? ('Mirror active (' + (gs.branch || 'main') + ')') : 'Mirror off');
+
+  const enabledChk = h('input', { type: 'checkbox', checked: Boolean(gs.enabled) });
+  const autoPushChk = h('input', { type: 'checkbox', checked: gs.auto_push !== false });
+  const repoEl = input({ type: 'text', value: gs.repo_url || '', placeholder: 'git@github.com:org/infra-mirror.git', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const branchEl = input({ type: 'text', value: gs.branch || 'main', placeholder: 'main', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const keyEl = h('textarea', { class: 'input mono', rows: 3, placeholder: gs.has_deploy_key ? '(SSH deploy key saved write-only — paste new key to replace)' : '-----BEGIN OPENSSH PRIVATE KEY-----\n...' });
+  const khEl = h('textarea', { class: 'input mono', rows: 2, placeholder: 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' });
+  khEl.value = gs.known_hosts || '';
+
+  const mirrorStatus = h('div');
+  const saveMirrorBtn = button('Save Git mirror', 'btn btn-primary', async () => {
+    saveMirrorBtn.disabled = true;
+    mirrorStatus.replaceChildren();
+    const payload = {
+      enabled: enabledChk.checked,
+      auto_push: autoPushChk.checked,
+      repo_url: repoEl.value.trim(),
+      branch: branchEl.value.trim() || 'main',
+      known_hosts: khEl.value.trim(),
+    };
+    if (keyEl.value.trim()) payload.deploy_key = keyEl.value.trim();
+    const res = await api('PUT', '/api/git/sync', payload);
+    saveMirrorBtn.disabled = false;
+    if (!res.ok) {
+      mirrorStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    keyEl.value = '';
+    mirrorStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'GitOps mirror settings saved.'));
+    badge.className = res.data.enabled ? 'tag' : 'sub';
+    badge.textContent = res.data.enabled ? ('Mirror active (' + (res.data.branch || 'main') + ')') : 'Mirror off';
+  });
+
+  const pushNowBtn = button('Push snapshot now', 'btn', async () => {
+    pushNowBtn.disabled = true;
+    mirrorStatus.replaceChildren();
+    const res = await api('POST', '/api/git/sync/now', {});
+    pushNowBtn.disabled = false;
+    if (!res.ok) {
+      mirrorStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    const msg = res.data.changed
+      ? ('Pushed commit ' + (res.data.commit_sha || '').slice(0, 12) + ' (' + res.data.file_count + ' files).')
+      : 'No snapshot changes to commit.';
+    mirrorStatus.replaceChildren(h('div', { class: 'notice ok-box' }, msg));
+  });
+
+  const clearKeyBtn = gs.has_deploy_key ? button('Remove deploy key', 'btn btn-danger', async () => {
+    clearKeyBtn.disabled = true;
+    const res = await api('DELETE', '/api/git/sync');
+    clearKeyBtn.disabled = false;
+    if (!res.ok) {
+      mirrorStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    reload();
+  }) : null;
+
+  const mirrorInfo = [];
+  if (gs.last_commit) mirrorInfo.push('Last commit ' + gs.last_commit.slice(0, 12));
+  if (gs.last_sync_at) mirrorInfo.push('synced ' + when(gs.last_sync_at));
+  if (gs.last_error) mirrorInfo.push('Error: ' + gs.last_error);
+
+  const srcStatus = h('div');
+  const openAddSource = () => {
+    const nameEl = input({ type: 'text', placeholder: 'base-hardening', required: '' });
+    const kindEl = h('select', { class: 'input' },
+      h('option', { value: 'playbook' }, 'Playbook'),
+      h('option', { value: 'stack' }, 'Custom Terraform Stack'));
+    const targetNameEl = input({ type: 'text', placeholder: 'hardening', required: '' });
+    const provEl = h('select', { class: 'input' },
+      h('option', { value: 'proxmox' }, 'Proxmox'),
+      h('option', { value: 'cloudflare' }, 'Cloudflare'),
+      h('option', { value: 'aws' }, 'AWS'));
+    const envEl = h('select', { class: 'input' },
+      h('option', { value: 'prod' }, 'prod'),
+      h('option', { value: 'staging' }, 'staging'),
+      h('option', { value: 'dev' }, 'dev'));
+    const srcRepoEl = input({ type: 'text', value: gs.repo_url || '', placeholder: 'git@github.com:org/iac-repo.git', required: '' });
+    const refEl = input({ type: 'text', value: 'main', placeholder: 'main, v1.2.0, or commit SHA', required: '' });
+    const fileEl = input({ type: 'text', placeholder: 'playbooks/hardening.yml or stacks/net/main.tf', required: '' });
+    const srcKhEl = h('textarea', { class: 'input mono', rows: 2, placeholder: 'Optional override (falls back to mirror known_hosts)' });
+
+    const provWrap = field('Stack provider (stacks only)', provEl);
+    provWrap.hidden = true;
+    kindEl.addEventListener('change', () => {
+      provWrap.hidden = kindEl.value !== 'stack';
+    });
+
+    openDialog({
+      title: 'Add Inbound GitOps Source',
+      submitLabel: 'Add source',
+      wide: true,
+      body: [
+        h('div', { class: 'row three' }, field('Source name', nameEl), field('Kind', kindEl), field('Environment', envEl)),
+        h('div', { class: 'row' }, field('Target Playbook / Stack name', targetNameEl), provWrap),
+        field('Repository URL', srcRepoEl),
+        h('div', { class: 'row' }, field('Pinned Ref (branch / tag / SHA)', refEl), field('File path inside repo', fileEl)),
+        field('Pinned known_hosts (SSH repos)', srcKhEl),
+      ],
+      onSubmit: async () => {
+        const res = await api('POST', '/api/git/sources', {
+          name: nameEl.value.trim(),
+          kind: kindEl.value,
+          target_name: targetNameEl.value.trim(),
+          provider_kind: provEl.value,
+          environment: envEl.value,
+          repo_url: srcRepoEl.value.trim(),
+          ref: refEl.value.trim(),
+          file_path: fileEl.value.trim(),
+          known_hosts: srcKhEl.value.trim(),
+        });
+        if (!res.ok) return res.data.error || 'Could not add Git source.';
+        reload();
+        return null;
+      },
+    });
+  };
+
+  const sourcesTable = sources.length === 0
+    ? h('p', { class: 'note' }, 'No inbound Git sources configured yet. Bind a Playbook or Custom Terraform Stack to a pinned branch, tag, or commit SHA.')
+    : h('table', { class: 'me-gap' },
+      h('thead', {}, h('tr', {}, th('Source'), th('Target'), th('Ref & Path', 'col-hide'), th('Status'), th('', 'col-act'))),
+      h('tbody', {}, sources.map((src) => {
+        const syncBtn = button('Sync now', 'btn btn-small btn-primary', async () => {
+          syncBtn.disabled = true;
+          syncBtn.textContent = 'Syncing…';
+          srcStatus.replaceChildren();
+          const res = await api('POST', '/api/git/sources/' + src.id + '/sync', {});
+          syncBtn.disabled = false;
+          syncBtn.textContent = 'Sync now';
+          if (!res.ok) {
+            srcStatus.replaceChildren(notice(res.data.error));
+            return;
+          }
+          srcStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Synced ' + src.target_name + ' at ' + (res.data.commit_sha || '').slice(0, 12) + ' after AST check.'));
+          reload();
+        });
+        const delBtn = button('Delete', 'btn btn-small danger-text', async () => {
+          delBtn.disabled = true;
+          const res = await api('POST', '/api/git/sources/' + src.id + '/delete', {});
+          delBtn.disabled = false;
+          if (!res.ok) {
+            srcStatus.replaceChildren(notice(res.data.error));
+            return;
+          }
+          reload();
+        });
+        const statusCell = src.last_error
+          ? h('span', { class: 'danger-text' }, src.last_error)
+          : (src.last_commit ? h('span', { class: 'sub mono' }, src.last_commit.slice(0, 12)) : h('span', { class: 'sub' }, 'Never synced'));
+        return h('tr', {},
+          h('td', { class: 'name' }, src.name, envBadge(src.environment)),
+          h('td', {}, h('span', { class: 'tag' }, src.kind), ' ', h('span', { class: 'mono' }, src.target_name)),
+          h('td', { class: 'col-hide mono sub' }, src.ref + ' : ' + src.file_path),
+          h('td', {}, statusCell),
+          h('td', { class: 'col-act' }, syncBtn, ' ', delBtn));
+      })));
+
+  return h('div', { class: 'me-gap' },
+    sectionHead('Hybrid GitOps', 'Mirror redacted Ansible & Terraform trees (plus .github/workflows/iac-check.yml) to Git, and pull playbooks/stacks through AST guardrails.', badge),
+    h('div', { class: 'settings-form' },
+      h('div', { class: 'row' }, check(enabledChk, 'Enable outbound GitOps mirror'), check(autoPushChk, 'Auto-push on mutations & applies')),
+      h('div', { class: 'row' }, field('Git mirror repository URL', repoEl), field('Branch', branchEl)),
+      field('SSH Deploy Key (write-only, 0600)', keyEl, 'Stored in secrets/git_deploy_key and scrubbed from logs.'),
+      field('Pinned known_hosts', khEl, 'Required for SSH Git remotes (StrictHostKeyChecking=yes).'),
+      mirrorInfo.length > 0 ? h('p', { class: gs.last_error ? 'note danger-text' : 'sub' }, mirrorInfo.join(' · ')) : null,
+      h('div', { class: 'toolbar' }, saveMirrorBtn, pushNowBtn, clearKeyBtn)),
+    mirrorStatus,
+    h('div', { class: 'section-head me-gap' },
+      h('div', {}, h('h3', {}, 'Inbound Git Sources (Playbooks & Stacks)'), h('p', { class: 'sub' }, 'Pulled YAML and HCL must pass AST guardrails before saving into the database.')),
+      button('+ Add Git source', 'btn', openAddSource)),
+    sourcesTable,
+    srcStatus);
+}
+
+function renderAPITokensSection(tokensData, reloadSettings) {
+  const list = (tokensData && tokensData.tokens) || [];
+  const statusEl = h('div');
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const openCreateToken = () => {
+    const nameEl = input({ type: 'text', required: '', placeholder: 'github-actions-deploy', autocomplete: 'off', spellcheck: 'false' });
+    const scopeOpts = [
+      ['read:inventory', 'read:inventory — Read-only host & group inventory (/api/inventory, /api/hosts)'],
+      ['trigger:git_sync', 'trigger:git_sync — Trigger outbound Git mirror / inbound source pull'],
+      ['trigger:playbook', 'trigger:playbook — Trigger custom playbooks & view resulting run status'],
+    ].map(([id, text]) => ({ id, box: h('input', { type: 'checkbox' }), text }));
+    const ttlEl = h('select', { class: 'input' },
+      [[7, '7 days'], [30, '30 days'], [90, '90 days'], [180, '180 days'], [365, '365 days']]
+        .map(([d, label]) => h('option', { value: String(d), selected: d === 30 }, label)));
+
+    openDialog({
+      title: 'Create scoped API token',
+      submitLabel: 'Create token',
+      wide: true,
+      body: [
+        h('p', { class: 'sub' }, 'Tokens authenticate headless CI/CD workflows (Authorization: Bearer ...) on strictly scoped endpoints. Admin, secrets, user, and token management routes are always denied.'),
+        field('Token name', nameEl),
+        h('div', { class: 'cmd-label-plain' }, 'Allowed scopes'),
+        h('div', { class: 'choices' }, scopeOpts.map((s) => check(s.box, s.text))),
+        field('Expiration', ttlEl),
+      ],
+      onSubmit: async () => {
+        const scopes = scopeOpts.filter((s) => s.box.checked).map((s) => s.id);
+        const res = await api('POST', '/api/tokens', {
+          name: nameEl.value.trim(),
+          scopes,
+          ttl_days: Number(ttlEl.value || 30),
+        });
+        if (!res.ok) return res.data.error;
+        reloadSettings();
+        const plain = res.data.token;
+        infoDialog('API Token Created · ' + res.data.api_token.name, [
+          notice('Copy this token now. Its SHA-256 hash is stored on the server and the raw token will never be shown again.'),
+          codeBlock(plain),
+          h('div', { class: 'toolbar' },
+            button('Copy Bearer Token', 'btn btn-primary', () => {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(plain).then(() => toast('API token copied')()).catch(() => {});
+              }
+            })),
+        ]);
+        return null;
+      },
+    });
+  };
+
+  const table = list.length === 0
+    ? emptyText('No CI/CD API tokens yet.')
+    : h('table', {},
+      h('thead', {}, h('tr', {}, th('Name'), th('Prefix'), th('Scopes'), th('Status'), th('Last used'), th('Expires'), th('', 'col-act'))),
+      h('tbody', {}, list.map((t) => {
+        const state = t.revoked_at ? 'Revoked' : (t.expires_at <= nowSec ? 'Expired' : 'Active');
+        const stateCls = state === 'Active' ? 'tag' : 'tag tag-warn';
+        return h('tr', {},
+          h('td', { class: 'name' }, t.name, h('div', { class: 'sub' }, 'by ' + t.created_by)),
+          h('td', { class: 'mono' }, t.prefix + '…'),
+          h('td', {}, (t.scopes || []).map((sc) => h('span', { class: 'tag' }, sc))),
+          h('td', {}, h('span', { class: stateCls }, state)),
+          h('td', { class: 'sub' }, t.last_used_at ? ago(t.last_used_at) : 'never'),
+          h('td', { class: 'sub' }, when(t.expires_at)),
+          h('td', { class: 'col-act' }, rowMenu([
+            state === 'Active' && {
+              label: 'Revoke',
+              danger: true,
+              run: async () => {
+                const res = await api('POST', '/api/tokens/' + t.id + '/revoke');
+                if (!res.ok) statusEl.replaceChildren(notice(res.data.error));
+                else reloadSettings();
+              },
+            },
+            {
+              label: 'Delete',
+              danger: true,
+              run: async () => {
+                const res = await api('DELETE', '/api/tokens/' + t.id);
+                if (!res.ok) statusEl.replaceChildren(notice(res.data.error));
+                else reloadSettings();
+              },
+            },
+          ])));
+      })));
+
+  return h('div', { class: 'me-gap' },
+    sectionHead('Scoped CI/CD API tokens', 'SHA-256 hashed Bearer tokens for GitHub Actions / automation with explicit expiry and least-privilege scopes.',
+      button('+ Create API token…', 'btn', openCreateToken)),
+    table,
+    statusEl);
+}
+
 async function settingsPage(container) {
-  const [r, schedRes, grRes, grRulesRes, snapRes] = await Promise.all([
-    api('GET', '/api/ssh-key'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'),
+  const [r, schedRes, grRes, grRulesRes, snapRes, tgRes, r2Res, backupRes, gitSyncRes, gitSrcRes, tokRes] = await Promise.all([
+    api('GET', '/api/ssh-key'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'), api('GET', '/api/settings/telegram'),
+    api('GET', '/api/settings/r2'), api('GET', '/api/backup/list'), api('GET', '/api/git/sync'), api('GET', '/api/git/sources'), api('GET', '/api/tokens'),
   ]);
   const sched = schedRes.ok ? schedRes.data : null;
   const grPol = grRes.ok ? grRes.data : { max_cores: 16, max_memory_mb: 32768, max_disk_gb: 500, public_port_policy: 'warn' };
   const grRules = grRulesRes.ok ? (grRulesRes.data.rules || []) : [];
   const snapPol = snapRes.ok ? snapRes.data : { auto_before_risky: 'opt_in', max_auto: 5 };
+  const tgSet = tgRes.ok ? tgRes.data : { configured: false, bot: '', public_url: '' };
+  const r2Set = r2Res.ok ? r2Res.data : null;
+  const backupData = backupRes.ok ? backupRes.data : null;
+  const gitSync = gitSyncRes.ok ? gitSyncRes.data : null;
+  const gitSourcesData = gitSrcRes.ok ? gitSrcRes.data : null;
+  const tokensData = tokRes.ok ? tokRes.data : null;
 
   const reloadSettings = () => settingsPage(container);
 
@@ -2745,6 +3599,48 @@ async function settingsPage(container) {
     snapStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Snapshot policy saved.'));
   });
 
+  const tgToken = input({ type: 'password', autocomplete: 'off', placeholder: tgSet.configured ? '(stored write-only — paste new token to replace)' : '123456:ABC-DEF...' });
+  const tgURL = input({ type: 'url', value: tgSet.public_url || '', placeholder: 'https://infra.example.com', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const tgStatus = h('div');
+  const tgStateLabel = h('span', { class: tgSet.configured ? 'tag' : 'sub' }, tgSet.configured ? ('Configured (@' + (tgSet.bot || 'bot') + ')') : 'Not configured');
+  const saveTgBtn = button('Save Telegram settings', 'btn btn-primary', async () => {
+    saveTgBtn.disabled = true;
+    tgStatus.replaceChildren();
+    const payload = { public_url: tgURL.value.trim() };
+    if (tgToken.value.trim()) payload.token = tgToken.value.trim();
+    const res = await api('PUT', '/api/settings/telegram', payload);
+    saveTgBtn.disabled = false;
+    if (!res.ok) {
+      tgStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    tgToken.value = '';
+    tgStateLabel.className = res.data.configured ? 'tag' : 'sub';
+    tgStateLabel.textContent = res.data.configured ? ('Configured (@' + (res.data.bot || 'bot') + ')') : 'Not configured';
+    tgStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Telegram settings saved.'));
+  });
+  const testTgBtn = button('Send test alert', 'btn', async () => {
+    testTgBtn.disabled = true;
+    tgStatus.replaceChildren();
+    const res = await api('POST', '/api/settings/telegram/test');
+    testTgBtn.disabled = false;
+    if (!res.ok) {
+      tgStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    tgStatus.replaceChildren(h('div', { class: 'notice ok-box' }, 'Test alert sent to your linked Telegram chat.'));
+  });
+  const removeTgBtn = tgSet.configured ? button('Remove bot token', 'btn btn-danger', async () => {
+    removeTgBtn.disabled = true;
+    const res = await api('DELETE', '/api/settings/telegram');
+    removeTgBtn.disabled = false;
+    if (!res.ok) {
+      tgStatus.replaceChildren(notice(res.data.error));
+      return;
+    }
+    reloadSettings();
+  }) : null;
+
   container.replaceChildren(...[
     pageHead('Settings'),
     sectionHead('SSH key', 'The key the dashboard logs in to your hosts with. Its private half never leaves this server.', sshToggle),
@@ -2758,6 +3654,12 @@ async function settingsPage(container) {
       h('div', { class: 'toolbar' }, saveSchedBtn)),
     schedStatus,
     schedTableWrap,
+    sectionHead('Telegram alerting', 'Outbound-only notifications (getUpdates long polling, zero inbound webhook ports) for drift, run failures, and host connectivity.', tgStateLabel),
+    h('div', { class: 'settings-form' },
+      field('Bot token (write-only)', tgToken, 'Dedicated BotFather token stored in secrets/telegram-token (0600). Never returned to the browser.'),
+      field('Dashboard Public URL (optional)', tgURL, 'Used for alert deep-links (for example https://infra.example.com).'),
+      h('div', { class: 'toolbar' }, saveTgBtn, testTgBtn, removeTgBtn)),
+    tgStatus,
     sectionHead('Guardrails', 'Per-machine size quotas, sensitive public firewall port policy, and custom blueprint/machine rules.'),
     h('div', { class: 'settings-form' },
       h('div', { class: 'row three' }, field('Max CPU cores', maxCores), field('Max memory (MB)', maxMem), field('Max disk (GB)', maxDisk)),
@@ -2765,6 +3667,9 @@ async function settingsPage(container) {
       h('div', { class: 'toolbar' }, saveGrBtn)),
     grStatus,
     renderGuardrailRulesSection(grRules, reloadSettings),
+    renderR2AndBackupsSection(r2Set, backupData, reloadSettings),
+    renderGitOpsSection(gitSync, gitSourcesData, reloadSettings),
+    renderAPITokensSection(tokensData, reloadSettings),
     sectionHead('Snapshots', 'Take Proxmox snapshots automatically before template config applies, package updates, playbooks, or in-place machine changes.'),
     h('div', { class: 'settings-form' },
       field('Pre-change Proxmox snapshot', snapMode, 'Aborts the change safely if a requested snapshot fails (for example on storage without snapshot support).'),
@@ -2898,6 +3803,10 @@ const ACTION_TEXT = {
   'machine.accept_drift': 'Accept Proxmox drift',
   'machine.adopt': 'Adopt Proxmox machine',
   'terraform.apply': 'Apply Terraform plan',
+  'token.create': 'Create API token',
+  'token.revoke': 'Revoke API token',
+  'token.delete': 'Delete API token',
+  'token.refused': 'Refused API token request',
   'terraform.export': 'Export Terraform bundle',
   'terraform.restore': 'Restore Terraform state backup',
   'compliance.check': 'Compliance check',
@@ -2906,8 +3815,28 @@ const ACTION_TEXT = {
   'snapshot.create': 'Take machine snapshot',
   'snapshot.rollback': 'Rollback machine snapshot',
   'snapshot.delete': 'Delete machine snapshot',
+  'user.group_roles': 'Update user group access',
+  'telegram.token.set': 'Configure Telegram bot',
+  'telegram.token.clear': 'Remove Telegram bot token',
+  'telegram.url.set': 'Set dashboard public URL',
+  'telegram.test': 'Send test Telegram alert',
+  'telegram.link': 'Link Telegram account',
+  'telegram.unlink': 'Unlink Telegram account',
+  'drift.snooze': 'Snooze drift alert',
+  'drift.unsnooze': 'Unsnooze drift alert',
   'snapshot.auto': 'Auto pre-change snapshot',
   'snapshots.settings': 'Change snapshot policy',
+  'r2.config.save': 'Save Cloudflare R2 config',
+  'r2.config.clear': 'Remove Cloudflare R2 credentials',
+  'r2.test': 'Test Cloudflare R2 connection',
+  'r2.state.migrate': 'Migrate Terraform state to R2',
+  'backup.run': 'Upload off-site encrypted backup',
+  'git.sync.save': 'Save GitOps mirror settings',
+  'git.sync.clear': 'Remove GitOps deploy key',
+  'git.sync.push': 'Push GitOps snapshot',
+  'git.source.add': 'Add inbound GitOps source',
+  'git.source.delete': 'Delete inbound GitOps source',
+  'git.source.sync': 'Sync inbound GitOps source',
 };
 const RESULT_CLASS = { ok: 'st-ok', refused: 'st-changed', failed: 'st-failed' };
 
@@ -2920,6 +3849,39 @@ function detailCell(e) {
 // kit:begin account — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
 // The pages for the accounts: History, Users and Profile. Each tool keeps its
 // own words for them (ROLE_HELP, ACTION_TEXT, RESULT_CLASS, detailCell).
+function renderUnifiedDiff(diffText) {
+  const lines = String(diffText || '').replace(/\r\n/g, '\n').split('\n');
+  return h('pre', { class: 'file diff-view' }, lines.map((line) => {
+    let cls = 'diff-line diff-ctx';
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+      cls = 'diff-line diff-meta';
+    } else if (line.startsWith('+')) {
+      cls = 'diff-line diff-add';
+    } else if (line.startsWith('-')) {
+      cls = 'diff-line diff-del';
+    }
+    return h('span', { class: cls }, line + '\n');
+  }));
+}
+
+function renderPlanBreakdownBar(summary) {
+  const s = summary || {};
+  const add = Number(s.add || 0);
+  const chg = Number(s.change || 0);
+  const rep = Number(s.replace || 0);
+  const des = Number(s.destroy || 0);
+  return h('div', { class: 'plan-breakdown me-gap' },
+    h('span', { class: 'plan-pill plan-add' }, '+' + add + ' Add'),
+    h('span', { class: 'plan-pill plan-change' }, '~' + chg + ' Change'),
+    h('span', { class: 'plan-pill ' + (rep > 0 ? 'plan-replace-alert' : 'plan-replace') }, '↻' + rep + ' Replace'),
+    h('span', { class: 'plan-pill ' + (des > 0 ? 'plan-destroy-alert' : 'plan-destroy') }, '-' + des + ' Destroy'));
+}
+
+function openRunPermalink(runID) {
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  location.hash = '#/runs/' + encodeURIComponent(runID);
+}
+
 function notice(text) {
   return h('div', { class: 'notice' }, text);
 }
@@ -2989,14 +3951,22 @@ async function usersPage(container) {
   const rows = users.map((u) => {
     const isMe = u.id === me.id;
     const base = '/api/users/' + u.id;
+    const scopes = Array.isArray(u.group_roles) ? u.group_roles : [];
+    const roleCell = [
+      u.role,
+      scopes.length > 0
+        ? h('div', { class: 'sub' }, scopes.map((sr) => h('span', { class: 'tag', title: sr.group_name + ': ' + sr.role }, sr.group_name + ' (' + sr.role + ')')))
+        : null,
+    ];
     return h('tr', {},
       h('td', { class: 'name' }, u.username, isMe ? h('span', { class: 'tag' }, 'you') : null),
-      h('td', {}, u.role),
+      h('td', {}, roleCell),
       h('td', {}, dot(u.disabled ? 'off' : 'ok'), u.disabled ? 'Disabled' : 'Active'),
       h('td', { class: 'sub' }, u.totp_enabled ? 'Enabled' : 'Not set up'),
       h('td', { class: 'num sub' }, when(u.created_at)),
       h('td', { class: 'col-act' }, isMe ? null : rowMenu([
         { label: 'Change role…', run: () => changeRoleDialog(u) },
+        u.role !== 'admin' && { label: 'Group access…', run: () => groupRolesDialog(u) },
         { label: 'Reset password…', run: () => resetPasswordDialog(u) },
         { label: 'Reset OTP…', run: () => resetOTPDialog(u) },
         u.disabled
@@ -3041,6 +4011,47 @@ function changeRoleDialog(u) {
     body: [field('Role', role)],
     onSubmit: async () => {
       const message = await submitting('POST', '/api/users/' + u.id + '/role', { role: role.value });
+      if (!message) route();
+      return message;
+    },
+  });
+}
+
+async function groupRolesDialog(u) {
+  const [gr, ur] = await Promise.all([api('GET', '/api/groups'), api('GET', '/api/users/' + u.id + '/group-roles')]);
+  if (!gr.ok || !ur.ok) {
+    infoDialog('Group access for ' + u.username, notice(((gr.ok ? ur : gr).data || {}).error || 'Could not load groups.'));
+    return;
+  }
+  const groups = gr.data.groups || [];
+  const current = new Map((ur.data.group_roles || []).map((x) => [x.group_id, x.role]));
+  const pickers = groups.map((g) => {
+    const cur = current.get(g.id) || '';
+    const sel = h('select', { class: 'input' },
+      h('option', { value: '', selected: cur === '' }, 'No access'),
+      h('option', { value: 'viewer', selected: cur === 'viewer' }, 'viewer'),
+      h('option', { value: 'operator', selected: cur === 'operator' }, 'operator'));
+    return { group: g, select: sel };
+  });
+  openDialog({
+    title: 'Group access for ' + u.username,
+    submitLabel: 'Save access',
+    wide: true,
+    body: [
+      h('p', { class: 'sub' }, 'Assigning one or more groups restricts this user strictly to those groups (403 outside scope). ' +
+        'Leave every group set to No access to preserve global role access.'),
+      groups.length === 0
+        ? h('p', { class: 'sub' }, 'No groups exist yet.')
+        : h('div', { class: 'group-role-list' }, pickers.map(({ group: g, select: sel }) =>
+          h('div', { class: 'group-role-row' },
+            h('div', {}, h('strong', {}, g.name), envBadge(g.environment)),
+            sel))),
+    ],
+    onSubmit: async () => {
+      const roles = pickers
+        .filter((p) => p.select.value !== '')
+        .map((p) => ({ group_id: p.group.id, role: p.select.value }));
+      const message = await submitting('POST', '/api/users/' + u.id + '/group-roles', { roles });
       if (!message) route();
       return message;
     },
@@ -3093,8 +4104,39 @@ function disableDialog(u) {
 }
 
 async function profilePage(container) {
-  const r = await api('GET', '/api/me/sessions');
+  const [r, tgRes] = await Promise.all([api('GET', '/api/me/sessions'), api('GET', '/api/me/telegram')]);
   const sessions = r.ok ? r.data.sessions : [];
+  const tg = tgRes.ok ? tgRes.data : { available: false, linked: false, bot: '' };
+  const linkWrap = h('div');
+
+  const tgCell = () => {
+    if (!tg.available) return h('span', { class: 'sub' }, 'Not configured by an administrator yet.');
+    if (tg.linked) {
+      return [
+        dot('ok'), 'Linked (@' + (tg.bot || 'bot') + ') ',
+        button('Unlink', 'btn btn-small', async () => {
+          const dr = await api('DELETE', '/api/me/telegram');
+          if (!dr.ok) infoDialog('Unlink Telegram', notice(dr.data.error));
+          else route();
+        }),
+      ];
+    }
+    return [
+      button('Link Telegram…', 'btn btn-small btn-primary', async () => {
+        const lr = await api('POST', '/api/me/telegram/link');
+        if (!lr.ok) {
+          linkWrap.replaceChildren(notice(lr.data.error));
+          return;
+        }
+        linkWrap.replaceChildren(h('div', { class: 'notice ok-box' },
+          h('div', {}, 'Open this one-time link in Telegram and press Start (expires in 10 minutes):'),
+          h('div', { class: 'toolbar' },
+            h('a', { class: 'btn btn-small btn-primary', href: lr.data.url, target: '_blank', rel: 'noopener noreferrer' }, lr.data.url),
+            button('I pressed Start (refresh)', 'btn btn-small', () => route()))));
+      }),
+      linkWrap,
+    ];
+  };
 
   const others = sessions.filter((s) => !s.current).length;
   const signOutOthers = button('Sign out everywhere else', 'btn', async () => {
@@ -3109,6 +4151,7 @@ async function profilePage(container) {
     h('dl', { class: 'facts' },
       h('dt', {}, 'Username'), h('dd', {}, me.username),
       h('dt', {}, 'Role'), h('dd', {}, me.role, h('span', { class: 'sub' }, ' — ' + ROLE_HELP[me.role])),
+      h('dt', {}, 'Telegram'), h('dd', {}, tgCell()),
       h('dt', {}, 'Password'), h('dd', {}, button('Change password…', 'btn btn-small', changePasswordDialog)),
       h('dt', {}, 'Two-factor authentication'), h('dd', {},
         me.totp_enabled ? 'Enabled (TOTP)' : 'Not set up',
@@ -3528,12 +4571,22 @@ function deleteVaultDialog(e) {
 // an admin's.
 
 async function playbooksPage(container) {
-  const [r, missing] = await Promise.all([api('GET', '/api/playbooks'), ansibleNotice()]);
+  const [r, missing, gitSrcRes] = await Promise.all([
+    api('GET', '/api/playbooks'),
+    ansibleNotice(),
+    isAdmin() ? api('GET', '/api/git/sources') : Promise.resolve({ ok: false }),
+  ]);
   if (!r.ok) {
     container.replaceChildren(pageHead('Playbooks'), notice(r.data.error));
     return;
   }
   const list = r.data.playbooks;
+  const gitByPlaybook = new Map();
+  if (gitSrcRes && gitSrcRes.ok) {
+    for (const s of (gitSrcRes.data.sources || [])) {
+      if (s.kind === 'playbook') gitByPlaybook.set(s.target_name, s);
+    }
+  }
   const addRaw = button([icon(ICON_FILE), 'New raw YAML'], 'btn', () => playbookDialog(''));
   const addBuilder = button([icon(ICON_PLUS), 'New playbook (Builder)'], 'btn btn-primary', () => playbookBuilderDialog(''));
   const head = pageHead(
@@ -3544,11 +4597,20 @@ async function playbooksPage(container) {
   head.classList.add('playbooks-head');
 
   const rowActions = (p) => {
+    const gsrc = gitByPlaybook.get(p.name);
     const runBtn = iconOnly('Run on…', ICON_PLAY, () => runPlaybookDialog(p.name));
     runBtn.classList.add('pb-run');
     const editLabel = p.has_builder ? 'Edit in Builder…' : 'Edit YAML…';
     const editBtn = iconOnly(editLabel, ICON_EDIT, () => (p.has_builder ? playbookBuilderDialog(p.name) : playbookDialog(p.name)));
     const moreBtn = rowMenu([
+      gsrc && {
+        label: 'Sync from Git (' + gsrc.ref + ')',
+        run: async () => {
+          const sr = await api('POST', '/api/git/sources/' + gsrc.id + '/sync', {});
+          if (!sr.ok) { infoDialog('Sync playbook from Git', notice(sr.data.error)); return; }
+          playbooksPage(container);
+        },
+      },
       { label: 'Export .zip', run: () => downloadExport('/api/playbooks/' + encodeURIComponent(p.name) + '/export', 'ansible-' + p.name + '.zip') },
       { label: 'Delete…', danger: true, run: () => deletePlaybookDialog(p.name) },
     ]);
@@ -3567,29 +4629,90 @@ async function playbooksPage(container) {
           button([icon(ICON_FILE), 'New raw YAML'], 'btn', () => playbookDialog(''))))
       : h('table', { class: 'playbooks-table' },
         h('thead', {}, h('tr', {}, th('Name'), th('Mode', 'col-hide'), th('Saved'), th('', 'col-act'))),
-        h('tbody', {}, list.map((p) => h('tr', {},
-          h('td', { class: 'name' }, h('span', { class: 'pb-name' }, icon(ICON_PLAYBOOKS), h('span', { class: 'mono' }, p.name))),
-          h('td', { class: 'col-hide' }, h('span', { class: 'tag pb-mode' }, icon(p.has_builder ? ICON_LAYERS : ICON_CODE), p.has_builder ? 'Builder' : 'YAML')),
-          h('td', { class: 'num sub' }, h('span', { class: 'pb-saved' }, icon(ICON_CLOCK), when(p.updated_at))),
-          h('td', { class: 'col-act' }, rowActions(p)))))));
+        h('tbody', {}, list.map((p) => {
+          const gsrc = gitByPlaybook.get(p.name);
+          return h('tr', {},
+            h('td', { class: 'name' }, h('span', { class: 'pb-name' }, icon(ICON_PLAYBOOKS), h('span', { class: 'mono' }, p.name),
+              gsrc ? h('span', { class: 'tag', title: gsrc.repo_url + ' @ ' + gsrc.ref }, 'Git: ' + gsrc.ref) : null)),
+            h('td', { class: 'col-hide' }, h('span', { class: 'tag pb-mode' }, icon(p.has_builder ? ICON_LAYERS : ICON_CODE), p.has_builder ? 'Builder' : 'YAML')),
+            h('td', { class: 'num sub' }, h('span', { class: 'pb-saved' }, icon(ICON_CLOCK), when(p.updated_at))),
+            h('td', { class: 'col-act' }, rowActions(p)));
+        }))));
 }
 
 const PLAYBOOK_START = '- name: What this playbook does\n  hosts: all\n  become: true\n  tasks:\n    - name: A first task\n      ansible.builtin.debug:\n        msg: hello\n';
 
 async function playbookDialog(name, initialText) {
   let text = initialText !== undefined ? initialText : PLAYBOOK_START;
-  if (name && initialText === undefined) {
-    const r = await api('GET', '/api/playbooks/' + encodeURIComponent(name));
-    if (!r.ok) {
-      infoDialog('Edit ' + name, notice(r.data.error));
-      return;
-    }
-    text = r.data.content;
+  const reqs = [getPlaybookCatalog()];
+  if (name && initialText === undefined) reqs.push(api('GET', '/api/playbooks/' + encodeURIComponent(name)));
+  const [catalog, r] = await Promise.all(reqs);
+  if (r && !r.ok) {
+    infoDialog('Edit ' + name, notice(r.data.error));
+    return;
   }
+  if (r && r.ok) text = r.data.content;
+
   const nameBox = input({ type: 'text', value: name, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '', placeholder: 'tune-kernel', readonly: name ? '' : null });
   const editor = h('textarea', { class: 'input editor', rows: '20', spellcheck: 'false', autocapitalize: 'none', wrap: 'off' });
   editor.value = text;
+  const liveStatus = h('div', { class: 'builder-status' });
   const detail = h('pre', { class: 'log log-short', hidden: true });
+
+  const snippetSelect = h('select', { class: 'input' },
+    h('option', { value: '' }, 'Insert Task Snippet…'),
+    (catalog || []).map((t) => h('option', { value: t.type }, t.title + ' (' + t.module + ')')));
+  snippetSelect.addEventListener('change', async () => {
+    const val = snippetSelect.value;
+    if (!val) return;
+    snippetSelect.disabled = true;
+    const snippet = await buildTaskSnippetYAML(val);
+    snippetSelect.disabled = false;
+    snippetSelect.value = '';
+    if (!snippet) return;
+    insertAtCursor(editor, snippet);
+  });
+
+  let checkSeq = 0;
+  let checkTimer = null;
+  async function runLiveCheck() {
+    const seq = ++checkSeq;
+    const body = { name: nameBox.value.trim(), content: editor.value };
+    if (!body.content.trim()) {
+      liveStatus.replaceChildren(notice('Playbook is empty.'));
+      return;
+    }
+    const res = await api('POST', '/api/playbooks/check', body);
+    if (seq !== checkSeq) return;
+    if (!res.ok) {
+      liveStatus.replaceChildren(notice(res.data.error || 'Playbook validation failed.'));
+      if (res.data.detail) {
+        detail.textContent = res.data.detail;
+        detail.hidden = false;
+      } else {
+        detail.hidden = true;
+      }
+      return;
+    }
+    detail.hidden = true;
+    const warns = res.data.warnings || [];
+    const label = res.data.syntax_checked ? 'AST guardrails & Ansible syntax passed' : 'AST guardrails & YAML passed';
+    if (warns.length === 0) {
+      liveStatus.replaceChildren(h('div', { class: 'builder-ok' }, label));
+    } else {
+      liveStatus.replaceChildren(h('div', { class: 'builder-warn' },
+        h('strong', {}, label + ' (with warnings):'),
+        h('ul', {}, warns.map((w) => h('li', {}, w)))));
+    }
+  }
+  function scheduleLiveCheck() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(runLiveCheck, 400);
+  }
+  editor.addEventListener('input', scheduleLiveCheck);
+  nameBox.addEventListener('input', scheduleLiveCheck);
+  runLiveCheck();
+
   openDialog({
     title: name ? 'Edit ' + name : 'New playbook',
     submitLabel: 'Check and save',
@@ -3597,21 +4720,23 @@ async function playbookDialog(name, initialText) {
     wide: true,
     body: [
       field('Name', nameBox, 'Lowercase letters, digits, dash and underscore.'),
-      field('Playbook (YAML)', editor, 'It is saved only if ansible-playbook --syntax-check accepts it. Use no_log: true on a task that handles a secret.'),
+      h('div', { class: 'builder-yaml-tools' }, snippetSelect),
+      field('Playbook (YAML)', editor, 'Live AST + YAML checks run while you type. Saved only if ansible-playbook --syntax-check accepts it.'),
+      liveStatus,
       detail,
     ],
     onSubmit: async () => {
       detail.hidden = true;
-      const r = await api('POST', '/api/playbooks', { name: nameBox.value.trim(), content: editor.value });
-      if (r.ok) {
+      const res = await api('POST', '/api/playbooks', { name: nameBox.value.trim(), content: editor.value });
+      if (res.ok) {
         route();
         return null;
       }
-      if (r.data.detail) {
-        detail.textContent = r.data.detail;
+      if (res.data.detail) {
+        detail.textContent = res.data.detail;
         detail.hidden = false;
       }
-      return r.data.error;
+      return res.data.error;
     },
   });
 }
@@ -3638,21 +4763,37 @@ async function runPlaybookDialog(name) {
     return;
   }
   const where = h('select', { class: 'input' },
+    h('optgroup', { label: 'Environments' },
+      ['dev', 'staging', 'prod'].map((env) => h('option', { value: 'e' + env }, env.toUpperCase() + ' environment'))),
     h('optgroup', { label: 'Groups' }, groups.data.groups.map((g) => h('option', { value: 'g' + g.id }, g.name + ' (' + g.hosts.length + ' hosts)'))),
     h('optgroup', { label: 'Hosts' }, hosts.data.hosts.map((x) => h('option', { value: 'h' + x.id }, x.name))));
+  const tagsInput = input({ placeholder: 'e.g. nginx,ssl (optional)' });
+  const limitInput = input({ placeholder: 'e.g. web-1,web-2 (optional host subset)' });
   openDialog({
     title: 'Run ' + name,
-    submitLabel: 'Preview',
+    submitLabel: 'Dry Run (--check --diff)',
     busyLabel: 'Opening…',
     body: [
-      field('On', where),
-      h('p', { class: 'sub' }, 'The Preview is a dry run: it shows what would change and changes nothing. You can run it from there.'),
+      field('Target', where),
+      field('Tags (--tags)', tagsInput, 'Optional comma-separated Ansible tags.'),
+      field('Limit hosts (--limit)', limitInput, 'Optional comma-separated host names to restrict execution.'),
+      h('p', { class: 'sub' }, 'Dry Run executes with --check --diff and displays colorized file diffs without changing anything. You can run it for real from the Dry Run dialog.'),
     ],
     onSubmit: async () => {
-      const kind = where.value[0];
-      const id = Number(where.value.slice(1));
-      const target = kind === 'g' ? { group_id: id } : { host_id: id };
-      const label = name + ' on ' + (kind === 'g' ? 'group ' : 'host ') + where.selectedOptions[0].textContent.replace(/ \(\d+ hosts\)$/, '');
+      const val = where.value;
+      const kind = val[0];
+      const raw = val.slice(1);
+      const target = kind === 'e'
+        ? { environment: raw }
+        : (kind === 'g' ? { group_id: Number(raw) } : { host_id: Number(raw) });
+      const tagsVal = tagsInput.value.trim();
+      const lim = limitInput.value.split(',').map((s) => s.trim()).filter(Boolean);
+      if (tagsVal) target.tags_expr = tagsVal;
+      if (lim.length) target.limit_hosts = lim;
+      const targetLabel = kind === 'e'
+        ? ('environment ' + raw)
+        : ((kind === 'g' ? 'group ' : 'host ') + where.selectedOptions[0].textContent.replace(/ \(\d+ hosts\)$/, ''));
+      const label = name + ' on ' + targetLabel;
       const path = '/api/playbooks/' + encodeURIComponent(name) + '/run';
       previewDialog(label, target, '', {
         path,
@@ -4098,7 +5239,10 @@ function tfRecap(answer) {
     ['Created', answer.created], ['Changed in place', answer.updated], ['Recreated', answer.replaced],
     ['Destroyed', answer.destroyed], ['Added as hosts', answer.hosts_added], ['Configured', answer.configured],
   ].filter(([, list]) => list && list.length).map(([label, list]) => [label, list.join(', ')]);
-  return h('div', {}, items.length ? factRows(items) : null, (answer.warnings || []).map((w) => notice(w)));
+  const link = answer.run_id
+    ? h('div', { class: 'toolbar me-gap' }, button('Open permalink log', 'btn btn-small', () => openRunPermalink(answer.run_id)))
+    : null;
+  return h('div', {}, items.length ? factRows(items) : null, (answer.warnings || []).map((w) => notice(w)), link);
 }
 
 function planChangesTable(changes) {
@@ -4126,29 +5270,45 @@ function reviewTerraformDialog(reqBody) {
       body.replaceChildren(...[r.data.missing ? notice(r.data.error) : problem(r.data), ranBlock(r.data.commands)].filter(Boolean));
       return;
     }
-    const { target_id, plan, plain_summary, changes, guardrails, applicable, commands, snapshot_policy, has_inplace_updates } = r.data;
+    const { target_id, target_name, plan, plain_summary, changes, guardrails, applicable, requires_confirm, commands, snapshot_policy, has_inplace_updates } = r.data;
     const destructive = (plan.summary.replace || 0) > 0 || (plan.summary.destroy || 0) > 0;
+    const needsConfirm = Boolean(requires_confirm || destructive);
+    const confirmTargetName = target_name || 'default';
     const needsAck = Boolean(guardrails && guardrails.status === 'warning');
     let acked = false;
+    let applyBtn = null;
+    const syncApply = () => {
+      if (!applyBtn) return;
+      applyBtn.disabled = (needsAck && !acked) || (confirmCtrl && !confirmCtrl.isValid());
+    };
+    const confirmCtrl = applicable && isAdmin() && needsConfirm ? typedConfirmControl(
+      confirmTargetName,
+      'DESTRUCTIVE PLAN · ' + confirmTargetName,
+      syncApply
+    ) : null;
     const snapOpt = renderSnapshotOptIn(snapshot_policy, has_inplace_updates ? 'machines updated in place' : '');
-    const applyBtn = applicable && isAdmin()
+    applyBtn = applicable && isAdmin()
       ? button(destructive ? 'Apply (destroys machines)' : 'Apply this plan', destructive ? 'btn btn-danger' : 'btn btn-primary', () => {
+        if (confirmCtrl && !confirmCtrl.isValid()) return;
         const snapVal = snapOpt.read();
         dlg.close();
         logDialog('Applying Terraform plan', {
           plan_id: plan.id,
           ...(target_id ? { target_id } : {}),
+          ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
           ...(snapVal !== undefined ? { take_snapshot: snapVal } : {}),
           ...(needsAck ? { acknowledged_warnings: guardrails.items || [] } : {}),
         }, { path: '/api/terraform/apply', recap: tfRecap, failed: (a) => Boolean(a.error) });
       }) : null;
-    if (applyBtn && needsAck) applyBtn.disabled = true;
+    syncApply();
 
     body.replaceChildren(h('div', {},
       h('div', { class: 'review-head' }, h('p', { class: 'plan-summary' }, plain_summary), applyBtn),
+      renderPlanBreakdownBar(plan.summary),
       destructive ? h('div', { class: 'notice danger-box' }, 'Warning: this plan will destroy or recreate machines. Data inside a destroyed machine is lost, and Proxmox snapshots do not survive destroy or replace — take a vzdump backup first.') : null,
+      confirmCtrl ? confirmCtrl.node : null,
       snapOpt.node,
-      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; if (applyBtn) applyBtn.disabled = !acked; } : null),
+      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; syncApply(); } : null),
       changes.length > 0 ? planChangesTable(changes) : h('p', { class: 'sub' }, 'Everything in Proxmox already matches the desired machines.'),
       applicable ? h('p', { class: 'sub' }, 'Only this exact saved plan is applied, once, within 15 minutes.') : null,
       ranBlock(commands)));
@@ -4247,10 +5407,183 @@ const ICON_GROUPS = 'M2.5 4.5h11v8h-11zM2.5 4.5l1.5-2h3l1 2';
 // refresh: the page draws itself again every 15 seconds while nothing is being
 // done on it, because what it shows changes by itself (the check every minute,
 // a reboot finishing).
+async function retryRunByID(runID, existingRun) {
+  let rec = existingRun;
+  if (!rec) {
+    const rr = await api('GET', '/api/runs/' + encodeURIComponent(runID));
+    if (!rr.ok) {
+      infoDialog('Retry failed hosts', notice(rr.data.error));
+      return;
+    }
+    rec = rr.data.run;
+  }
+  const failed = rec.failed_hosts || [];
+  if (failed.length === 0) {
+    infoDialog('Retry failed hosts', notice('This run has no failed hosts to retry.'));
+    return;
+  }
+  const meta = rec.target_meta || {};
+  const isProd = meta.environment === 'prod';
+  const expectedConfirm = meta.target_name || rec.target || '';
+  if (isProd && expectedConfirm) {
+    let submitBtn = null;
+    const syncBtn = () => { if (submitBtn) submitBtn.disabled = !confirmCtrl.isValid(); };
+    const confirmCtrl = typedConfirmControl(expectedConfirm, 'PROD RETRY · ' + expectedConfirm, syncBtn);
+    const dlg = openDialog({
+      title: 'Retry ' + failed.length + ' failed host(s)?',
+      submitLabel: 'Retry failed hosts',
+      body: [
+        h('p', {}, 'Runs with --limit ', h('span', { class: 'mono' }, failed.join(', ')), rec.tags ? (' and --tags ' + rec.tags) : ''),
+        confirmCtrl.node,
+      ],
+      onSubmit: async () => {
+        if (!confirmCtrl.isValid()) return 'Type ' + expectedConfirm + ' to confirm.';
+        logDialog('Retrying failed hosts (' + failed.join(', ') + ')', {
+          mode: 'apply',
+          confirm_target: confirmCtrl.value(),
+        }, { path: '/api/runs/' + encodeURIComponent(runID) + '/retry' });
+        return null;
+      },
+    });
+    submitBtn = dlg.querySelector('button[type="submit"]');
+    syncBtn();
+    return;
+  }
+  logDialog('Retrying failed hosts (' + failed.join(', ') + ')', {
+    mode: 'apply',
+  }, { path: '/api/runs/' + encodeURIComponent(runID) + '/retry' });
+}
+
+function extractFailedLogText(logText) {
+  const lines = String(logText || '').replace(/\r\n/g, '\n').split('\n');
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^(fatal:|failed:|UNREACHABLE!|Error:)|FAILED! =>|failed=[1-9]/i.test(l.trim())) {
+      hits.push(l);
+      if (i + 1 < lines.length && lines[i + 1].trim() !== '' && !hits.includes(lines[i + 1])) {
+        hits.push(lines[i + 1]);
+      }
+    }
+  }
+  return hits.length > 0 ? hits.join('\n') : lines.slice(-25).join('\n');
+}
+
+function renderFilteredRunLog(logText, filter) {
+  const lines = String(logText || '').replace(/\r\n/g, '\n').split('\n');
+  const nodes = [];
+  for (const line of lines) {
+    const low = line.toLowerCase();
+    const isFail = /fatal:|failed:|failed!|unreachable!|error:/i.test(line) || /\bfailed=[1-9]/.test(line);
+    const isChg = /^changed:|^~|\bchanged=[1-9]/.test(line.trim()) || (line.startsWith('+') && !line.startsWith('+++'));
+    if (filter === 'failed' && !isFail) continue;
+    if (filter === 'changed' && !isChg) continue;
+    const cls = isFail ? 'run-line run-line-fail' : (isChg ? 'run-line run-line-chg' : 'run-line');
+    nodes.push(h('div', { class: cls }, line || ' '));
+  }
+  if (nodes.length === 0) {
+    return emptyText('No log lines match the "' + filter + '" filter.');
+  }
+  return h('div', { class: 'run-log mono' }, nodes);
+}
+
+async function runsPage(container, parsed) {
+  if (parsed && parsed.sub) {
+    const r = await api('GET', '/api/runs/' + encodeURIComponent(parsed.sub));
+    if (!r.ok) {
+      container.replaceChildren(pageHead('Run details', null, h('a', { class: 'btn', href: '#/runs' }, 'All runs')), notice(r.data.error));
+      return;
+    }
+    const { run, retryable } = r.data;
+    const stCls = run.status === 'ok' ? 'st-ok' : (run.status === 'failed' ? 'st-failed' : 'sub');
+    const dur = run.finished_at && run.started_at ? Math.max(0, run.finished_at - run.started_at) + 's' : 'running';
+
+    const copyLinkBtn = button('Copy Permalink', 'btn', () => copyText(location.href));
+    const copyErrBtn = run.failed_hosts && run.failed_hosts.length > 0 || run.status === 'failed'
+      ? button('Copy Failed Error', 'btn', () => copyText(extractFailedLogText(run.log_text)))
+      : null;
+    const retryBtn = retryable
+      ? button('Retry Failed Hosts (' + run.failed_hosts.length + ')', 'btn btn-primary', () => retryRunByID(run.id, run))
+      : null;
+
+    let activeFilter = 'all';
+    const logHost = h('div', {}, renderFilteredRunLog(run.log_text, 'all'));
+    const filterButtons = {};
+    const setFilter = (f) => {
+      activeFilter = f;
+      for (const [k, btn] of Object.entries(filterButtons)) {
+        btn.className = k === f ? 'btn btn-small btn-primary' : 'btn btn-small';
+      }
+      logHost.replaceChildren(renderFilteredRunLog(run.log_text, activeFilter));
+    };
+    filterButtons.all = button('All', 'btn btn-small btn-primary', () => setFilter('all'));
+    filterButtons.changed = button('Changed', 'btn btn-small', () => setFilter('changed'));
+    filterButtons.failed = button('Failed', 'btn btn-small', () => setFilter('failed'));
+
+    setContent(container,
+      pageHead('Run: ' + run.target,
+        run.action + ' by ' + (run.username || 'system') + ' · ' + when(run.started_at) + ' (' + dur + ')',
+        retryBtn, copyErrBtn, copyLinkBtn, h('a', { class: 'btn', href: '#/runs' }, 'All runs')),
+      h('div', { class: 'toolbar' },
+        h('span', { class: 'tag ' + stCls }, run.status.toUpperCase()),
+        run.dry_run ? h('span', { class: 'tag' }, 'DRY RUN (--check)') : null,
+        run.tags ? h('span', { class: 'tag mono' }, '--tags ' + run.tags) : null,
+        run.limit_expr ? h('span', { class: 'tag mono' }, '--limit ' + run.limit_expr) : null),
+      run.failed_hosts && run.failed_hosts.length > 0
+        ? notice('Failed hosts: ' + run.failed_hosts.join(', '))
+        : (run.summary ? h('p', { class: 'sub' }, run.summary) : null),
+      h('div', { class: 'review-head me-gap' },
+        h('h3', {}, 'Execution log'),
+        h('div', { class: 'toolbar' }, filterButtons.all, filterButtons.changed, filterButtons.failed)),
+      logHost);
+    return;
+  }
+
+  const r = await api('GET', '/api/runs?limit=80');
+  if (!r.ok) {
+    container.replaceChildren(pageHead('Runs'), notice(r.data.error));
+    return;
+  }
+  const runs = r.data.runs || [];
+  let stFilter = 'all';
+  const tbody = h('tbody', {});
+  const drawRows = () => {
+    const visible = stFilter === 'all' ? runs : runs.filter((x) => x.status === stFilter);
+    tbody.replaceChildren(...(visible.length ? visible.map((x) => {
+      const cls = x.status === 'ok' ? 'st-ok' : (x.status === 'failed' ? 'st-failed' : 'sub');
+      return h('tr', {},
+        h('td', { class: 'num sub' }, when(x.started_at)),
+        h('td', {}, h('span', { class: 'tag' }, x.kind), x.dry_run ? [' ', h('span', { class: 'tag' }, 'dry')] : null),
+        h('td', { class: 'name' }, h('a', { href: '#/runs/' + encodeURIComponent(x.id) }, x.target)),
+        h('td', {}, h('span', { class: cls }, x.status)),
+        h('td', { class: 'col-hide' }, x.username || '—'),
+        h('td', { class: 'wrap sub' }, (x.failed_hosts && x.failed_hosts.length) ? x.failed_hosts.join(', ') : (x.summary || '—')),
+        h('td', { class: 'col-act' }, h('a', { class: 'btn btn-small', href: '#/runs/' + encodeURIComponent(x.id) }, 'View')));
+    }) : [h('tr', {}, h('td', { colspan: '7', class: 'sub' }, 'No persisted runs recorded yet.'))]));
+  };
+  const statusSel = h('select', { class: 'input input-small' },
+    h('option', { value: 'all' }, 'All statuses'),
+    h('option', { value: 'failed' }, 'Failed only'),
+    h('option', { value: 'ok' }, 'Succeeded only'));
+  statusSel.addEventListener('change', () => {
+    stFilter = statusSel.value;
+    drawRows();
+  });
+  drawRows();
+
+  setContent(container,
+    pageHead('Runs', 'Shareable run logs, unified diffs, and 1-click failed host retries.'),
+    h('div', { class: 'hosts-filters' }, statusSel),
+    h('table', {},
+      h('thead', {}, h('tr', {}, th('Started'), th('Kind'), th('Target'), th('Status'), th('User', 'col-hide'), th('Summary / Failed hosts'), th('', 'col-act'))),
+      tbody));
+}
+
 const pages = [
   { id: 'overview', title: 'Overview', icon: ICON_OVERVIEW, render: overviewPage, refresh: true },
   { id: 'hosts', title: 'Hosts', icon: ICON_HOSTS, render: hostsPage, refresh: true },
   { id: 'machines', title: 'Machines', icon: ICON_MACHINES, render: machinesPage, refresh: true },
+  { id: 'runs', title: 'Runs', icon: ICON_PLAY, render: runsPage, refresh: false },
   { id: 'users', title: 'Users', icon: ICON_USERS, render: usersPage, adminOnly: true },
   { id: 'groups', title: 'Groups', icon: ICON_GROUPS, render: groupsPage, adminOnly: true },
   { id: 'access', title: 'Access', icon: ICON_ACCESS, render: accessPage, adminOnly: true },
@@ -4278,7 +5611,7 @@ function parseHash() {
 function currentPage(parsed = parseHash()) {
   const id = parsed.id === 'secrets' ? 'vault' : parsed.id;
   const pageId = parsed.sub
-    ? (id === 'hosts' && parsed.sub === 'add' ? 'hosts' : '')
+    ? ((id === 'hosts' && parsed.sub === 'add') ? 'hosts' : (id === 'runs' ? 'runs' : ''))
     : id;
   return visiblePages().find((p) => p.id === pageId) || pages[0];
 }
@@ -4361,8 +5694,162 @@ function showApp() {
   applyCommandsSwitch();
   document.getElementById('sidebar-foot').replaceChildren(userBlock());
   renderServerLine();
+  refreshActiveRuns();
+  if (!runsTimer) runsTimer = setInterval(refreshActiveRuns, 5000);
   route();
 }
+
+// Stage 18: Global Command Palette (Ctrl+K / Cmd+K)
+let cmdPaletteOpen = false;
+async function openCommandPalette() {
+  if (!me || cmdPaletteOpen) return;
+  cmdPaletteOpen = true;
+  const reqs = [
+    api('GET', '/api/hosts'),
+    api('GET', '/api/stacks'),
+    isAdmin() ? api('GET', '/api/groups') : Promise.resolve({ ok: false }),
+    isAdmin() ? api('GET', '/api/playbooks') : Promise.resolve({ ok: false }),
+  ];
+
+  const queryEl = input({ type: 'search', placeholder: 'Type host, group, stack, playbook, or page…', autocomplete: 'off', spellcheck: 'false' });
+  const listEl = h('div', { class: 'cmd-palette-list' }, emptyText('Loading workspace items…'));
+  let allItems = [];
+  let shownItems = [];
+  let selectedIdx = 0;
+
+  let dlg = null;
+  const closePalette = () => {
+    cmdPaletteOpen = false;
+    if (dlg && dlg.open) dlg.close();
+  };
+
+  const navItems = visiblePages().map((p) => ({
+    kind: 'Page',
+    title: p.title,
+    sub: '#/' + p.id,
+    search: (p.title + ' ' + p.id).toLowerCase(),
+    run: () => { location.hash = '#/' + p.id; },
+  }));
+  allItems = [
+    ...navItems,
+    ...(isAdmin() ? [
+      { kind: 'Tab', title: 'Custom Terraform Stacks', sub: '#/machines?tab=stacks', search: 'stacks terraform hcl', run: () => { location.hash = '#/machines?tab=stacks'; } },
+      { kind: 'Tab', title: 'Cloudflare DNS', sub: '#/machines?tab=dns', search: 'dns cloudflare', run: () => { location.hash = '#/machines?tab=dns'; } },
+      { kind: 'Tab', title: 'AWS EC2', sub: '#/machines?tab=aws', search: 'aws ec2 cloud', run: () => { location.hash = '#/machines?tab=aws'; } },
+      { kind: 'Action', title: 'Scoped CI/CD API Tokens', sub: 'Settings -> API tokens', search: 'api token bearer ci cd github actions', run: () => { location.hash = '#/settings'; } },
+    ] : []),
+    { kind: 'Action', title: 'Active Runs & Concurrency Queue', sub: 'Inspect live locks & active workers', search: 'active runs lock queue', run: () => activeRunsDialog() },
+  ];
+
+  const activate = (item) => {
+    if (!item) return;
+    closePalette();
+    item.run();
+  };
+
+  const renderList = () => {
+    const q = queryEl.value.trim().toLowerCase();
+    shownItems = allItems.filter((it) => !q || it.search.includes(q)).slice(0, 40);
+    if (selectedIdx >= shownItems.length) selectedIdx = Math.max(0, shownItems.length - 1);
+    if (shownItems.length === 0) {
+      listEl.replaceChildren(emptyText('No matching hosts, groups, stacks, playbooks, or actions.'));
+      return;
+    }
+    listEl.replaceChildren(...shownItems.map((it, i) => {
+      const row = h('button', {
+        type: 'button',
+        class: i === selectedIdx ? 'cmd-palette-item selected' : 'cmd-palette-item',
+      },
+      h('div', { class: 'cmd-palette-meta' },
+        h('div', { class: 'cmd-palette-title' }, it.title),
+        h('div', { class: 'cmd-palette-sub' }, it.sub)),
+      h('span', { class: 'cmd-palette-kind' }, it.kind));
+      row.addEventListener('click', () => activate(it));
+      return row;
+    }));
+  };
+
+  queryEl.addEventListener('input', () => { selectedIdx = 0; renderList(); });
+  queryEl.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (shownItems.length > 0) { selectedIdx = (selectedIdx + 1) % shownItems.length; renderList(); }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (shownItems.length > 0) { selectedIdx = (selectedIdx - 1 + shownItems.length) % shownItems.length; renderList(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      activate(shownItems[selectedIdx]);
+    }
+  });
+
+  dlg = openDialog({
+    title: 'Command Palette',
+    submitLabel: '',
+    wide: true,
+    body: [queryEl, listEl],
+  });
+  dlg.addEventListener('close', () => { cmdPaletteOpen = false; });
+  renderList();
+  queryEl.focus();
+
+  const [hostsRes, stacksRes, groupsRes, pbRes] = await Promise.all(reqs);
+  const dynamic = [];
+  if (hostsRes.ok && hostsRes.data.hosts) {
+    for (const x of hostsRes.data.hosts) {
+      dynamic.push({
+        kind: 'Host · ' + (x.environment || 'prod').toUpperCase(),
+        title: x.name,
+        sub: x.address + (x.jump_host ? ' via ' + x.jump_host : '') + (x.notes ? ' · ' + x.notes : ''),
+        search: (x.name + ' ' + x.address + ' ' + (x.environment || '') + ' ' + (x.jump_host || '') + ' ' + (x.notes || '')).toLowerCase(),
+        run: () => detailsDialog(x),
+      });
+    }
+  }
+  if (groupsRes.ok && groupsRes.data.groups) {
+    for (const g of groupsRes.data.groups) {
+      dynamic.push({
+        kind: 'Group',
+        title: g.name,
+        sub: (g.environment || 'prod').toUpperCase() + ' · ' + (g.hosts || []).length + ' hosts' + (g.notes ? ' · ' + g.notes : ''),
+        search: ('group ' + g.name + ' ' + (g.environment || '') + ' ' + (g.notes || '')).toLowerCase(),
+        run: () => { location.hash = '#/groups'; },
+      });
+    }
+  }
+  if (stacksRes.ok && stacksRes.data.stacks) {
+    for (const st of stacksRes.data.stacks) {
+      dynamic.push({
+        kind: 'Stack',
+        title: st.name,
+        sub: (st.environment || 'prod').toUpperCase() + ' · Custom Terraform stack',
+        search: ('stack terraform ' + st.name + ' ' + (st.environment || '')).toLowerCase(),
+        run: () => { location.hash = '#/machines?tab=stacks'; },
+      });
+    }
+  }
+  if (pbRes.ok && pbRes.data.playbooks) {
+    for (const pb of pbRes.data.playbooks) {
+      dynamic.push({
+        kind: 'Playbook',
+        title: pb.name,
+        sub: 'Run dry-run or open Playbooks',
+        search: ('playbook ' + pb.name).toLowerCase(),
+        run: () => runPlaybookDialog(pb.name),
+      });
+    }
+  }
+  allItems = [...dynamic, ...allItems];
+  renderList();
+}
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'k') {
+    if (!me) return;
+    e.preventDefault();
+    openCommandPalette();
+  }
+});
 
 window.addEventListener('hashchange', route);
 

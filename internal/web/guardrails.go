@@ -343,10 +343,31 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		Machines   []topoMachine `json:"machines"`
 	}
 
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "check user scope", err)
+		return
+	}
 	hosts, err := store.ListHosts(s.db)
 	if err != nil {
 		serverError(w, "list hosts", err)
 		return
+	}
+	if sc.scoped {
+		filteredHosts := make([]store.Host, 0, len(hosts))
+		for _, h := range hosts {
+			if sc.canHost(h.ID, ActionView) {
+				filteredHosts = append(filteredHosts, h)
+			}
+		}
+		hosts = filteredHosts
+		filteredMachines := make([]store.Machine, 0, len(machines))
+		for _, m := range machines {
+			if sc.canMachine(m, ActionView) {
+				filteredMachines = append(filteredMachines, m)
+			}
+		}
+		machines = filteredMachines
 	}
 	targets, _ := store.ListProxmoxTargets(s.db)
 	targetNames := map[int64]string{}
@@ -448,4 +469,13 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request, me store.User)
 		out[i] = tn
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
+}
+
+// checkTypedConfirmation verifies that confirmTarget matches exactName when an
+// operation targets a prod environment or a destructive Terraform plan (Stage 13 / OD-51).
+func checkTypedConfirmation(confirmTarget, exactName, reason string) error {
+	if strings.TrimSpace(confirmTarget) != exactName {
+		return fmt.Errorf("Typed confirmation required (%s): type %q in confirm_target to proceed.", reason, exactName)
+	}
+	return nil
 }

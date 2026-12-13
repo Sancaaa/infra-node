@@ -43,18 +43,30 @@ func viewOf(h store.Host) hostView {
 }
 
 func targetOf(h store.Host) remote.Target {
-	return remote.Target{Address: h.Address, Port: h.Port, User: h.User}
+	return remote.Target{
+		Address:  h.Address,
+		Port:     h.Port,
+		User:     h.User,
+		JumpHost: h.JumpHost,
+		JumpUser: h.JumpUser,
+		JumpPort: h.JumpPort,
+	}
 }
 
 // hostForm is the body of Add host and Edit host.
 type hostForm struct {
-	Name           string `json:"name"`
-	Address        string `json:"address"`
-	Port           int    `json:"port"`
-	User           string `json:"user"`
-	Method         string `json:"method"`   // Add: "password" or "key"
-	Password       string `json:"password"` // used once, then forgotten
-	SudoNoPassword bool   `json:"sudo_nopasswd"`
+	Name           string  `json:"name"`
+	Address        string  `json:"address"`
+	Port           int     `json:"port"`
+	User           string  `json:"user"`
+	Method         string  `json:"method"`   // Add: "password" or "key"
+	Password       string  `json:"password"` // used once, then forgotten
+	SudoNoPassword bool    `json:"sudo_nopasswd"`
+	Environment    string  `json:"environment"`
+	Notes          *string `json:"notes"`
+	JumpHost       *string `json:"jump_host"`
+	JumpUser       *string `json:"jump_user"`
+	JumpPort       *int    `json:"jump_port"`
 }
 
 func (f *hostForm) clean(defaultPort int) {
@@ -64,12 +76,49 @@ func (f *hostForm) clean(defaultPort int) {
 	if f.Port == 0 {
 		f.Port = defaultPort
 	}
+	if f.Notes != nil {
+		s := strings.TrimSpace(*f.Notes)
+		f.Notes = &s
+	}
+	if f.JumpHost != nil {
+		s := strings.TrimSpace(*f.JumpHost)
+		f.JumpHost = &s
+	}
+	if f.JumpUser != nil {
+		s := strings.TrimSpace(*f.JumpUser)
+		f.JumpUser = &s
+	}
 }
 
 func (f *hostForm) check() error {
 	for _, err := range []error{remote.CheckName(f.Name), remote.CheckAddress(f.Address), remote.CheckPort(f.Port), remote.CheckUser(f.User)} {
 		if err != nil {
 			return err
+		}
+	}
+	if f.Environment != "" {
+		env, err := store.CheckEnvironment(f.Environment)
+		if err != nil {
+			return err
+		}
+		f.Environment = env
+	}
+	if f.Notes != nil && (len(*f.Notes) > 1000 || strings.ContainsRune(*f.Notes, 0)) {
+		return errors.New("Notes must be at most 1000 characters with no NUL byte.")
+	}
+	if f.JumpHost != nil && *f.JumpHost != "" {
+		if err := remote.CheckAddress(*f.JumpHost); err != nil {
+			return fmt.Errorf("jump host: %w", err)
+		}
+		if f.JumpPort != nil && *f.JumpPort != 0 {
+			if err := remote.CheckPort(*f.JumpPort); err != nil {
+				return fmt.Errorf("jump port: %w", err)
+			}
+		}
+		if f.JumpUser != nil && *f.JumpUser != "" {
+			if err := remote.CheckUser(*f.JumpUser); err != nil {
+				return fmt.Errorf("jump user: %w", err)
+			}
 		}
 	}
 	return nil
@@ -108,6 +157,11 @@ func (s *Server) sshFailed(w http.ResponseWriter, r *http.Request, me store.User
 }
 
 func (s *Server) listHosts(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "check user scope", err)
+		return
+	}
 	hosts, err := store.ListHosts(s.db)
 	if err != nil {
 		serverError(w, "list hosts", err)
@@ -128,20 +182,24 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request, me store.User
 		serverError(w, "list machine hosts", err)
 		return
 	}
-	views := make([]hostView, len(hosts))
-	for i, h := range hosts {
-		views[i] = viewOf(h)
-		views[i].Groups = groups[h.ID]
-		if views[i].Groups == nil {
-			views[i].Groups = []string{}
+	views := make([]hostView, 0, len(hosts))
+	for _, h := range hosts {
+		if !sc.canHost(h.ID, ActionView) {
+			continue
+		}
+		v := viewOf(h)
+		v.Groups = groups[h.ID]
+		if v.Groups == nil {
+			v.Groups = []string{}
 		}
 		if c, ok := configs[h.ID]; ok {
-			views[i].Config = &c
+			v.Config = &c
 		}
 		if m, ok := machineMap[h.ID]; ok {
-			views[i].MachineID = m.ID
-			views[i].MachineName = m.Name
+			v.MachineID = m.ID
+			v.MachineName = m.Name
 		}
+		views = append(views, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hosts": views})
 }
@@ -184,7 +242,35 @@ func (s *Server) addHost(w http.ResponseWriter, r *http.Request, me store.User) 
 		return
 	}
 
-	t := remote.Target{Address: req.Address, Port: req.Port, User: req.User}
+	env := req.Environment
+	if env == "" {
+		env = store.EnvProd
+	}
+	notes := ""
+	if req.Notes != nil {
+		notes = *req.Notes
+	}
+	jumpHost := ""
+	if req.JumpHost != nil {
+		jumpHost = *req.JumpHost
+	}
+	jumpUser := ""
+	if req.JumpUser != nil {
+		jumpUser = *req.JumpUser
+	}
+	jumpPort := 22
+	if req.JumpPort != nil && *req.JumpPort > 0 {
+		jumpPort = *req.JumpPort
+	}
+
+	t := remote.Target{
+		Address:  req.Address,
+		Port:     req.Port,
+		User:     req.User,
+		JumpHost: jumpHost,
+		JumpUser: jumpUser,
+		JumpPort: jumpPort,
+	}
 	// No host has this address (just checked), so a saved key for it is a leftover
 	// of something removed by hand. Trust on first use means a first use.
 	if err := s.remote.Forget(t); err != nil {
@@ -213,6 +299,7 @@ func (s *Server) addHost(w http.ResponseWriter, r *http.Request, me store.User) 
 		Status: remote.StatusOnline, StatusAt: now.Unix(),
 		HostKeyFP: res.HostKeyFP, FactsJSON: string(factsJSON), FactsAt: now.Unix(),
 		HealthJSON: healthJSON, HealthAt: now.Unix(), LastSeen: now.Unix(),
+		Environment: env, Notes: notes, JumpHost: jumpHost, JumpUser: jumpUser, JumpPort: jumpPort,
 	}, now)
 	if errors.Is(err, store.ErrHostNameTaken) || errors.Is(err, store.ErrHostAddressTaken) {
 		s.failHost(w, r, me, "host.add", target, http.StatusConflict, err.Error())
@@ -276,9 +363,25 @@ func (s *Server) editHost(w http.ResponseWriter, r *http.Request, me store.User)
 	}
 
 	old := host
-	moved := req.Address != host.Address || req.Port != host.Port
-	needsConnection := moved || req.User != host.User || req.Password != ""
 	host.Name, host.Address, host.Port, host.User = req.Name, req.Address, req.Port, req.User
+	if req.Environment != "" {
+		host.Environment = req.Environment
+	}
+	if req.Notes != nil {
+		host.Notes = *req.Notes
+	}
+	if req.JumpHost != nil {
+		host.JumpHost = *req.JumpHost
+	}
+	if req.JumpUser != nil {
+		host.JumpUser = *req.JumpUser
+	}
+	if req.JumpPort != nil && *req.JumpPort > 0 {
+		host.JumpPort = *req.JumpPort
+	}
+	moved := old.Address != host.Address || old.Port != host.Port
+	jumpChanged := old.JumpHost != host.JumpHost || old.JumpUser != host.JumpUser || old.JumpPort != host.JumpPort
+	needsConnection := moved || req.User != old.User || req.Password != "" || jumpChanged
 
 	var res remote.EnrollResult
 	var factsJSON []byte
@@ -291,7 +394,7 @@ func (s *Server) editHost(w http.ResponseWriter, r *http.Request, me store.User)
 			}
 		}
 		var err error
-		res, err = s.remote.Enroll(remote.EnrollRequest{Target: t, Password: req.Password, SudoNoPassword: req.SudoNoPassword && req.Password != ""}, moved)
+		res, err = s.remote.Enroll(remote.EnrollRequest{Target: t, Password: req.Password, SudoNoPassword: req.SudoNoPassword && req.Password != ""}, moved || jumpChanged)
 		if err != nil {
 			s.sshFailed(w, r, me, "host.edit", target, err)
 			return
@@ -347,6 +450,9 @@ func (s *Server) editHost(w http.ResponseWriter, r *http.Request, me store.User)
 	if req.Password != "" {
 		changes = append(changes, "key installed again with a password")
 	}
+	if old.EffectiveEnvironment() != host.EffectiveEnvironment() {
+		changes = append(changes, "env "+old.EffectiveEnvironment()+" → "+host.EffectiveEnvironment())
+	}
 	s.record(r, me, "host.edit", target, store.ResultOK, strings.Join(changes, "; "))
 
 	fresh, err := store.GetHost(s.db, host.ID)
@@ -392,6 +498,9 @@ func (s *Server) refreshHost(h store.Host) (store.Host, error) {
 func (s *Server) checkHost(w http.ResponseWriter, r *http.Request, me store.User) {
 	host, ok := s.loadHost(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionOperate) {
 		return
 	}
 	fresh, err := s.refreshHost(host)

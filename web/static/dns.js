@@ -524,25 +524,41 @@ function reviewDNSChangesDialog(reqBody) {
       body.replaceChildren(...[r.data.missing ? notice(r.data.error) : problem(r.data), ranBlock(r.data.commands)].filter(Boolean));
       return;
     }
-    const { target_id, plan, plain_summary, changes, guardrails, applicable, commands } = r.data;
+    const { target_id, target_name, plan, plain_summary, changes, guardrails, applicable, requires_confirm, commands } = r.data;
     const destructive = (plan.summary.replace || 0) > 0 || (plan.summary.destroy || 0) > 0;
+    const needsConfirm = Boolean(requires_confirm || destructive);
+    const confirmTargetName = target_name || 'default';
     const needsAck = Boolean(guardrails && guardrails.status === 'warning');
     let acked = false;
-    const applyBtn = applicable && isAdmin()
+    let applyBtn = null;
+    const syncApply = () => {
+      if (!applyBtn) return;
+      applyBtn.disabled = (needsAck && !acked) || (confirmCtrl && !confirmCtrl.isValid());
+    };
+    const confirmCtrl = applicable && isAdmin() && needsConfirm ? typedConfirmControl(
+      confirmTargetName,
+      'DESTRUCTIVE DNS PLAN · ' + confirmTargetName,
+      syncApply
+    ) : null;
+    applyBtn = applicable && isAdmin()
       ? button(destructive ? 'Apply (modifies/removes DNS)' : 'Apply DNS plan', destructive ? 'btn btn-danger' : 'btn btn-primary', () => {
+        if (confirmCtrl && !confirmCtrl.isValid()) return;
         dlg.close();
         runDNSApplyStream({
           plan_id: plan.id,
           ...(target_id ? { target_id } : {}),
+          ...(confirmCtrl ? { confirm_target: confirmCtrl.value() } : {}),
           ...(needsAck ? { acknowledged_warnings: guardrails.items || [] } : {}),
         });
       })
       : null;
-    if (applyBtn && needsAck) applyBtn.disabled = true;
+    syncApply();
 
     body.replaceChildren(h('div', {},
       h('div', { class: 'review-head' }, h('p', { class: 'plan-summary' }, plain_summary), applyBtn),
-      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; if (applyBtn) applyBtn.disabled = !acked; } : null),
+      renderPlanBreakdownBar(plan.summary),
+      renderGuardrailsBox(guardrails, needsAck ? (v) => { acked = v; syncApply(); } : null),
+      confirmCtrl ? confirmCtrl.node : null,
       changes && changes.length ? planChangesTable(changes) : h('p', { class: 'sub' }, 'Cloudflare already matches the desired DNS records.'),
       applicable ? h('p', { class: 'sub' }, 'Only this exact saved plan is applied, once, within 15 minutes.') : null,
       ranBlock(commands)));
@@ -572,7 +588,10 @@ function runDNSApplyStream(payload) {
     if (out.created && out.created.length) parts.push('Created: ' + out.created.join(', '));
     if (out.updated && out.updated.length) parts.push('Updated: ' + out.updated.join(', '));
     if (out.destroyed && out.destroyed.length) parts.push('Removed: ' + out.destroyed.join(', '));
-    statusEl.replaceChildren(h('div', { class: 'notice ok-box' }, parts.join(' · ') || 'Cloudflare DNS applied cleanly.'));
+    statusEl.replaceChildren(
+      h('div', { class: 'notice ok-box' }, parts.join(' · ') || 'Cloudflare DNS applied cleanly.'),
+      out.run_id ? h('div', { class: 'bar' }, button('Open permalink log', () => openRunPermalink(out.run_id))) : null
+    );
     route();
   });
 }

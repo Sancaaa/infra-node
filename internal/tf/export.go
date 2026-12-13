@@ -29,6 +29,13 @@ type ExportInput struct {
 // variables.tf, main.tf, outputs.tf, terraform.tfvars.example, and any
 // cloud-init user-data snippets.
 func ExportBundle(in ExportInput) ([]byte, error) {
+	files := ExportBundleFiles(in)
+	return packZip(files)
+}
+
+// ExportBundleFiles renders the non-secret Terraform project files as a map
+// (shared by both ExportBundle and outbound GitOps mirroring).
+func ExportBundleFiles(in ExportInput) map[string]string {
 	machines := normalizeMachines(in.Machines)
 	vms := normalizeVMs(in.VMs)
 
@@ -46,7 +53,7 @@ func ExportBundle(in ExportInput) ([]byte, error) {
 			files["snippets/"+name+"-user-data.yaml"] = cfg
 		}
 	}
-	return packZip(files)
+	return files
 }
 
 func formatHCLStringList(items []string) string {

@@ -1,6 +1,8 @@
 package ansible
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -108,5 +110,64 @@ func TestYAMLMultilineStringCommentsAndShellAST(t *testing.T) {
 	rawMod := `[{"hosts": "all", "tasks": [{"raw": "id"}]}]`
 	if !UsesShellOrRawModule(rawMod) {
 		t.Error("UsesShellOrRawModule missed flow-style raw task")
+	}
+}
+
+func TestRepoScopedPlaybookGuardrails(t *testing.T) {
+	repoRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoRoot, "vars"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoRoot, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "vars", "prod.yml"), []byte("app_port: 8080\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "templates", "nginx.conf.j2"), []byte("server {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	validGitPlaybook := `---
+- name: Configure web from Git repo
+  hosts: web
+  tasks:
+    - name: Load repo vars
+      ansible.builtin.include_vars:
+        file: vars/prod.yml
+    - name: Render template
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: /etc/nginx/nginx.conf
+`
+	// Regular UI playbooks (AllowRelativeRepoFiles=false) still reject include_vars & template.
+	if err := CheckPlaybookContent(validGitPlaybook); err == nil {
+		t.Fatal("expected non-git CheckPlaybookContent to reject include_vars")
+	}
+	// Git-synced playbooks with RepoRoot allow strictly confined relative files.
+	if err := CheckPlaybookContentWithOptions(validGitPlaybook, CheckPlaybookOptions{
+		AllowRelativeRepoFiles: true,
+		RepoRoot:               repoRoot,
+	}); err != nil {
+		t.Fatalf("expected valid Git-synced playbook to pass, got %v", err)
+	}
+
+	blocked := []struct {
+		name, content string
+	}{
+		{"traversal include_vars", "- hosts: all\n  tasks:\n    - ansible.builtin.include_vars:\n        file: ../secrets/prod.yml\n"},
+		{"abs include_vars", "- hosts: all\n  tasks:\n    - ansible.builtin.include_vars: /etc/passwd\n"},
+		{"traversal template", "- hosts: all\n  tasks:\n    - ansible.builtin.template:\n        src: ../../secrets/key.j2\n        dest: /etc/a\n"},
+		{"abs template", "- hosts: all\n  tasks:\n    - ansible.builtin.template:\n        src: /etc/passwd\n        dest: /etc/a\n"},
+		{"jinja path template", "- hosts: all\n  tasks:\n    - ansible.builtin.template:\n        src: \"{{ secret_path }}\"\n        dest: /etc/a\n"},
+		{"control-plane escape still blocked", "- hosts: all\n  tasks:\n    - local_action: command id\n"},
+	}
+	for _, tc := range blocked {
+		if err := CheckPlaybookContentWithOptions(tc.content, CheckPlaybookOptions{
+			AllowRelativeRepoFiles: true,
+			RepoRoot:               repoRoot,
+		}); err == nil {
+			t.Errorf("%s: expected rejection, got nil", tc.name)
+		}
 	}
 }

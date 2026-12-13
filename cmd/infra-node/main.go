@@ -39,6 +39,8 @@ Usage:
   infra-node service uninstall                  stop and remove the service
   infra-node user create --admin [-data DIR] NAME   create the first admin (asks for the password)
   infra-node user totp-reset [-data DIR] NAME       reset a user's authenticator and end their sessions
+  infra-node backup [-data DIR] [flags]             create an age-encrypted snapshot and upload to R2
+  infra-node restore [-data DIR] [flags]            decrypt and restore a snapshot from file or R2
   infra-node version
 
 Defaults: -data ` + defaultData + `  -listen ` + defaultListen + `
@@ -58,6 +60,10 @@ func main() {
 		err = service(os.Args[2:])
 	case "user":
 		err = userCommand(os.Args[2:])
+	case "backup":
+		err = backupCommand(os.Args[2:])
+	case "restore":
+		err = restoreCommand(os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println(Version)
 	case "help", "-h", "-help", "--help":
@@ -120,6 +126,7 @@ func serve(args []string) error {
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())
 	defer stopMonitor()
 	go app.RunMonitor(monitorCtx)
+	go app.RunTelegram(monitorCtx)
 
 	if n, err := store.CountUsers(db); err == nil && n == 0 {
 		slog.Warn("there are no users yet, so nobody can log in. Create the first admin with: infra-node user create --admin NAME")

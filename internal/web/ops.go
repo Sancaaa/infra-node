@@ -34,6 +34,9 @@ func (s *Server) hostDetails(w http.ResponseWriter, r *http.Request, me store.Us
 	if !ok {
 		return
 	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionView) {
+		return
+	}
 	d, err := s.remote.Details(targetOf(host), usesSudo(host) && host.SudoOK)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, remote.Classify(err).Message)
@@ -47,6 +50,9 @@ func (s *Server) hostServices(w http.ResponseWriter, r *http.Request, me store.U
 	if !ok {
 		return
 	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionOperate) {
+		return
+	}
 	services, err := s.remote.Services(targetOf(host))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, remote.Classify(err).Message)
@@ -58,6 +64,9 @@ func (s *Server) hostServices(w http.ResponseWriter, r *http.Request, me store.U
 func (s *Server) serviceLogs(w http.ResponseWriter, r *http.Request, me store.User) {
 	host, ok := s.loadHost(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionOperate) {
 		return
 	}
 	unit := r.URL.Query().Get("unit")
@@ -81,8 +90,12 @@ func (s *Server) restartService(w http.ResponseWriter, r *http.Request, me store
 	if !ok {
 		return
 	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionOperate) {
+		return
+	}
 	var req struct {
-		Unit string `json:"unit"`
+		Unit          string `json:"unit"`
+		ConfirmTarget string `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -96,6 +109,12 @@ func (s *Server) restartService(w http.ResponseWriter, r *http.Request, me store
 		s.record(r, me, "host.service.restart", target, store.ResultRefused, req.Unit+": "+noSudoMessage)
 		writeError(w, http.StatusConflict, noSudoMessage)
 		return
+	}
+	if host.EffectiveEnvironment() == store.EnvProd {
+		if err := checkTypedConfirmation(req.ConfirmTarget, host.Name, "prod host"); err != nil {
+			s.failHost(w, r, me, "host.service.restart", target, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	res, state, err := s.remote.RestartService(targetOf(host), req.Unit, usesSudo(host))
@@ -122,11 +141,28 @@ func (s *Server) rebootHost(w http.ResponseWriter, r *http.Request, me store.Use
 	if !ok {
 		return
 	}
+	if !s.requireHostScope(w, r, me, host.ID, ActionOperate) {
+		return
+	}
+	var req struct {
+		ConfirmTarget string `json:"confirm_target"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &req) {
+			return
+		}
+	}
 	target := "host " + host.Name
 	if !canRoot(host) {
 		s.record(r, me, "host.reboot", target, store.ResultRefused, noSudoMessage)
 		writeError(w, http.StatusConflict, noSudoMessage)
 		return
+	}
+	if host.EffectiveEnvironment() == store.EnvProd {
+		if err := checkTypedConfirmation(req.ConfirmTarget, host.Name, "prod host"); err != nil {
+			s.failHost(w, r, me, "host.reboot", target, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if !s.beginReboot(host.ID) {
 		s.record(r, me, "host.reboot", target, store.ResultRefused, "it is already rebooting")
@@ -173,23 +209,24 @@ func (s *Server) runCommand(w http.ResponseWriter, r *http.Request, me store.Use
 		return
 	}
 	var req struct {
-		Command string `json:"command"`
-		Root    bool   `json:"root"`
-		Timeout int    `json:"timeout"` // seconds
+		Command       string `json:"command"`
+		Root          bool   `json:"root"`
+		Timeout       int    `json:"timeout"` // seconds
+		ConfirmTarget string `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
 	target := "host " + host.Name
-	command := strings.TrimSpace(req.Command)
 	switch {
-	case command == "":
+	case strings.TrimSpace(req.Command) == "":
 		s.failHost(w, r, me, "host.run", target, http.StatusBadRequest, "Type a command.")
 		return
-	case len(command) > maxCommandLen || strings.ContainsRune(command, 0):
+	case len(strings.TrimSpace(req.Command)) > maxCommandLen || strings.ContainsRune(strings.TrimSpace(req.Command), 0):
 		s.failHost(w, r, me, "host.run", target, http.StatusBadRequest, fmt.Sprintf("A command is at most %d characters, with no NUL byte.", maxCommandLen))
 		return
 	}
+	command := strings.TrimSpace(req.Command)
 	if req.Timeout == 0 {
 		req.Timeout = defaultTimeout
 	}
@@ -202,6 +239,12 @@ func (s *Server) runCommand(w http.ResponseWriter, r *http.Request, me store.Use
 		s.record(r, me, "host.run", target, store.ResultRefused, noSudoMessage)
 		writeError(w, http.StatusConflict, noSudoMessage)
 		return
+	}
+	if host.EffectiveEnvironment() == store.EnvProd {
+		if err := checkTypedConfirmation(req.ConfirmTarget, host.Name, "prod host"); err != nil {
+			s.failHost(w, r, me, "host.run", target, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	// What is written down is what was typed: "$ command", with "sudo" when it

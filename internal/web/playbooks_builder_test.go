@@ -34,13 +34,13 @@ func TestPlaybookBuilderCatalogRenderSaveAndExport(t *testing.T) {
 		want(t, a.do(tc.method, tc.path, operator, tc.body), http.StatusForbidden)
 	}
 
-	// Catalog lists all 7 curated task types.
+	// Catalog lists all 11 curated task types (expanded in Stage 16 OD-54).
 	catRec := a.do("GET", "/api/playbooks/catalog", admin, nil)
 	want(t, catRec, http.StatusOK)
 	var cat struct {
 		Tasks []ansible.TaskTypeDef `json:"tasks"`
 	}
-	if err := json.Unmarshal(catRec.Body.Bytes(), &cat); err != nil || len(cat.Tasks) != 7 {
+	if err := json.Unmarshal(catRec.Body.Bytes(), &cat); err != nil || len(cat.Tasks) != 11 {
 		t.Fatalf("catalog: %d %s (%v)", len(cat.Tasks), catRec.Body.String(), err)
 	}
 

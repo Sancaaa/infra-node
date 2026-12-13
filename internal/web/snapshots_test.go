@@ -354,22 +354,22 @@ func main() {
 	}
 
 	// Opt-in NOT checked -> no snapshot taken.
-	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID}), http.StatusOK)
+	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "confirm_target": "web-1"}), http.StatusOK)
 	if len(fp.names("lxc", 101)) != 1 {
 		t.Fatalf("expected only manual-keep when take_snapshot omitted, got %v", fp.names("lxc", 101))
 	}
 
 	// 1) Profile Apply with take_snapshot=true -> im-pre-config-*
 	now = now.Add(time.Minute)
-	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true}), http.StatusOK)
+	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true, "confirm_target": "web-1"}), http.StatusOK)
 
 	// 2) Rolling Patch with take_snapshot=true -> im-pre-patch-*
 	now = now.Add(time.Minute)
-	want(t, a.do("POST", "/api/patch", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true}), http.StatusOK)
+	want(t, a.do("POST", "/api/patch", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true, "confirm_target": "web-1"}), http.StatusOK)
 
 	// 3) Custom Playbook Run with take_snapshot=true -> im-pre-playbook-* (triggers prune to max_auto=2)
 	now = now.Add(time.Minute)
-	want(t, a.do("POST", "/api/playbooks/touch-file/run", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true}), http.StatusOK)
+	want(t, a.do("POST", "/api/playbooks/touch-file/run", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "take_snapshot": true, "confirm_target": "web-1"}), http.StatusOK)
 
 	namesAfterPrune := fp.names("lxc", 101)
 	if len(namesAfterPrune) != 3 { // 2 newest im-pre-* + manual-keep
@@ -388,7 +388,7 @@ func main() {
 	fp.mu.Unlock()
 
 	now = now.Add(time.Minute)
-	failCfg := a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID})
+	failCfg := a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "host_id": h1.ID, "confirm_target": "web-1"})
 	want(t, failCfg, http.StatusBadGateway)
 	if !strings.Contains(failCfg.Body.String(), "does not support snapshot") && !strings.Contains(failCfg.Body.String(), "snapshot") {
 		t.Errorf("expected clear snapshot error, got %s", failCfg.Body.String())

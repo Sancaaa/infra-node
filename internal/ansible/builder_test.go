@@ -195,6 +195,111 @@ func TestRenderBuilderGuardrails(t *testing.T) {
 	}
 }
 
+func TestRenderBuilderV2And11CuratedTasks(t *testing.T) {
+	if len(TaskCatalog) != 11 {
+		t.Fatalf("len(TaskCatalog) = %d, want 11", len(TaskCatalog))
+	}
+	maxFail := 0
+	noFacts := false
+	spec := BuilderSpec{
+		Version:           2,
+		Description:       "Rolling nginx reload & healthcheck",
+		Hosts:             "web",
+		Become:            true,
+		Serial:            "1",
+		MaxFailPercentage: &maxFail,
+		GatherFacts:       &noFacts,
+		Tasks: []BuilderTask{
+			{
+				Type:         "file_path",
+				Tags:         []string{"prep", "dirs"},
+				BecomeUser:   "root",
+				Params:       map[string]any{"path": "/etc/nginx/conf.d", "state": "directory", "mode": "0755"},
+			},
+			{
+				Type: "copy_file",
+				Tags: []string{"config"},
+				When: "enable_app | default(true)",
+				Params: map[string]any{
+					"dest":                 "/etc/nginx/nginx.conf",
+					"content":              "worker_processes auto;\n",
+					"validate":             "nginx -t -c %s",
+					"backup":               true,
+					"notify_service":       "nginx",
+					"notify_mode":          "reloaded",
+					"notify_daemon_reload": true,
+				},
+			},
+			{
+				Type: "line_in_file",
+				Params: map[string]any{
+					"path":    "/etc/hosts",
+					"regexp":  "^127\\.0\\.1\\.1",
+					"line":    "127.0.1.1 app.internal",
+					"backup":  true,
+					"state":   "present",
+				},
+			},
+			{
+				Type:         "download_file",
+				IgnoreErrors: true,
+				Params: map[string]any{
+					"url":  "https://example.com/tool.tgz",
+					"dest": "/opt/tool.tgz",
+				},
+			},
+			{
+				Type: "http_healthcheck",
+				Params: map[string]any{
+					"url":         "http://127.0.0.1:8080/healthz",
+					"status_code": "200,204",
+					"retries":     5,
+					"delay":       2,
+				},
+			},
+		},
+	}
+
+	res, err := RenderBuilder(spec)
+	if err != nil {
+		t.Fatalf("RenderBuilder v2: %v", err)
+	}
+	for _, needle := range []string{
+		"serial: 1",
+		"max_fail_percentage: 0",
+		"gather_facts: false",
+		"ansible.builtin.file:",
+		`validate: "nginx -t -c %s"`,
+		"backup: true",
+		`notify: "Reload nginx (daemon-reload)"`,
+		"state: reloaded",
+		"daemon_reload: true",
+		`tags: ["config"]`,
+		"when: enable_app | default(true)",
+		`become_user: "root"`,
+		"ignore_errors: true",
+		"ansible.builtin.lineinfile:",
+		"ansible.builtin.get_url:",
+		"ansible.builtin.uri:",
+		"until: http_check_5.status in [200, 204]",
+		"retries: 5",
+		"delay: 2",
+	} {
+		if !strings.Contains(res.YAML, needle) {
+			t.Errorf("v2 YAML missing %q:\n%s", needle, res.YAML)
+		}
+	}
+	var gotMissingChecksum bool
+	for _, w := range res.Warnings {
+		if w.Code == "missing_checksum" {
+			gotMissingChecksum = true
+		}
+	}
+	if !gotMissingChecksum {
+		t.Errorf("expected missing_checksum warning for download_file without checksum, got %+v", res.Warnings)
+	}
+}
+
 func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
 	raw, err := ExportBundle(ExportInput{
 		BundleName: "deploy-app",

@@ -110,6 +110,16 @@ func (s *Server) pendingDNSGuardrails(targetID int64, id string) (GuardrailCheck
 	return GuardrailCheck{}, false
 }
 
+func (s *Server) pendingDNSPlanSummary(targetID int64, id string) (tf.Summary, bool) {
+	rt := s.dnsState(targetID)
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
+	if rt.pendingPlan != nil && id != "" && rt.pendingPlan.ID == id {
+		return rt.pendingPlan.PlanSummary, true
+	}
+	return tf.Summary{}, false
+}
+
 func (s *Server) takePendingDNSPlan(targetID int64, id, currentSnapshot string) (*savedPlan, string) {
 	rt := s.dnsState(targetID)
 	rt.planMu.Lock()
@@ -192,6 +202,7 @@ func (s *Server) dnsRunnerForTarget(targetID int64) tf.Runner {
 	r := tf.Runner{
 		Bin:            s.tf.Bin,
 		Dir:            tf.DNSWorkspaceDir(s.remote.DataDir(), targetID),
+		WorkspaceKey:   tf.WorkspaceStateKey(tf.ProviderCloudflare, targetID),
 		PluginCacheDir: tf.PluginCacheDir(s.remote.DataDir()),
 	}
 	if s.remote != nil && targetID > 0 {
@@ -929,7 +940,7 @@ func (s *Server) cancelDNSRecord(w http.ResponseWriter, r *http.Request, me stor
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) planDNS(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) planDNS(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
 		TargetID int64 `json:"target_id"`
 	}
@@ -971,6 +982,14 @@ func (s *Server) planDNS(w http.ResponseWriter, r *http.Request, _ store.User) {
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	targetName := s.providerTargetLabel(targetID)
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "dns.plan", "cloudflare:"+targetName, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Cloudflare DNS plan canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	runner := s.dnsRunnerForTarget(targetID)
 	tf.ClearDNSImport(runner.Dir)
@@ -1015,21 +1034,24 @@ func (s *Server) planDNS(w http.ResponseWriter, r *http.Request, _ store.User) {
 	} else {
 		s.setPendingDNSPlan(targetID, &savedPlan{
 			ID: plan.ID, TargetID: targetID, File: planPath, Created: plan.Created,
-			Snapshot: snap, Summary: summary, Actions: actions, Guardrails: gr,
+			Snapshot: snap, Summary: summary, PlanSummary: plan.Summary, Actions: actions, Guardrails: gr,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target_id":     targetID,
-		"plan":          plan,
-		"plain_summary": summary,
-		"changes":       changes,
-		"guardrails":    gr,
-		"applicable":    applicable,
-		"commands":      cmds,
+		"target_id":        targetID,
+		"target_name":      targetName,
+		"plan":             plan,
+		"plain_summary":    summary,
+		"changes":          changes,
+		"guardrails":       gr,
+		"applicable":       applicable,
+		"requires_confirm": plan.Summary.Destroy > 0 || plan.Summary.Replace > 0,
+		"commands":         cmds,
 	})
 }
 
 type dnsApplyOutcome struct {
+	RunID     string   `json:"run_id,omitempty"`
 	Created   []string `json:"created"`
 	Updated   []string `json:"updated"`
 	Destroyed []string `json:"destroyed"`
@@ -1042,6 +1064,7 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 		TargetID             int64    `json:"target_id"`
 		PlanID               string   `json:"plan_id"`
 		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
+		ConfirmTarget        string   `json:"confirm_target"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -1066,6 +1089,7 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 	}
 	defer rt.tfMu.Unlock()
 
+	targetName := s.providerTargetLabel(targetID)
 	ackWarnings := cleanAckWarnings(req.AcknowledgedWarnings)
 	if gr, ok := s.pendingDNSGuardrails(targetID, planID); ok {
 		if gr.Status == guardrailStatusWarning && len(ackWarnings) == 0 {
@@ -1073,6 +1097,18 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 			return
 		}
 	}
+	if sum, ok := s.pendingDNSPlanSummary(targetID, planID); ok && (sum.Destroy > 0 || sum.Replace > 0) {
+		if cerr := checkTypedConfirmation(req.ConfirmTarget, targetName, "Terraform DNS apply includes destroy or replace actions"); cerr != nil {
+			s.failHost(w, r, me, "dns.apply", "dns", http.StatusBadRequest, cerr.Error())
+			return
+		}
+	}
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "dns.apply", "cloudflare:"+targetName, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Cloudflare DNS apply canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	var adoptCandidate *store.DNSRecord
 	rt.planMu.Lock()
@@ -1113,6 +1149,11 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 	flusher.Flush()
 	out := &sseWriter{w: w, flusher: flusher}
 
+	runID := s.startPersistedRun(me, "dns", "dns.apply", targetName, store.RunTargetMeta{
+		Endpoint:   "/api/dns/apply",
+		TargetName: targetName,
+	}, false, nil, nil)
+
 	secrets := s.streamSecrets()
 	var logBuf bytes.Buffer
 	sw := newScrubWriter(io.MultiWriter(out, &logBuf), secrets...)
@@ -1129,8 +1170,15 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 			tf.ClearDNSImport(runner.Dir)
 			_, _ = s.generateDNSForTarget(targetID)
 		}
+		s.finishPersistedRun(runID, store.RunStatusFailed, nil, firstLine(msg), logBuf.String())
 		s.record(r, me, "dns.apply", "dns", store.ResultFailed, firstLine(msg))
-		out.result(dnsApplyOutcome{Error: msg})
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Cloudflare DNS apply failed (" + targetName + ")",
+			Detail:   firstLine(msg),
+			LinkHash: "#/machines?tab=dns",
+		})
+		out.result(dnsApplyOutcome{RunID: runID, Error: msg})
 		out.finish(errors.New(msg))
 		return
 	}
@@ -1195,11 +1243,22 @@ func (s *Server) applyDNS(w http.ResponseWriter, r *http.Request, me store.User)
 		detail += " [acknowledged: " + strings.Join(ackWarnings, "; ") + "]"
 	}
 	s.record(r, me, "dns.apply", "dns", store.ResultOK, detail)
+	outcome.RunID = runID
+	s.finishPersistedRun(runID, store.RunStatusOK, nil, detail, logBuf.String())
 	out.result(outcome)
 	out.finish(nil)
 }
 
-func (s *Server) driftDNS(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) driftDNS(w http.ResponseWriter, r *http.Request, me store.User) {
+	sc, err := s.loadUserScope(me)
+	if err != nil {
+		serverError(w, "load access scope", err)
+		return
+	}
+	if sc.scoped {
+		writeError(w, http.StatusForbidden, "Scoped users cannot run global DNS drift checks.")
+		return
+	}
 	if s.terraformVersion() == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": tf.InstallHint, "missing": true})
 		return
@@ -1237,6 +1296,13 @@ func (s *Server) driftDNS(w http.ResponseWriter, r *http.Request, _ store.User) 
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "dns.drift", "cloudflare:"+t.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Cloudflare DNS drift check canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	if _, err := s.generateDNSForTarget(targetID); err != nil {
 		serverError(w, "write Cloudflare DNS Terraform files", err)
@@ -1278,7 +1344,7 @@ func (s *Server) driftDNS(w http.ResponseWriter, r *http.Request, _ store.User) 
 	writeJSON(w, http.StatusOK, map[string]any{"drift": rep, "commands": cmds})
 }
 
-func (s *Server) adoptDNSPreview(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) adoptDNSPreview(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req dnsRecordInputReq
 	if !readJSON(w, r, &req) {
 		return
@@ -1333,6 +1399,13 @@ func (s *Server) adoptDNSPreview(w http.ResponseWriter, r *http.Request, _ store
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "dns.adopt_preview", "cloudflare:"+t.Name, me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Cloudflare DNS adopt preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	runner := s.dnsRunnerForTarget(targetID)
 	cleanup := func() {
@@ -1444,7 +1517,7 @@ func (s *Server) listDNSBackups(w http.ResponseWriter, r *http.Request, _ store.
 	writeJSON(w, http.StatusOK, map[string]any{"target_id": targetID, "backups": list})
 }
 
-func (s *Server) previewDNSRestore(w http.ResponseWriter, r *http.Request, _ store.User) {
+func (s *Server) previewDNSRestore(w http.ResponseWriter, r *http.Request, me store.User) {
 	var req struct {
 		TargetID int64 `json:"target_id"`
 	}
@@ -1479,6 +1552,13 @@ func (s *Server) previewDNSRestore(w http.ResponseWriter, r *http.Request, _ sto
 		return
 	}
 	defer rt.tfMu.Unlock()
+
+	tfUnlock, lerr := s.lockMgr.Acquire(r.Context(), "dns.preview_restore", "cloudflare:"+s.providerTargetLabel(targetID), me.Username, nil)
+	if lerr != nil {
+		writeError(w, http.StatusRequestTimeout, "Cloudflare DNS restore preview canceled while waiting for worker slot.")
+		return
+	}
+	defer tfUnlock()
 
 	if _, err := s.generateDNSForTarget(targetID); err != nil {
 		serverError(w, "write Cloudflare DNS Terraform files", err)

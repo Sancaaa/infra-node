@@ -116,6 +116,9 @@ func (s *Server) listMachineSnapshots(w http.ResponseWriter, r *http.Request, me
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionView) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	snaps, err := client.ListSnapshots(ctx, m.Node, m.EffectiveKind(), m.VMID)
@@ -140,6 +143,9 @@ func (s *Server) listMachineSnapshots(w http.ResponseWriter, r *http.Request, me
 func (s *Server) createMachineSnapshot(w http.ResponseWriter, r *http.Request, me store.User) {
 	m, client, ok := s.loadAppliedMachineForSnap(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
 		return
 	}
 	var req struct {
@@ -171,6 +177,9 @@ func (s *Server) rollbackMachineSnapshot(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
+		return
+	}
 	snap := strings.TrimSpace(r.PathValue("snap"))
 	target := "machine " + m.Name
 	if err := tf.CheckSnapshotName(snap); err != nil {
@@ -190,6 +199,9 @@ func (s *Server) rollbackMachineSnapshot(w http.ResponseWriter, r *http.Request,
 func (s *Server) deleteMachineSnapshot(w http.ResponseWriter, r *http.Request, me store.User) {
 	m, client, ok := s.loadAppliedMachineForSnap(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireMachineScope(w, me, m, ActionOperate) {
 		return
 	}
 	snap := strings.TrimSpace(r.PathValue("snap"))

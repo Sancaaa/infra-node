@@ -45,9 +45,26 @@ func Secure(next http.Handler) http.Handler {
 	})
 }
 
+func hasHeadlessBearerAuth(r *http.Request) bool {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) < 8 || !strings.EqualFold(auth[:7], "Bearer ") {
+		return false
+	}
+	if _, err := r.Cookie(sessionCookie); err == nil {
+		return false
+	}
+	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		return false
+	}
+	return true
+}
+
 func sameOrigin(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
+		return true
+	}
+	if hasHeadlessBearerAuth(r) {
 		return true
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {

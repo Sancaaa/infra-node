@@ -762,3 +762,210 @@ details.bp-adv > summary::-webkit-details-marker { display: none; }
 .bp-list-foot .check { margin-top: 0; }
 .bp-checks-inline { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; }
 .bp-checks-inline .check { margin-top: 0; }
+
+/* Stage 13: Active-runs topbar pill, environment badges, typed confirmation guardrails & group-role controls */
+.topbar {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px 24px;
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.active-runs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-input);
+  background: var(--bg-app);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.active-runs-pill:hover { border-color: var(--border-hover); background: var(--bg-hover); }
+.active-runs-pill.busy { border-color: var(--accent); color: var(--text-link); }
+.active-runs-pill .sub { font-size: 11px; }
+
+.env-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-input);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+.env-badge.env-dev { color: var(--ok-text); border-color: var(--ok); }
+.env-badge.env-staging { color: var(--warn-text); border-color: var(--warn); }
+.env-badge.env-prod { color: var(--danger-text); border-color: var(--danger); }
+
+.confirm-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+}
+.confirm-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--danger);
+  color: var(--danger-text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  margin-bottom: 6px;
+}
+.confirm-box p { margin: 4px 0 8px; font-size: 13px; }
+.confirm-box .field { margin-top: 0; }
+
+.group-role-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.group-role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+}
+.group-role-row .input { width: 170px; }
+details.host-jump-box { margin-top: 10px; }
+details.host-jump-box > summary { cursor: pointer; font-weight: 500; font-size: 13px; color: var(--text-link); }
+
+/* Stage 16: Task Builder v2 per-task advanced panel and raw YAML snippet picker */
+details.builder-advanced {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+details.builder-advanced > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.builder-yaml-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.builder-yaml-tools .input { max-width: 360px; }
+
+/* Stage 17: Colored unified diff viewer, Terraform plan breakdown bar, and run permalinks */
+.diff-view { padding: 8px 0; overflow-x: auto; }
+.diff-line { display: block; padding: 1px 12px; white-space: pre; }
+.diff-add { background: rgba(34, 197, 94, 0.14); color: var(--ok-text); }
+.diff-del { background: rgba(239, 68, 68, 0.14); color: var(--danger-text); }
+.diff-meta { color: var(--text-link); font-weight: 600; }
+
+.plan-breakdown { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-input);
+  background: var(--bg-app);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.plan-add { color: var(--ok-text); border-color: var(--ok); }
+.plan-change { color: var(--warn-text); border-color: var(--warn); }
+.plan-replace, .plan-destroy { color: var(--text-muted); }
+.plan-replace-alert, .plan-destroy-alert {
+  background: rgba(239, 68, 68, 0.16);
+  color: var(--danger-text);
+  border-color: var(--danger);
+}
+
+.run-log {
+  margin-top: 10px;
+  padding: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+  max-height: 540px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.run-line { padding: 1px 12px; white-space: pre-wrap; word-break: break-word; }
+.run-line-fail { background: rgba(239, 68, 68, 0.15); color: var(--danger-text); font-weight: 600; }
+.run-line-chg { background: rgba(234, 179, 8, 0.13); color: var(--warn-text); }
+
+/* Stage 18: Command Palette (Ctrl+K), Host notes inline edit & CI/CD API tokens */
+.cmd-palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-input);
+  background: var(--bg-app);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cmd-palette-trigger:hover { border-color: var(--border-hover); color: var(--text); background: var(--bg-hover); }
+.cmd-palette-kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--border-input);
+  border-radius: 4px;
+  background: var(--bg);
+}
+.cmd-palette-list {
+  margin-top: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+}
+.cmd-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-palette-item:last-child { border-bottom: 0; }
+.cmd-palette-item:hover, .cmd-palette-item.selected { background: var(--bg-hover); }
+.cmd-palette-item.selected { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cmd-palette-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cmd-palette-title { font-weight: 600; font-size: 13px; }
+.cmd-palette-sub { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-palette-kind {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-input);
+  color: var(--text-muted);
+}
+.notes-inline { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }

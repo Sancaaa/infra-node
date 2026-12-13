@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -110,6 +111,11 @@ func (a *testApp) loginWithTOTP(username, password, secret string) (*http.Cookie
 // its own test). body, if not nil, is sent as JSON.
 func (a *testApp) do(method, path string, cookie *http.Cookie, body any) *httptest.ResponseRecorder {
 	a.t.Helper()
+	return a.doCtx(context.Background(), method, path, cookie, body)
+}
+
+func (a *testApp) doCtx(ctx context.Context, method, path string, cookie *http.Cookie, body any) *httptest.ResponseRecorder {
+	a.t.Helper()
 	var reader *bytes.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -120,7 +126,7 @@ func (a *testApp) do(method, path string, cookie *http.Cookie, body any) *httpte
 	} else {
 		reader = bytes.NewReader(nil)
 	}
-	req := httptest.NewRequest(method, path, reader)
+	req := httptest.NewRequest(method, path, reader).WithContext(ctx)
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}

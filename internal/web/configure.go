@@ -29,10 +29,16 @@ type configureReq struct {
 	Mode                 string   `json:"mode"`
 	HostID               int64    `json:"host_id"`
 	GroupID              int64    `json:"group_id"`
-	Role                 string   `json:"role"`   // one role alone (--tags), or "" for the whole profile
+	HostIDs              []int64  `json:"host_ids,omitempty"`
+	Environment          string   `json:"environment,omitempty"`
+	LimitHosts           []string `json:"limit_hosts,omitempty"`
+	Role                 string   `json:"role"` // one role alone (--tags), or "" for the whole profile
+	Tags                 []string `json:"tags,omitempty"`
+	TagsExpr             string   `json:"tags_expr,omitempty"`
 	Serial               int      `json:"serial"` // rolling: this many hosts at a time, stopping at a failure; 0 is all at once
 	AcknowledgedWarnings []string `json:"acknowledged_warnings"`
 	TakeSnapshot         *bool    `json:"take_snapshot"`
+	ConfirmTarget        string   `json:"confirm_target"`
 }
 
 // maxSerial is the most hosts that may be done at a time in a rolling run.
@@ -53,15 +59,38 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, me store.User
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Rolling is 0 (all at once) to %d hosts at a time.", maxSerial))
 		return
 	}
+	tags, terr := parseTagsInput(req.Tags, req.TagsExpr)
+	if terr != nil {
+		writeError(w, http.StatusBadRequest, terr.Error())
+		return
+	}
+	if !s.requireTargetScope(w, r, me, req.GroupID, req.HostID, ActionOperate) {
+		return
+	}
 	real := req.Mode == "apply" || req.Mode == "check_again"
 
-	ts, rerr := s.targets(req.GroupID, req.HostID, req.Role, real)
+	filter := runFilter{HostIDs: req.HostIDs, Environment: req.Environment, LimitHosts: req.LimitHosts, Tags: tags}
+	ts, rerr := s.targetsFiltered(me, ActionOperate, req.GroupID, req.HostID, filter, req.Role, real)
 	if rerr != nil {
 		writeError(w, rerr.status, rerr.msg)
 		return
 	}
-	ts.Playbook, ts.Role, ts.Serial, ts.ActionPrefix = "site.yml", req.Role, req.Serial, "config"
+	ts.Playbook, ts.Role, ts.Tags, ts.Serial, ts.ActionPrefix = "site.yml", req.Role, tags, req.Serial, "config"
 	ts.TakeSnapshot = req.TakeSnapshot
+	ts.ConfirmTarget = req.ConfirmTarget
+	ts.Meta = store.RunTargetMeta{
+		Endpoint:    "/api/configure",
+		Mode:        req.Mode,
+		HostID:      req.HostID,
+		GroupID:     req.GroupID,
+		HostIDs:     req.HostIDs,
+		Environment: ts.Environment,
+		TargetName:  ts.TargetName,
+		Role:        req.Role,
+		Tags:        tags,
+		Playbook:    "site.yml",
+		Serial:      req.Serial,
+	}
 	gr := evaluateHostProfileGuardrails(ts.Hosts, ts.Roles)
 	if len(gr.Items) > 0 {
 		ts.Guardrails = &gr
@@ -89,6 +118,13 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 			return
 		}
 	}
+	if (mode == "apply" || mode == "check_again") && ts.Environment == store.EnvProd && ts.TargetName != "" &&
+		(ts.ActionPrefix == "config" || ts.ActionPrefix == "patch" || ts.ActionPrefix == "playbook") {
+		if err := checkTypedConfirmation(ts.ConfirmTarget, ts.TargetName, "prod "+ts.Label); err != nil {
+			s.failHost(w, r, me, ts.ActionPrefix+"."+mode, ts.Label, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if mode == "check_again" && ts.Playbook != "site.yml" {
 		writeError(w, http.StatusBadRequest, "Check again is for the template config playbook only.")
 		return
@@ -101,10 +137,17 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 	}
 
 	names := make([]string, len(ts.Hosts))
+	hostIDs := make([]int64, len(ts.Hosts))
 	for i, h := range ts.Hosts {
 		names[i] = h.Name
+		hostIDs[i] = h.ID
 	}
-	cmd, err := s.ansible.PlaybookRun(ts.Playbook, names, ts.Role, mode == "preview")
+	cmd, err := s.ansible.PlaybookRunWithOpts(ts.Playbook, ansible.RunOpts{
+		Limit: names,
+		Role:  ts.Role,
+		Tags:  ts.Tags,
+		Check: mode == "preview",
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -118,19 +161,19 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": ansible.InstallHint, "missing": true})
 		return
 	}
-	// One Ansible run at a time, for the whole dashboard.
-	if !s.ansibleMu.TryLock() {
-		writeError(w, http.StatusConflict, "Another Ansible run is going. Wait for it to finish.")
+	unlock, err := s.lockMgr.Acquire(r.Context(), "ansible."+ts.ActionPrefix+"."+mode, ts.Label, me.Username, hostIDs)
+	if err != nil {
+		writeError(w, http.StatusConflict, "Run was cancelled while waiting for target host locks.")
 		return
 	}
-	defer s.ansibleMu.Unlock()
+	defer unlock()
 
 	if err := s.generateWith(genOptions{Overrides: ts.Overrides, Serial: ts.Serial, Access: ts.Access}); err != nil {
 		serverError(w, "write the Ansible files", err)
 		return
 	}
 	if mode == "preview" {
-		s.runPreview(w, ts, cmd)
+		s.runPreview(w, me, ts, cmd)
 		return
 	}
 	if mode == "apply" && (ts.ActionPrefix == "config" || ts.ActionPrefix == "patch" || ts.ActionPrefix == "playbook") {
@@ -164,7 +207,12 @@ func (s *Server) planAnswer(w http.ResponseWriter, ts targetSet) {
 		hosts[i] = target{Name: h.Name, Roles: ts.Roles[h.Name]}
 		names[i] = h.Name
 	}
-	answer := map[string]any{"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes, "serial": ts.Serial}
+	answer := map[string]any{
+		"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes, "serial": ts.Serial,
+		"environment": ts.Environment, "target_name": ts.TargetName,
+		"requires_confirm": ts.Environment == store.EnvProd && ts.TargetName != "" &&
+			(ts.ActionPrefix == "config" || ts.ActionPrefix == "patch" || ts.ActionPrefix == "playbook"),
+	}
 	if ts.Guardrails != nil {
 		answer["guardrails"] = ts.Guardrails
 	}
@@ -184,7 +232,7 @@ func (s *Server) planAnswer(w http.ResponseWriter, ts targetSet) {
 	if len(names) > 0 {
 		var commands []run.Shown
 		for _, check := range []bool{true, false} {
-			if c, err := s.ansible.PlaybookRun(ts.Playbook, names, role, check); err == nil {
+			if c, err := s.ansible.PlaybookRunWithOpts(ts.Playbook, ansible.RunOpts{Limit: names, Role: role, Tags: ts.Tags, Check: check}); err == nil {
 				commands = append(commands, c.Shown())
 			}
 		}
@@ -238,32 +286,43 @@ func tasksOf(parsed ansible.PlaybookResult, host string) (changes []change, errs
 }
 
 // runPreview runs the dry run and says, host by host, what would change.
-func (s *Server) runPreview(w http.ResponseWriter, ts targetSet, cmd run.Command) {
+func (s *Server) runPreview(w http.ResponseWriter, me store.User, ts targetSet, cmd run.Command) {
 	secrets := s.streamSecrets()
 	res, err := run.Output(cmd, 15*time.Minute)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, scrubSecrets(err.Error(), secrets))
+		msg := scrubSecrets(err.Error(), secrets)
+		s.recordPreviewRun(me, ts, cmd, msg, nil, msg, false)
+		writeError(w, http.StatusBadGateway, msg)
 		return
 	}
 	res.Stdout = scrubSecrets(res.Stdout, secrets)
 	res.Stderr = scrubSecrets(res.Stderr, secrets)
 	parsed := ansible.ParsePlaybook(res.Stdout)
 	if len(parsed.Recap) == 0 && res.Exit != 0 {
+		s.recordPreviewRun(me, ts, cmd, strings.TrimSpace(res.Stdout+"\n"+res.Stderr), nil, "Ansible failed before preview completed", false)
 		s.ansibleFailed(w, res, cmd)
 		return
 	}
 
 	hosts := make([]hostPreview, len(ts.Hosts))
+	var failedHosts []string
+	changedCount := 0
 	for i, h := range ts.Hosts {
 		hp := hostPreview{Name: h.Name, Roles: ts.Roles[h.Name]}
 		hp.Changes, hp.Errors, hp.Down = tasksOf(parsed, h.Name)
+		changedCount += len(hp.Changes)
+		if len(hp.Errors) > 0 || hp.Down != "" {
+			failedHosts = append(failedHosts, h.Name)
+		}
 		if hp.Down != "" {
 			hp.Down = ansibleSentence(hp.Down)
 		}
 		hosts[i] = hp
 	}
+	summary := fmt.Sprintf("Dry run (%d hosts, %d changes, %d failed)", len(ts.Hosts), changedCount, len(failedHosts))
+	runID := s.recordPreviewRun(me, ts, cmd, strings.TrimSpace(res.Stdout+"\n"+res.Stderr), failedHosts, summary, len(failedHosts) == 0)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes,
+		"run_id": runID, "label": ts.Label, "hosts": hosts, "skipped": ts.Skipped, "notes": ts.Notes,
 		"commands": []run.Shown{cmd.Shown()},
 	})
 }
@@ -317,6 +376,11 @@ func (s *Server) runForReal(w http.ResponseWriter, r *http.Request, me store.Use
 	if mode == "check_again" {
 		action = ts.ActionPrefix + ".check_again"
 	}
+	hostNames := make([]string, len(ts.Hosts))
+	for i, h := range ts.Hosts {
+		hostNames[i] = h.Name
+	}
+	runID := s.startPersistedRun(me, ts.ActionPrefix, action, ts.Label, ts.Meta, false, ts.Tags, hostNames)
 
 	// The log starts with "$ command" (run.Stream), and is kept to be read again.
 	secrets := s.streamSecrets()
@@ -326,13 +390,29 @@ func (s *Server) runForReal(w http.ResponseWriter, r *http.Request, me store.Use
 	_ = sw.Flush()
 	if err != nil {
 		msg := scrubSecrets(err.Error(), secrets)
+		s.finishPersistedRun(runID, store.RunStatusFailed, hostNames, msg, log.String())
 		s.record(r, me, action, ts.Label, store.ResultFailed, msg)
+		hostIDs := make([]int64, 0, len(ts.Hosts))
+		for _, h := range ts.Hosts {
+			hostIDs = append(hostIDs, h.ID)
+		}
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Run failed: " + ts.Label,
+			Detail:   msg,
+			LinkHash: "#/audit",
+			HostIDs:  hostIDs,
+		})
 		out.finish(errors.New(msg))
 		return
 	}
 
 	parsed := ansible.ParsePlaybook(log.String())
-	out.result(s.recordRun(r, me, ts, parsed, mode, action))
+	answer, failedHosts, summary, failures := s.recordRunWithMeta(r, me, ts, parsed, mode, action)
+	if runID != "" {
+		answer["run_id"] = runID
+	}
+	out.result(answer)
 
 	if len(parsed.Recap) == 0 && exit != 0 {
 		// Ansible stopped before it reached any host: a syntax error, a missing
@@ -341,15 +421,37 @@ func (s *Server) runForReal(w http.ResponseWriter, r *http.Request, me store.Use
 		if msg == log.String() {
 			msg = "the log above says why"
 		}
+		s.finishPersistedRun(runID, store.RunStatusFailed, failedHosts, firstLine(msg), log.String())
+		hostIDs := make([]int64, 0, len(ts.Hosts))
+		for _, h := range ts.Hosts {
+			hostIDs = append(hostIDs, h.ID)
+		}
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Run failed: " + ts.Label,
+			Detail:   firstLine(msg),
+			LinkHash: "#/audit",
+			HostIDs:  hostIDs,
+		})
 		out.finish(fmt.Errorf("Ansible stopped before it configured anything (exit %d): %s", exit, firstLine(msg)))
 		return
 	}
+	status := store.RunStatusOK
+	if failures > 0 || exit != 0 {
+		status = store.RunStatusFailed
+	}
+	s.finishPersistedRun(runID, status, failedHosts, summary, log.String())
 	out.finish(nil)
 }
 
 // recordRun turns a finished run into what is stored and what the page shows:
 // the state of each host, and a line of History for the run.
 func (s *Server) recordRun(r *http.Request, me store.User, ts targetSet, parsed ansible.PlaybookResult, mode, action string) map[string]any {
+	answer, _, _, _ := s.recordRunWithMeta(r, me, ts, parsed, mode, action)
+	return answer
+}
+
+func (s *Server) recordRunWithMeta(r *http.Request, me store.User, ts targetSet, parsed ansible.PlaybookResult, mode, action string) (map[string]any, []string, string, int) {
 	now := time.Now()
 	hosts := make([]hostRun, len(ts.Hosts))
 	failures, changedTotal, notReached := 0, 0, 0
@@ -400,12 +502,14 @@ func (s *Server) recordRun(r *http.Request, me store.User, ts targetSet, parsed 
 			}
 			if len(hr.Changed) == 0 {
 				s.clearHostCompliance(h.ID)
+				s.clearAnsibleDriftAlert(h.ID)
 			}
 		default:
 			detail := hr.Failure
 			if hr.OK {
 				detail = fmt.Sprintf("%d changes", len(hr.Changed))
 				s.clearHostCompliance(h.ID)
+				s.clearAnsibleDriftAlert(h.ID)
 			}
 			if err := store.RecordRun(s.db, h.ID, hr.OK, detail, ts.Hashes[h.ID], now); err != nil {
 				slog.Error("record the run", "host", h.Name, "err", err)
@@ -415,8 +519,25 @@ func (s *Server) recordRun(r *http.Request, me store.User, ts targetSet, parsed 
 	}
 
 	result := store.ResultOK
+	var failedHostNames []string
 	if failures > 0 {
 		result = store.ResultFailed
+		var failedIDs []int64
+		var failLines []string
+		for i, hr := range hosts {
+			if !hr.OK && !hr.NotReached {
+				failedIDs = append(failedIDs, ts.Hosts[i].ID)
+				failedHostNames = append(failedHostNames, hr.Name)
+				failLines = append(failLines, hr.Name+": "+hr.Failure)
+			}
+		}
+		s.notify(telegramAlert{
+			Severity: "critical",
+			Title:    "Run failed: " + ts.Label,
+			Detail:   strings.Join(failLines, "\n"),
+			LinkHash: "#/audit",
+			HostIDs:  failedIDs,
+		})
 	}
 	roles := map[string]bool{}
 	for _, rs := range ts.Roles {
@@ -462,7 +583,24 @@ func (s *Server) recordRun(r *http.Request, me store.User, ts targetSet, parsed 
 		answer["idempotent"] = idem
 		answer["changed_again"] = again
 	}
-	return answer
+	return answer, failedHostNames, detail, failures
+}
+
+func (s *Server) clearAnsibleDriftAlert(hostID int64) {
+	s.alertMu.Lock()
+	prevName, ok := s.ansDriftAlerted[hostID]
+	if ok {
+		delete(s.ansDriftAlerted, hostID)
+	}
+	s.alertMu.Unlock()
+	if ok {
+		s.notify(telegramAlert{
+			Resolved: true,
+			Title:    "Ansible drift resolved: " + prevName,
+			LinkHash: "#/",
+			HostIDs:  []int64{hostID},
+		})
+	}
 }
 
 func firstNonEmpty(values ...string) string {
