@@ -102,7 +102,7 @@ const ICON_SETTINGS = 'M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6M9.5 3v3M5.5 1
 const OTHER_DASHBOARDS = [
   ['headnode_url', 'Headnode', '/headnode-mark.svg'],
   ['orchestra_url', 'Orchestra-node', '/orchestra-node-sole.svg'],
-  ['factory_url', 'Factory-node', '/factory-node-sole.svg'],
+  ['factory_url', 'Workflow-node', '/workflow-node-sole.svg'],
 ];
 
 // kit:begin links — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync

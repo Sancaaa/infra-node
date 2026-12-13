@@ -74,6 +74,24 @@ infra-node version
 
 Deploy behind Caddy for automatic HTTPS using `start.sh` (`sudo sh start.sh`, `sudo sh start.sh admin`, `sudo sh start.sh caddy infra.example.com`). See [docs/deploy.md](docs/deploy.md) for prerequisites, firewall rules, and upgrades.
 
+### CI/CD auto-deploy (`deploy-wrapper`)
+
+GitHub Actions (`.github/workflows/release.yml` → `deploy.yml`) builds a static binary on `v*.*.*` tags, uploads it to a temporary staging folder via SSH as a restricted `deployer` user, and invokes `/usr/local/sbin/deploy-service` for SHA-256 verification, atomic swap, systemd restart, healthcheck, and automatic rollback.
+
+1. Install the root-owned deploy wrapper from [scripts/deploy-service.sh](scripts/deploy-service.sh):
+   ```sh
+   sudo sh start.sh deploy-wrapper
+   ```
+2. Create the restricted `deployer` user with SSH key auth and allow only the wrapper in `/etc/sudoers.d/deployer`:
+   ```sh
+   sudo useradd --create-home --shell /bin/bash deployer
+   sudo passwd -l deployer
+   # Add your CI public key to /home/deployer/.ssh/authorized_keys (0600)
+   echo 'deployer ALL=(root) NOPASSWD: /usr/local/sbin/deploy-service *' | sudo tee /etc/sudoers.d/deployer
+   sudo chmod 0440 /etc/sudoers.d/deployer && sudo visudo -cf /etc/sudoers.d/deployer
+   ```
+3. Configure GitHub Secrets (`VPS_HOST`, `VPS_PORT`, `VPS_USER=deployer`, `HEALTH_PORT=8095`, `VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`). Keep wrapper installation restricted to a human sudo admin—never allow `deployer` to overwrite `/usr/local/sbin/deploy-service`.
+
 ## Project Layout & Stack
 
 ```

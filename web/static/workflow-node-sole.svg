@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <title>factory-node special node (sole)</title>
-  <!-- Standalone ("sole") special node for factory-node: git branch glyph in orange badge. -->
+  <title>workflow-node special node (sole)</title>
+  <!-- Standalone ("sole") special node for workflow-node: git branch glyph in orange badge. -->
   <style>
     .a-f { fill: #e8590c; }
     .on-s { stroke: #ffffff; }

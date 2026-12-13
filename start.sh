@@ -5,6 +5,7 @@
 #   sudo sh start.sh admin [NAME]     create the first administrator (asks for a password)
 #   sudo sh start.sh tools            install Ansible and Terraform (Debian/Ubuntu)
 #   sudo sh start.sh caddy DOMAIN     HTTPS in front of it (installs Caddy on Debian/Ubuntu)
+#   sudo sh start.sh deploy-wrapper   install /usr/local/sbin/deploy-service for CI/CD
 #   sh start.sh status                is it running?
 #   sh start.sh logs                  follow the server's log
 #
@@ -237,6 +238,18 @@ setup_caddy() {
     say "If you use ufw:  ufw allow 80,443/tcp"
 }
 
+# ------------------------------------------------------------- deploy wrapper
+
+install_deploy_wrapper() {
+    need_root deploy-wrapper
+    [ -f "$ROOT/scripts/deploy-service.sh" ] || die "missing $ROOT/scripts/deploy-service.sh"
+    mkdir -p /usr/local/sbin
+    install -o root -g root -m 0755 "$ROOT/scripts/deploy-service.sh" /usr/local/sbin/deploy-service || die "could not install /usr/local/sbin/deploy-service"
+    say "Installed /usr/local/sbin/deploy-service (root:root, mode 0755)."
+    say "Ensure limited user 'deployer' exists with SSH key auth and sudoers rule:"
+    say "  deployer ALL=(root) NOPASSWD: /usr/local/sbin/deploy-service *"
+}
+
 # ------------------------------------------------------------- the rest
 
 case "${1:-install}" in
@@ -244,6 +257,7 @@ case "${1:-install}" in
     admin)          shift; make_admin "$@" ;;
     tools)          install_tools ;;
     caddy)          shift; setup_caddy "$@" ;;
+    deploy-wrapper) install_deploy_wrapper ;;
     status)
         systemctl status infra-node --no-pager || true
         say ""
@@ -263,6 +277,6 @@ case "${1:-install}" in
         fi
         ;;
     logs)           exec journalctl -u infra-node -f ;;
-    -h|--help|help) sed -n '2,18p' "$0" ;;
-    *)              die "unknown command \"$1\" (try: install, admin, tools, caddy, status, logs)" ;;
+    -h|--help|help) sed -n '2,19p' "$0" ;;
+    *)              die "unknown command \"$1\" (try: install, admin, tools, caddy, deploy-wrapper, status, logs)" ;;
 esac
