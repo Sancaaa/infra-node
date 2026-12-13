@@ -1,0 +1,175 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Run twice weekly (Sun/Wed 18:00 UTC)
+    - cron: '0 18 * * 0,3'
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: 'Optional correlation ID'
+        type: string
+        required: false
+        default: ''
+
+run-name: security ${{ inputs.request_id }}
+
+permissions: {}
+
+jobs:
+  validate-ignore:
+    name: Validate security-ignore.txt
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enforce expiry & reason format
+        run: |
+          if [ ! -f security-ignore.txt ]; then
+            echo "security-ignore.txt not found; skipping."
+            exit 0
+          fi
+          TODAY=$(date -u +%Y-%m-%d)
+          LINE_NO=0
+          FAILED=0
+          while IFS= read -r line || [ -n "$line" ]; do
+            LINE_NO=$((LINE_NO + 1))
+            [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+            if ! [[ "$line" =~ ^(gitleaks|trivy-fs|trivy-image|android-lint)[[:space:]]+([^[:space:]]+)[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2})[[:space:]]+(.+)$ ]]; then
+              echo "::error file=security-ignore.txt,line=${LINE_NO}::Invalid format; expected: <tool> <id> <YYYY-MM-DD> <reason>"
+              FAILED=1
+              continue
+            fi
+            EXPIRY="${BASH_REMATCH[3]}"
+            if [[ "$EXPIRY" < "$TODAY" ]]; then
+              echo "::error file=security-ignore.txt,line=${LINE_NO}::Ignore rule expired ($EXPIRY < $TODAY)"
+              FAILED=1
+            fi
+          done < security-ignore.txt
+          exit "$FAILED"
+
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    needs: validate-ignore
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install & Run Gitleaks
+        run: |
+          GITLEAKS_VER="8.24.2"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks detect --source=. --report-format=json --report-path=gitleaks-report.json --redact --exit-code=0
+
+      - name: Generate summary.json
+        id: eval
+        run: |
+          TOTAL=$(jq 'if type=="array" then length else 0 end' gitleaks-report.json 2>/dev/null || echo 0)
+          jq -n \
+            --argjson schema 1 \
+            --arg tool "gitleaks" \
+            --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg sha "${{ github.sha }}" \
+            --argjson total "$TOTAL" \
+            '{schema: $schema, tool: $tool, generated_at: $generated_at, sha: $sha, counts: {critical: $total, high: 0, medium: 0, low: 0}, total: $total}' \
+            > summary.json
+          cat summary.json
+          echo "total=$TOTAL" >> "$GITHUB_OUTPUT"
+
+      - name: Upload security-summary-gitleaks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-summary-gitleaks
+          path: summary.json
+          retention-days: 14
+
+      - name: Fail if secrets detected
+        if: steps.eval.outputs.total != '0'
+        run: |
+          echo "::error::Gitleaks detected ${{ steps.eval.outputs.total }} potential leaked secret(s)."
+          exit 1
+
+  trivy-fs:
+    name: Dependency Scan (trivy-fs + govulncheck)
+    needs: validate-ignore
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go & Run govulncheck
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run govulncheck (Call-Graph Go CVE)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Install Trivy CLI & Scan Filesystem
+        run: |
+          TRIVY_VER="0.69.3"
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/trivy_${TRIVY_VER}_Linux-64bit.tar.gz" \
+            | tar -xz -C /usr/local/bin trivy
+
+          # Extract trivy-fs ignore IDs into Trivy's native ignorefile format.
+          : > .trivyignore.generated
+          if [ -f security-ignore.txt ]; then
+            awk '$1=="trivy-fs" {print $2}' security-ignore.txt > .trivyignore.generated
+          fi
+
+          trivy fs . \
+            --scanners vuln \
+            --ignore-unfixed \
+            --ignorefile .trivyignore.generated \
+            --format json \
+            --output trivy-fs-report.json \
+            --exit-code 0
+
+      - name: Generate summary.json & Gate
+        id: eval
+        run: |
+          CRIT=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' trivy-fs-report.json)
+          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length' trivy-fs-report.json)
+          MED=$(jq  '[.Results[]?.Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length' trivy-fs-report.json)
+          LOW=$(jq  '[.Results[]?.Vulnerabilities[]? | select(.Severity=="LOW")] | length' trivy-fs-report.json)
+          TOTAL=$((CRIT + HIGH + MED + LOW))
+          jq -n \
+            --argjson schema 1 \
+            --arg tool "trivy-fs" \
+            --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg sha "${{ github.sha }}" \
+            --argjson c "$CRIT" --argjson h "$HIGH" --argjson m "$MED" --argjson l "$LOW" --argjson t "$TOTAL" \
+            '{schema: $schema, tool: $tool, generated_at: $generated_at, sha: $sha, counts: {critical: $c, high: $h, medium: $m, low: $l}, total: $t}' \
+            > summary.json
+          cat summary.json
+          echo "critical=$CRIT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload security-summary-trivy-fs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-summary-trivy-fs
+          path: summary.json
+          retention-days: 14
+
+      - name: Gate on CRITICAL findings
+        if: steps.eval.outputs.critical != '0'
+        run: |
+          echo "::error::Found ${{ steps.eval.outputs.critical }} fixable CRITICAL vulnerabilities."
+          exit 1

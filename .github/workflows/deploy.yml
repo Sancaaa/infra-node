@@ -1,0 +1,147 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment (lowercase)"
+        type: choice
+        required: true
+        default: production
+        options:
+          - production
+      version:
+        description: 'Release tag to deploy (e.g. v0.2.0)'
+        type: string
+        required: true
+      request_id:
+        description: 'Optional correlation ID'
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      request_id:
+        type: string
+        required: false
+        default: ''
+
+# Expose environment, version, and request_id in display_title for run tracking
+run-name: deploy ${{ inputs.environment }} ${{ inputs.version }} ${{ inputs.request_id }}
+
+permissions: {}
+
+# Serialize deploys per environment without cancelling in-flight binary swaps
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  APP_NAME: infra-node
+
+jobs:
+  deploy-vps:
+    name: Atomic Binary Deploy (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - name: Validate Inputs & Required Secrets
+        env:
+          DEPLOY_ENV: ${{ inputs.environment }}
+          DEPLOY_VERSION: ${{ inputs.version }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          HEALTH_PORT: ${{ secrets.HEALTH_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          if ! [[ "$DEPLOY_ENV" =~ ^[a-z0-9-]{1,32}$ ]]; then
+            echo "::error::Invalid environment format: $DEPLOY_ENV"
+            exit 1
+          fi
+          if ! [[ "$DEPLOY_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version format: $DEPLOY_VERSION"
+            exit 1
+          fi
+          for var in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS HEALTH_PORT; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required GitHub Secret: $var"
+              exit 1
+            fi
+          done
+          if ! [[ "$VPS_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$VPS_PORT" -lt 1 ] || [ "$VPS_PORT" -gt 65535 ]; then
+            echo "::error::Invalid VPS_PORT secret: $VPS_PORT"
+            exit 1
+          fi
+          if ! [[ "$HEALTH_PORT" =~ ^[0-9]{1,5}$ ]] || [ "$HEALTH_PORT" -lt 1 ] || [ "$HEALTH_PORT" -gt 65535 ]; then
+            echo "::error::Invalid HEALTH_PORT secret: $HEALTH_PORT"
+            exit 1
+          fi
+
+      # Download on runner so private repos do not need GitHub credentials on the VPS
+      - name: Download & Verify Release Assets on Runner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          APP: ${{ env.APP_NAME }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$VERSION" \
+            --repo "$REPO" \
+            --pattern "${APP}-linux-amd64" \
+            --pattern "SHA256SUMS" \
+            --dir release-assets
+          (cd release-assets && sha256sum -c SHA256SUMS)
+
+      - name: Setup SSH Credentials
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload Assets & Atomic Swap on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          HEALTH_PORT: ${{ secrets.HEALTH_PORT }}
+          VERSION: ${{ inputs.version }}
+          APP: ${{ env.APP_NAME }}
+        run: |
+          STAGE_DIR="/tmp/deploy-${APP}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          SSH_OPTS=(-i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes -o BatchMode=yes)
+
+          cleanup_remote() {
+            # shellcheck disable=SC2029
+            ssh "${SSH_OPTS[@]}" -p "$VPS_PORT" "${VPS_USER}@${VPS_HOST}" "rm -rf '$STAGE_DIR'" >/dev/null 2>&1 || true
+          }
+          trap cleanup_remote EXIT
+
+          # shellcheck disable=SC2029
+          ssh "${SSH_OPTS[@]}" -p "$VPS_PORT" "${VPS_USER}@${VPS_HOST}" "mkdir -m 0700 -p '$STAGE_DIR'"
+
+          scp "${SSH_OPTS[@]}" -P "$VPS_PORT" \
+            "release-assets/${APP}-linux-amd64" \
+            "release-assets/SHA256SUMS" \
+            "${VPS_USER}@${VPS_HOST}:${STAGE_DIR}/"
+
+          # Delegate swap, restart, and rollback to a root-owned wrapper for least-privilege SSH
+          # shellcheck disable=SC2029
+          ssh "${SSH_OPTS[@]}" -p "$VPS_PORT" "${VPS_USER}@${VPS_HOST}" \
+            "sudo /usr/local/sbin/deploy-service '$APP' '$STAGE_DIR' '$HEALTH_PORT' '$VERSION'"

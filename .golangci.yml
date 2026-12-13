@@ -1,0 +1,28 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - revive
+    - sqlclosecheck
+  settings:
+    gosec:
+      excludes:
+        - G104 # Duplicates errcheck
+    revive:
+      rules:
+        - name: exported
+          disabled: true # Allow exported internal-package symbols without doc comments
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

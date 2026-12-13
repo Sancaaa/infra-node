@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_NAME: infra-node
+  CMD_PKG: ./cmd/infra-node
+
+jobs:
+  build-release:
+    name: Build Static Binary & Publish GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate SemVer Tag
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer tag ($TAG); expected format like v1.2.0"
+            exit 1
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Svelte Dist Sync
+        id: fe
+        run: |
+          if [ -f "web/frontend/package.json" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js for Dist Check
+        if: steps.fe.outputs.exists == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Run check:dist
+        if: steps.fe.outputs.exists == 'true'
+        working-directory: web/frontend
+        run: |
+          npm ci
+          npm run check:dist
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Tests & Build Release Binary
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          go test -race ./...
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath \
+            -ldflags="-s -w -X main.Version=${VERSION}" \
+            -o "dist/${APP_NAME}-linux-amd64" "${CMD_PKG}"
+          (cd dist && sha256sum "${APP_NAME}-linux-amd64" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            "dist/${APP_NAME}-linux-amd64" \
+            dist/SHA256SUMS \
+            --title "$VERSION" \
+            --generate-notes
+
+  deploy-production:
+    name: Auto-Deploy to Production VPS
+    needs: build-release
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      version: ${{ needs.build-release.outputs.version }}
+      request_id: release-${{ github.run_id }}
+    secrets: inherit

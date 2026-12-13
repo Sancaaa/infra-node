@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: 'Optional correlation ID'
+        type: string
+        required: false
+        default: ''
+
+run-name: ci ${{ inputs.request_id }}
+
+permissions: {}
+
+jobs:
+  workflow-lint:
+    name: Workflow Lint (actionlint)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install & Run actionlint
+        run: |
+          ACTIONLINT_VER="1.7.7"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin actionlint
+          actionlint
+
+  shell-lint:
+    name: Shell Lint (shellcheck)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run shellcheck on shell scripts
+        run: |
+          mapfile -t SH_FILES < <(find . -maxdepth 3 -name '*.sh' -not -path './.git/*')
+          if [ "${#SH_FILES[@]}" -gt 0 ]; then
+            shellcheck "${SH_FILES[@]}"
+          fi
+
+  ci-go:
+    name: Go Vet, Lint, Test & Build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
+
+      - name: Unit & Integration Tests (-race)
+        run: |
+          go test -race -coverprofile=coverage.out -covermode=atomic ./...
+          go tool cover -func=coverage.out | tail -n 1
+
+      - name: Verify Static Binary Build
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+
+  ci-frontend:
+    name: Frontend Svelte Check & Dist Sync
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check if Svelte frontend exists
+        id: check
+        run: |
+          if [ -f "web/frontend/package.json" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Install, Typecheck & Verify Committed Dist
+        if: steps.check.outputs.exists == 'true'
+        working-directory: web/frontend
+        run: |
+          npm ci
+          npx svelte-check
+          npm run check:dist
