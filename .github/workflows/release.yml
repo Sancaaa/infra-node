@@ -47,7 +47,7 @@ jobs:
 
       - name: Setup Node.js for Dist Check
         if: steps.fe.outputs.exists == 'true'
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'npm'
