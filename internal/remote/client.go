@@ -205,7 +205,7 @@ func (c *conn) runTimeout(command, stdin string, timeout time.Duration) (result,
 	if err != nil {
 		return result{}, err
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	var stdout, stderr limitedBuffer
 	session.Stdout = &stdout
@@ -219,7 +219,7 @@ func (c *conn) runTimeout(command, stdin string, timeout time.Duration) (result,
 	select {
 	case err = <-done:
 	case <-time.After(timeout):
-		c.client.Close() // ends the session, and the command with it
+		_ = c.client.Close() // ends the session, and the command with it
 		return result{}, ErrTimeout
 	}
 
@@ -247,7 +247,7 @@ func (c *conn) run(script string, args []string, stdin string) (result, error) {
 }
 
 // shellCommand builds the command line for run. prefix is put in front
-// ("sudo -S -p '' " to run it as root), or "".
+// ("sudo -S -p ” " to run it as root), or "".
 func shellCommand(prefix, script string, args []string) string {
 	var b strings.Builder
 	b.WriteString(prefix)

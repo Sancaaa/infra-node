@@ -31,7 +31,9 @@ func userCreate(args []string) error {
 	flags := flag.NewFlagSet("user create", flag.ExitOnError)
 	dataDir := flags.String("data", defaultData, "the folder with the database")
 	admin := flags.Bool("admin", false, "create an admin (the only kind this command makes)")
-	flags.Parse(args) // ExitOnError: a bad flag prints the usage and stops
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 
 	if flags.NArg() != 1 {
 		return errors.New("give the user name once, after the flags: infra-node user create --admin NAME")

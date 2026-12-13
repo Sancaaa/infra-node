@@ -40,12 +40,12 @@ func (s *sseWriter) Write(p []byte) (int, error) {
 // send writes one event; a message of several lines becomes several data: lines.
 func (s *sseWriter) send(event, data string) {
 	if event != "" {
-		fmt.Fprintf(s.w, "event: %s\n", event)
+		_, _ = fmt.Fprintf(s.w, "event: %s\n", event)
 	}
 	for _, line := range strings.Split(data, "\n") {
-		fmt.Fprintf(s.w, "data: %s\n", line)
+		_, _ = fmt.Fprintf(s.w, "data: %s\n", line) // #nosec G705 -- plain text/event-stream SSE event line, not HTML
 	}
-	fmt.Fprint(s.w, "\n")
+	_, _ = fmt.Fprint(s.w, "\n")
 }
 
 // result sends the task's parsed result as one "result" event of JSON. Compact

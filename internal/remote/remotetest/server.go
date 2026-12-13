@@ -192,11 +192,11 @@ func (s *Server) keyAuthorized(key ssh.PublicKey) bool {
 
 // Close stops the server and drops its connections.
 func (s *Server) Close() {
-	s.ln.Close()
+	_ = s.ln.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.conns {
-		c.Close()
+		_ = c.Close()
 	}
 }
 
@@ -214,17 +214,17 @@ func (s *Server) serve() {
 }
 
 func (s *Server) handle(nc net.Conn) {
-	defer nc.Close()
+	defer func() { _ = nc.Close() }()
 	sc, channels, requests, err := ssh.NewServerConn(nc, s.config)
 	if err != nil {
 		return
 	}
-	defer sc.Close()
+	defer func() { _ = sc.Close() }()
 	go ssh.DiscardRequests(requests)
 
 	for newChannel := range channels {
 		if newChannel.ChannelType() != "session" {
-			newChannel.Reject(ssh.UnknownChannelType, "only sessions")
+			_ = newChannel.Reject(ssh.UnknownChannelType, "only sessions")
 			continue
 		}
 		channel, reqs, err := newChannel.Accept()
@@ -237,18 +237,18 @@ func (s *Server) handle(nc net.Conn) {
 
 // session answers "exec" requests by running the command with sh.
 func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request) {
-	defer channel.Close()
+	defer func() { _ = channel.Close() }()
 	for req := range requests {
 		if req.Type != "exec" {
-			req.Reply(false, nil)
+			_ = req.Reply(false, nil)
 			continue
 		}
 		var payload struct{ Command string }
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-			req.Reply(false, nil)
+			_ = req.Reply(false, nil)
 			return
 		}
-		req.Reply(true, nil)
+		_ = req.Reply(true, nil)
 
 		cmd := exec.Command("sh", "-c", payload.Command)
 		// Later entries win, so these replace the ones from os.Environ.
@@ -266,7 +266,7 @@ func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 				status = 127
 			}
 		}
-		channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
 	}
 }

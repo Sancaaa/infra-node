@@ -486,9 +486,10 @@ func evaluateAWSTerraformGuardrails(p GuardrailPolicy, def tf.AWSDefaults, plan 
 		if c.Action != "destroy" {
 			if e, ok := byName[name]; ok && strings.HasPrefix(c.Address, "aws_instance.") {
 				gr := evaluateAWSEC2Guardrails(p, def, e)
-				if gr.Status == guardrailStatusBlocked {
+				switch gr.Status {
+				case guardrailStatusBlocked:
 					blocked = append(blocked, gr.Items...)
-				} else if gr.Status == guardrailStatusWarning {
+				case guardrailStatusWarning:
 					warnings = append(warnings, gr.Items...)
 				}
 			}
@@ -1104,7 +1105,7 @@ func (s *Server) planAWSEC2(w http.ResponseWriter, r *http.Request, me store.Use
 	applicable := len(plan.Changes) > 0 && gr.Status != guardrailStatusBlocked
 
 	if !applicable {
-		_ = os.Remove(planPath)
+		_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 		s.clearPendingAWSPlan(targetID)
 	} else {
 		s.setPendingAWSPlan(targetID, &savedPlan{
@@ -1424,7 +1425,7 @@ func (s *Server) driftAWSEC2(w http.ResponseWriter, r *http.Request, me store.Us
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 
 	items := make([]tf.DriftDetail, 0, len(plan.Drift))
 	for _, c := range plan.Drift {
@@ -1659,7 +1660,7 @@ func (s *Server) previewAWSEC2Restore(w http.ResponseWriter, r *http.Request, me
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- bid validated via tf.BackupPath
 		writeError(w, http.StatusNotFound, "There is no such state backup.")
 		return
 	}
@@ -1690,7 +1691,7 @@ func (s *Server) previewAWSEC2Restore(w http.ResponseWriter, r *http.Request, me
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target_id":     targetID,
 		"backup_id":     bid,

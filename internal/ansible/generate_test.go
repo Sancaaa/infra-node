@@ -90,25 +90,25 @@ web-2
 
 func TestYAMLValues(t *testing.T) {
 	cases := map[string]string{
-		"80":              `80`,
-		"-5":              `-5`,
-		"0":               `0`,
-		"007":             `"007"`, // not an octal number
-		"1.5":             `"1.5"`,
-		"true":            `true`,
-		"false":           `false`,
-		"True":            `"True"`,
-		"yes":             `"yes"`, // YAML 1.1 would make it a boolean
-		"no":              `"no"`,
-		"null":            `"null"`,
-		"":                `""`,
-		"app.example.com": `"app.example.com"`,
-		`say "hi"`:        `"say \"hi\""`,
-		`back\slash`:      `"back\\slash"`,
-		"two\nlines":      `"two\nlines"`,
-		"{{ other }}":     `"{{ other }}"`,
-		"a: b # c":        `"a: b # c"`,
-		"- item":          `"- item"`,
+		"80":                   `80`,
+		"-5":                   `-5`,
+		"0":                    `0`,
+		"007":                  `"007"`, // not an octal number
+		"1.5":                  `"1.5"`,
+		"true":                 `true`,
+		"false":                `false`,
+		"True":                 `"True"`,
+		"yes":                  `"yes"`, // YAML 1.1 would make it a boolean
+		"no":                   `"no"`,
+		"null":                 `"null"`,
+		"":                     `""`,
+		"app.example.com":      `"app.example.com"`,
+		`say "hi"`:             `"say \"hi\""`,
+		`back\slash`:           `"back\\slash"`,
+		"two\nlines":           `"two\nlines"`,
+		"{{ other }}":          `"{{ other }}"`,
+		"a: b # c":             `"a: b # c"`,
+		"- item":               `"- item"`,
 		"99999999999999999999": `"99999999999999999999"`, // too long to be sure of
 	}
 	for in, want := range cases {

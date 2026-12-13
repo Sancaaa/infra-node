@@ -477,8 +477,8 @@ func TestPlanSaysWhoGetsWhatAndWhoIsLeftOut(t *testing.T) {
 			Name  string   `json:"name"`
 			Roles []string `json:"roles"`
 		} `json:"hosts"`
-		Skipped []struct{ Host, Reason string } `json:"skipped"`
-		Commands []struct{ Command string }     `json:"commands"`
+		Skipped  []struct{ Host, Reason string } `json:"skipped"`
+		Commands []struct{ Command string }      `json:"commands"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
 		t.Fatal(err)

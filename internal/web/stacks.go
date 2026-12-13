@@ -542,10 +542,11 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 	}
 	var flags []string
 	prefix := "stack-"
-	if mode == "drift" {
+	switch mode {
+	case "drift":
 		flags = append(flags, "-refresh-only")
 		prefix = "stack-drift-"
-	} else if mode == "destroy" {
+	case "destroy":
 		flags = append(flags, "-destroy")
 		prefix = "stack-destroy-"
 	}
@@ -557,7 +558,7 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 	}
 
 	if mode == "drift" {
-		_ = os.Remove(planPath)
+		_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 		driftItems := make([]tf.DriftDetail, 0, len(plan.Drift))
 		for _, c := range plan.Drift {
 			driftItems = append(driftItems, tf.ExplainDrift(c))
@@ -597,7 +598,7 @@ func (s *Server) planStack(w http.ResponseWriter, r *http.Request, me store.User
 	summary := tf.PlainSummary(plan)
 	applicable := len(plan.Changes) > 0
 	if !applicable {
-		_ = os.Remove(planPath)
+		_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 		rt.clearPlan()
 	} else {
 		actions := map[string]string{}
@@ -915,7 +916,7 @@ func (s *Server) exportStack(w http.ResponseWriter, r *http.Request, me store.Us
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="terraform-stack-%s.zip"`, st.Name))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(archive)
+	_, _ = w.Write(archive) // #nosec G705 -- zip archive binary download with Content-Type: application/zip
 }
 
 func (s *Server) listStackBackups(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -943,7 +944,7 @@ func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, me 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- bid validated via tf.BackupPath
 		writeError(w, http.StatusNotFound, "There is no such state backup.")
 		return
 	}
@@ -974,7 +975,7 @@ func (s *Server) previewStackRestore(w http.ResponseWriter, r *http.Request, me 
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 	writeJSON(w, http.StatusOK, map[string]any{
 		"backup_id":     bid,
 		"plain_summary": tf.PlainSummary(plan),

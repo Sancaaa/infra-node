@@ -38,15 +38,15 @@ var (
 		re  *regexp.Regexp
 		msg string
 	}{regexp.MustCompile(`(?im)(?:^|[\s,{}\-])['"]?(?:ansible\.(?:builtin|legacy)\.)?include_vars['"]?\s*:`), "Custom playbooks cannot read files from the dashboard host with vars_files or include_vars."}
-	unsafePathLineRe    = regexp.MustCompile(`(?im)(?:file|dir|src|include_vars)\s*:\s*['"]?(?:/|\.\.|~|[A-Za-z]:\\|\{\{|\{%)`)
-	jinjaBlockRe        = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
-	anyLookupCallRe     = regexp.MustCompile(`(?i)\b(?:lookup|query|q)\s*\(`)
-	localConnValRe      = regexp.MustCompile(`(?i)^\s*(?:(?:[\w.]+\.)?local\b|\{\{|\{%)`)
-	transportAssignRe   = regexp.MustCompile(`(?i)\bansible_(?:connection|ssh_\w+|scp_\w+|sftp_\w+|private_key_file)\s*=`)
-	withLookupPluginRe  = regexp.MustCompile(`^with_(?:file|pipe|env|password|ini|csvfile|lines|first_found|fileglob|vars|varnames|filetree|template|config|unvault|url|dig|dnstxt|unix_chkpwd)$`)
-	delegateKeyRe       = regexp.MustCompile(`(?i)(?:^|[\s,{}\-])['"]?delegate_to['"]?\s*:`)
-	hostsKeyRe          = regexp.MustCompile(`(?i)(?:^|[\s,{}\-])['"]?hosts['"]?\s*:`)
-	localTargetRe       = regexp.MustCompile(`(?i)\{\{|\{%|\b(?:localhost|ip6-localhost|ip6-loopback|127\.\d+\.\d+\.\d+|0\.0\.0\.0)\b|(?:^|[^0-9a-f:])(?:::1?|0:0:0:0:0:0:0:1)(?:$|[^0-9a-f:])`)
+	unsafePathLineRe   = regexp.MustCompile(`(?im)(?:file|dir|src|include_vars)\s*:\s*['"]?(?:/|\.\.|~|[A-Za-z]:\\|\{\{|\{%)`)
+	jinjaBlockRe       = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
+	anyLookupCallRe    = regexp.MustCompile(`(?i)\b(?:lookup|query|q)\s*\(`)
+	localConnValRe     = regexp.MustCompile(`(?i)^\s*(?:(?:[\w.]+\.)?local\b|\{\{|\{%)`)
+	transportAssignRe  = regexp.MustCompile(`(?i)\bansible_(?:connection|ssh_\w+|scp_\w+|sftp_\w+|private_key_file)\s*=`)
+	withLookupPluginRe = regexp.MustCompile(`^with_(?:file|pipe|env|password|ini|csvfile|lines|first_found|fileglob|vars|varnames|filetree|template|config|unvault|url|dig|dnstxt|unix_chkpwd)$`)
+	delegateKeyRe      = regexp.MustCompile(`(?i)(?:^|[\s,{}\-])['"]?delegate_to['"]?\s*:`)
+	hostsKeyRe         = regexp.MustCompile(`(?i)(?:^|[\s,{}\-])['"]?hosts['"]?\s*:`)
+	localTargetRe      = regexp.MustCompile(`(?i)\{\{|\{%|\b(?:localhost|ip6-localhost|ip6-loopback|127\.\d+\.\d+\.\d+|0\.0\.0\.0)\b|(?:^|[^0-9a-f:])(?:::1?|0:0:0:0:0:0:0:1)(?:$|[^0-9a-f:])`)
 )
 
 // CheckPlaybookOptions configures repo-scoped file confinement during validation.
@@ -425,13 +425,6 @@ func nodeUsesShellOrRaw(node *yaml.Node, inTask bool, depth int, active map[*yam
 		}
 	}
 	return false
-}
-
-// checkPlaybookRegex runs line-based fallback checks when YAML has syntax errors,
-// preventing control-plane escapes while letting ansible-playbook --syntax-check
-// report invalid YAML syntax errors clearly.
-func checkPlaybookRegex(content string) error {
-	return checkPlaybookRegexWithOptions(content, CheckPlaybookOptions{})
 }
 
 func checkPlaybookRegexWithOptions(content string, opts CheckPlaybookOptions) error {

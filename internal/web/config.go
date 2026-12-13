@@ -326,10 +326,10 @@ type targetSet struct {
 	ConfirmTarget string
 	Hosts         []store.Host
 	Roles         map[string][]string // host name → the roles that will run on it
-	Hashes    map[int64]map[string]string
-	Skipped   []skip                      // hosts that will not be configured at all
-	Notes     []skip                      // a role left out of a host
-	Overrides map[string]ansible.HostPlan // by host name: the plan as it will be applied
+	Hashes        map[int64]map[string]string
+	Skipped       []skip                      // hosts that will not be configured at all
+	Notes         []skip                      // a role left out of a host
+	Overrides     map[string]ansible.HostPlan // by host name: the plan as it will be applied
 
 	// What to run on them. The profiles' playbook is the default; Update
 	// packages, Access and the custom playbooks set their own (execute fills in
@@ -362,11 +362,9 @@ func parseTagsInput(tags []string, expr string) ([]string, error) {
 	var raw []string
 	raw = append(raw, tags...)
 	if strings.TrimSpace(expr) != "" {
-		for _, part := range strings.FieldsFunc(expr, func(r rune) bool {
+		raw = append(raw, strings.FieldsFunc(expr, func(r rune) bool {
 			return r == ',' || r == ' ' || r == '\t'
-		}) {
-			raw = append(raw, part)
-		}
+		})...)
 	}
 	out := []string{}
 	seen := map[string]bool{}

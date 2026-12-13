@@ -199,7 +199,7 @@ func TestClassify(t *testing.T) {
 	}
 	// Only a refused login is an auth problem; wrapAuth leaves other errors alone.
 	other := errors.New("connection reset")
-	if wrapAuth(other, ErrKeyRejected) != other {
+	if !errors.Is(wrapAuth(other, ErrKeyRejected), other) {
 		t.Error("a network error was marked as a refused login")
 	}
 }

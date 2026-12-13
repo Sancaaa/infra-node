@@ -912,7 +912,7 @@ func Write(dir string, files map[string]string) error {
 func Read(dir string) ([][2]string, error) {
 	var out [][2]string
 	for _, name := range managedFiles {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- name is from fixed managedFiles allowlist
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

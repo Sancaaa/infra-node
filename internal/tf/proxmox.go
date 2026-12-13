@@ -367,7 +367,7 @@ func PasswordSecretPathForTarget(dataDir string, targetID int64) string {
 }
 
 func LoadLXCPasswords(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- path built from controlled dataDir/secrets
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]string{}, nil
 	}
@@ -436,7 +436,7 @@ func MigrateLegacyTarget(dataDir string, targetID int64) error {
 	oldSecret := SecretPath(dataDir)
 	newSecret := SecretPathForTarget(dataDir, targetID)
 	if _, err := os.Stat(newSecret); errors.Is(err, fs.ErrNotExist) {
-		if data, rerr := os.ReadFile(oldSecret); rerr == nil && len(data) > 0 {
+		if data, rerr := os.ReadFile(oldSecret); rerr == nil && len(data) > 0 { // #nosec G304 -- oldSecret comes from fixed SecretPath(dataDir)
 			if werr := writePrivate(newSecret, data); werr != nil {
 				return fmt.Errorf("migrate proxmox secret: %w", werr)
 			}
@@ -499,7 +499,7 @@ func MigrateLegacyTarget(dataDir string, targetID int64) error {
 // writePrivate writes data atomically with mode 0600 inside a 0700 folder,
 // skipping unchanged files. Shared by SaveTokenSecret and Write.
 func writePrivate(path string, data []byte) error {
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) { // #nosec G304 -- path built under controlled dataDir
 		return nil
 	}
 	dir := filepath.Dir(path)
@@ -544,7 +544,7 @@ func SaveTokenSecret(path, secret string) error {
 }
 
 func LoadTokenSecret(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- path built from controlled dataDir/secrets
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -585,7 +585,7 @@ type ProxmoxClient struct {
 func NewProxmoxClient(cfg ProxmoxConfig) *ProxmoxClient {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.Insecure {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- explicit opt-in insecure_tls per Proxmox target for self-signed PVE certs
 	}
 	return &ProxmoxClient{
 		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
@@ -933,9 +933,15 @@ func (c *ProxmoxClient) Discover(ctx context.Context) (Discovery, error) {
 	if d.NextVMID == 0 {
 		d.NextVMID = maxVMID + 1
 	}
-	sort.Slice(d.Templates, func(i, j int) bool { return d.Templates[i].Node+d.Templates[i].VolID < d.Templates[j].Node+d.Templates[j].VolID })
-	sort.Slice(d.CloudImages, func(i, j int) bool { return d.CloudImages[i].Node+d.CloudImages[i].VolID < d.CloudImages[j].Node+d.CloudImages[j].VolID })
-	sort.Slice(d.Snippets, func(i, j int) bool { return d.Snippets[i].Node+d.Snippets[i].VolID < d.Snippets[j].Node+d.Snippets[j].VolID })
+	sort.Slice(d.Templates, func(i, j int) bool {
+		return d.Templates[i].Node+d.Templates[i].VolID < d.Templates[j].Node+d.Templates[j].VolID
+	})
+	sort.Slice(d.CloudImages, func(i, j int) bool {
+		return d.CloudImages[i].Node+d.CloudImages[i].VolID < d.CloudImages[j].Node+d.CloudImages[j].VolID
+	})
+	sort.Slice(d.Snippets, func(i, j int) bool {
+		return d.Snippets[i].Node+d.Snippets[i].VolID < d.Snippets[j].Node+d.Snippets[j].VolID
+	})
 	sort.Slice(d.VMTemplates, func(i, j int) bool {
 		if d.VMTemplates[i].Node != d.VMTemplates[j].Node {
 			return d.VMTemplates[i].Node < d.VMTemplates[j].Node

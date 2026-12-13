@@ -390,6 +390,7 @@ func TestMultiProxmoxTargetsIsolationDefaultsAndDiscovery(t *testing.T) {
 		}
 		data, rerr := os.ReadFile(path)
 		if rerr != nil {
+			//nolint:nilerr // skip unreadable files during test walk
 			return nil
 		}
 		if path != secPath1 && strings.Contains(string(data), sec1) {

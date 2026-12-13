@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -143,7 +144,7 @@ func TestStage15R2SettingsScrubbingTestAndStateMigration(t *testing.T) {
 		"bucket":   "state",
 	}), http.StatusBadRequest)
 
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +257,7 @@ func TestStage15OffsiteBackupAndRestore(t *testing.T) {
 	a := newTestApp(t)
 	t.Cleanup(func() { a.s.gitSyncWG.Wait() })
 	_, admin := a.user("ada", store.RoleAdmin)
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +420,7 @@ func TestStage15HybridGitOpsPushAndPullWithASTGuardrail(t *testing.T) {
 	evilPB := mkSource("evil-pb", "playbook", "evil_pb", "playbooks/evil.yml")
 	evilPBRec := a.do("POST", "/api/git/sources/"+itostr(evilPB)+"/sync", admin, nil)
 	want(t, evilPBRec, http.StatusBadRequest)
-	if _, err := store.GetPlaybook(a.s.db, "evil_pb"); err != store.ErrNotFound {
+	if _, err := store.GetPlaybook(a.s.db, "evil_pb"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("evil playbook should not be saved, err=%v", err)
 	}
 

@@ -154,7 +154,7 @@ func TestSnapshotAndRestoreRoundTripPassphraseAndX25519(t *testing.T) {
 	}
 
 	// 2) Asymmetric X25519 age recipient round-trip
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestSnapshotAndRestoreRoundTripPassphraseAndX25519(t *testing.T) {
 
 func TestRestoreRejectsPathTraversal(t *testing.T) {
 	var buf bytes.Buffer
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

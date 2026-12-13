@@ -211,10 +211,10 @@ func TestRenderBuilderV2And11CuratedTasks(t *testing.T) {
 		GatherFacts:       &noFacts,
 		Tasks: []BuilderTask{
 			{
-				Type:         "file_path",
-				Tags:         []string{"prep", "dirs"},
-				BecomeUser:   "root",
-				Params:       map[string]any{"path": "/etc/nginx/conf.d", "state": "directory", "mode": "0755"},
+				Type:       "file_path",
+				Tags:       []string{"prep", "dirs"},
+				BecomeUser: "root",
+				Params:     map[string]any{"path": "/etc/nginx/conf.d", "state": "directory", "mode": "0755"},
 			},
 			{
 				Type: "copy_file",
@@ -233,11 +233,11 @@ func TestRenderBuilderV2And11CuratedTasks(t *testing.T) {
 			{
 				Type: "line_in_file",
 				Params: map[string]any{
-					"path":    "/etc/hosts",
-					"regexp":  "^127\\.0\\.1\\.1",
-					"line":    "127.0.1.1 app.internal",
-					"backup":  true,
-					"state":   "present",
+					"path":   "/etc/hosts",
+					"regexp": "^127\\.0\\.1\\.1",
+					"line":   "127.0.1.1 app.internal",
+					"backup": true,
+					"state":  "present",
 				},
 			},
 			{

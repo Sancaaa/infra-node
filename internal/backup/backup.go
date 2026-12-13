@@ -76,7 +76,7 @@ func parseRecipients(opts SnapshotOptions) ([]age.Recipient, error) {
 	var recips []age.Recipient
 	if raw := strings.TrimSpace(opts.Recipient); raw != "" {
 		normalized := strings.ReplaceAll(raw, ",", "\n")
-		parsed, err := age.ParseRecipients(strings.NewReader(normalized))
+		parsed, err := age.ParseRecipients(strings.NewReader(normalized)) //nolint:staticcheck // accept both X25519 (age1) and post-quantum (age1pq1) recipients
 		if err != nil {
 			return nil, fmt.Errorf("invalid age recipient: %w", err)
 		}
@@ -120,7 +120,7 @@ func CreateSnapshot(ctx context.Context, db *sql.DB, dataDir string, opts Snapsh
 
 	snapDB := filepath.Join(stageDir, store.DBFile)
 	quoted := strings.ReplaceAll(filepath.ToSlash(snapDB), "'", "''")
-	if _, err := db.ExecContext(ctx, "VACUUM INTO '"+quoted+"'"); err != nil {
+	if _, err := db.ExecContext(ctx, "VACUUM INTO '"+quoted+"'"); err != nil { // #nosec G202 -- snapDB is inside os.MkdirTemp staging directory with single-quote escaping
 		return SnapshotResult{}, fmt.Errorf("SQLite VACUUM INTO snapshot: %w", err)
 	}
 
@@ -138,7 +138,7 @@ func CreateSnapshot(ctx context.Context, db *sql.DB, dataDir string, opts Snapsh
 		if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 			return SnapshotResult{}, fmt.Errorf("create output directory: %w", err)
 		}
-		f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- outPath configured by admin CLI/R2 backup handler
 		if err != nil {
 			return SnapshotResult{}, fmt.Errorf("open output archive: %w", err)
 		}
@@ -222,7 +222,7 @@ func CreateSnapshot(ctx context.Context, db *sql.DB, dataDir string, opts Snapsh
 }
 
 func addTarFile(tw *tar.Writer, srcPath, arcName string, mode int64, modTime time.Time) error {
-	f, err := os.Open(srcPath)
+	f, err := os.Open(srcPath) // #nosec G304 -- srcPath comes from controlled staging dir / WalkDir under dataDir
 	if err != nil {
 		return fmt.Errorf("open %s: %w", srcPath, err)
 	}
@@ -291,7 +291,7 @@ func addTarDir(tw *tar.Writer, rootDir, prefix string) (int, error) {
 func parseIdentities(opts RestoreOptions) ([]age.Identity, error) {
 	var ids []age.Identity
 	if p := strings.TrimSpace(opts.IdentityFile); p != "" {
-		f, err := os.Open(p)
+		f, err := os.Open(p) // #nosec G304 -- admin CLI identity file path
 		if err != nil {
 			return nil, fmt.Errorf("open age identity file: %w", err)
 		}
@@ -354,7 +354,7 @@ func RestoreFromArchive(ctx context.Context, archivePath, targetDataDir string, 
 		}
 	}
 
-	f, err := os.Open(archivePath)
+	f, err := os.Open(archivePath) // #nosec G304 -- archivePath supplied by restore caller/download temp file
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("open archive: %w", err)
 	}
@@ -368,7 +368,7 @@ func RestoreFromArchive(ctx context.Context, archivePath, targetDataDir string, 
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("open gzip stream: %w", err)
 	}
-	defer gzR.Close()
+	defer func() { _ = gzR.Close() }()
 
 	stageDir, err := os.MkdirTemp("", "infra-node-restore-*")
 	if err != nil {
@@ -414,14 +414,17 @@ func RestoreFromArchive(ctx context.Context, archivePath, targetDataDir string, 
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return RestoreResult{}, err
 		}
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- safeRel validated by cleanArchiveRelPath inside stageDir
 		if err != nil {
 			return RestoreResult{}, fmt.Errorf("stage %s: %w", safeRel, err)
 		}
 		n, copyErr := io.CopyN(out, tr, hdr.Size)
 		closeErr := out.Close()
-		if copyErr != nil || n != hdr.Size {
-			return RestoreResult{}, fmt.Errorf("extract %s: %v", safeRel, copyErr)
+		if copyErr != nil {
+			return RestoreResult{}, fmt.Errorf("extract %s: %w", safeRel, copyErr)
+		}
+		if n != hdr.Size {
+			return RestoreResult{}, fmt.Errorf("extract %s: short read (%d/%d bytes)", safeRel, n, hdr.Size)
 		}
 		if closeErr != nil {
 			return RestoreResult{}, closeErr
@@ -491,7 +494,7 @@ func copyTree(srcRoot, dstRoot string) error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}
-		data, err := os.ReadFile(p)
+		data, err := os.ReadFile(p) // #nosec G122,G304 -- p comes from WalkDir over internal MkdirTemp stageDir after rel check
 		if err != nil {
 			return err
 		}
@@ -499,7 +502,7 @@ func copyTree(srcRoot, dstRoot string) error {
 		if strings.HasSuffix(d.Name(), ".pub") || d.Name() == "known_hosts" {
 			mode = 0o644
 		}
-		if err := os.WriteFile(dst, data, mode); err != nil {
+		if err := os.WriteFile(dst, data, mode); err != nil { // #nosec G703 -- dst is filepath.Join(dstRoot, rel) where rel came from stageDir WalkDir
 			return err
 		}
 		return os.Chmod(dst, mode)
@@ -517,7 +520,7 @@ func BackupPrefix(prefix string) string {
 
 // UploadToR2 streams archivePath directly to R2 at objectKey.
 func UploadToR2(ctx context.Context, client R2ObjectClient, bucket, objectKey, archivePath string) error {
-	f, err := os.Open(archivePath)
+	f, err := os.Open(archivePath) // #nosec G304 -- archivePath is local snapshot file created by CreateSnapshot // #nosec G304 -- archivePath supplied by restore caller/download temp file
 	if err != nil {
 		return fmt.Errorf("open archive for upload: %w", err)
 	}
@@ -554,7 +557,7 @@ func DownloadFromR2(ctx context.Context, client R2ObjectClient, bucket, objectKe
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- dstPath controlled by restore caller/temp file
 	if err != nil {
 		return err
 	}

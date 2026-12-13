@@ -47,23 +47,27 @@ func CreateAccessKey(db *sql.DB, name, publicKey, user string, now time.Time) (A
 
 // ListAccessKeys returns every key with the groups and hosts it was given, by name.
 func ListAccessKeys(db *sql.DB) ([]AccessKey, error) {
-	rows, err := db.Query(`SELECT id, name, public_key, username, created_at FROM access_keys ORDER BY name`)
-	if err != nil {
-		return nil, fmt.Errorf("list keys: %w", err)
-	}
 	keys := []AccessKey{}
 	index := map[int64]int{}
-	for rows.Next() {
-		var k AccessKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.PublicKey, &k.User, &k.CreatedAt); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read a key: %w", err)
+	if err := func() error {
+		rows, err := db.Query(`SELECT id, name, public_key, username, created_at FROM access_keys ORDER BY name`)
+		if err != nil {
+			return fmt.Errorf("list keys: %w", err)
 		}
-		k.GroupIDs, k.HostIDs = []int64{}, []int64{}
-		index[k.ID] = len(keys)
-		keys = append(keys, k)
+		defer rows.Close()
+		for rows.Next() {
+			var k AccessKey
+			if err := rows.Scan(&k.ID, &k.Name, &k.PublicKey, &k.User, &k.CreatedAt); err != nil {
+				return fmt.Errorf("read a key: %w", err)
+			}
+			k.GroupIDs, k.HostIDs = []int64{}, []int64{}
+			index[k.ID] = len(keys)
+			keys = append(keys, k)
+		}
+		return rows.Err()
+	}(); err != nil {
+		return nil, err
 	}
-	rows.Close()
 
 	grants, err := db.Query(`SELECT key_id, group_id, host_id FROM access_grants ORDER BY id`)
 	if err != nil {

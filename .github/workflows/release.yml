@@ -93,6 +93,8 @@ jobs:
   deploy-production:
     name: Auto-Deploy to Production VPS
     needs: build-release
+    permissions:
+      contents: read
     uses: ./.github/workflows/deploy.yml
     with:
       environment: production

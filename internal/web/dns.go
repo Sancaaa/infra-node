@@ -1029,7 +1029,7 @@ func (s *Server) planDNS(w http.ResponseWriter, r *http.Request, me store.User) 
 	applicable := len(plan.Changes) > 0
 
 	if !applicable {
-		_ = os.Remove(planPath)
+		_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 		s.clearPendingDNSPlan(targetID)
 	} else {
 		s.setPendingDNSPlan(targetID, &savedPlan{
@@ -1314,7 +1314,7 @@ func (s *Server) driftDNS(w http.ResponseWriter, r *http.Request, me store.User)
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 
 	records, _ := store.ListDNSRecordsByTarget(s.db, targetID)
 	byKey := map[string]store.DNSRecord{}
@@ -1538,7 +1538,7 @@ func (s *Server) previewDNSRestore(w http.ResponseWriter, r *http.Request, me st
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- bid validated via tf.BackupPath
 		writeError(w, http.StatusNotFound, "There is no such state backup.")
 		return
 	}
@@ -1569,7 +1569,7 @@ func (s *Server) previewDNSRestore(w http.ResponseWriter, r *http.Request, me st
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target_id":     targetID,
 		"backup_id":     bid,

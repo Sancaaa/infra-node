@@ -24,11 +24,11 @@ const enableEchoInput = 0x0004 // ENABLE_ECHO_INPUT of the Windows console
 func hideInput() (restore func(), err error) {
 	handle := os.Stdin.Fd()
 	var mode uint32
-	if r, _, callErr := getConsoleMode.Call(handle, uintptr(unsafe.Pointer(&mode))); r == 0 {
+	if r, _, callErr := getConsoleMode.Call(handle, uintptr(unsafe.Pointer(&mode))); r == 0 { // #nosec G103 -- Win32 GetConsoleMode requires pointer to DWORD mode
 		return nil, callErr
 	}
 	if r, _, callErr := setConsoleMode.Call(handle, uintptr(mode&^enableEchoInput)); r == 0 {
 		return nil, callErr
 	}
-	return func() { setConsoleMode.Call(handle, uintptr(mode)) }, nil
+	return func() { _, _, _ = setConsoleMode.Call(handle, uintptr(mode)) }, nil
 }

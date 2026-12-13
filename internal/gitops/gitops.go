@@ -17,9 +17,9 @@ import (
 )
 
 const deployKeyFileName = "git_deploy_key"
-const maxPullFileBytes = 2 << 20    // 2 MiB guard per file
-const maxPullRepoBytes = 10 << 20   // 10 MiB total guard when collecting repo assets
-const maxPullRepoFiles = 500        // max files synced into <data>/ansible/git/<name>
+const maxPullFileBytes = 2 << 20  // 2 MiB guard per file
+const maxPullRepoBytes = 10 << 20 // 10 MiB total guard when collecting repo assets
+const maxPullRepoFiles = 500      // max files synced into <data>/ansible/git/<name>
 
 // IACCheckWorkflowYAML is included in outbound GitOps snapshots so private GitHub
 // repositories automatically lint and scan Ansible/Terraform changes on every push/PR.
@@ -87,7 +87,7 @@ func SaveDeployKey(dataDir, key string) error {
 	}
 	p := DeployKeyPath(dataDir)
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(trimmed+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(trimmed+"\n"), 0o600); err != nil { // #nosec G703 -- tmp derived from fixed DeployKeyPath(dataDir)
 		return fmt.Errorf("write deploy key: %w", err)
 	}
 	_ = os.Chmod(tmp, 0o600)
@@ -321,10 +321,10 @@ func PushSnapshot(ctx context.Context, opts MirrorOptions) (MirrorResult, error)
 			return MirrorResult{}, err
 		}
 		dst := filepath.Join(repoDir, filepath.FromSlash(safeRel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return MirrorResult{}, err
 		}
-		if err := os.WriteFile(dst, []byte(allFiles[rel]), 0o644); err != nil {
+		if err := os.WriteFile(dst, []byte(allFiles[rel]), 0o600); err != nil {
 			return MirrorResult{}, err
 		}
 		written++
@@ -526,7 +526,7 @@ func PullSource(ctx context.Context, opts PullOptions) (PullResult, error) {
 			if totalBytes > maxPullRepoBytes {
 				return fmt.Errorf("repository exceeds maximum %d byte sync size", maxPullRepoBytes)
 			}
-			body, rerr := os.ReadFile(p)
+			body, rerr := os.ReadFile(p) // #nosec G122,G304 -- WalkDir skips symlinks and reads regular files under checked-out workDir
 			if rerr != nil {
 				return rerr
 			}

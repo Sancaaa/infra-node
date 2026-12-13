@@ -61,7 +61,7 @@ func startMockBastion(t *testing.T, authPub ssh.PublicKey, forwarded *atomic.Int
 				if err != nil {
 					return
 				}
-				defer sc.Close()
+				defer func() { _ = sc.Close() }()
 				go ssh.DiscardRequests(reqs)
 				for nc := range chans {
 					if nc.ChannelType() != "direct-tcpip" {
@@ -140,7 +140,7 @@ func startMockTargetSSH(t *testing.T, allowPub ssh.PublicKey) (host string, port
 				if err != nil {
 					return
 				}
-				defer sc.Close()
+				defer func() { _ = sc.Close() }()
 				go ssh.DiscardRequests(reqs)
 				for nc := range chans {
 					if nc.ChannelType() != "session" {
@@ -152,7 +152,7 @@ func startMockTargetSSH(t *testing.T, allowPub ssh.PublicKey) (host string, port
 						continue
 					}
 					go func() {
-						defer ch.Close()
+						defer func() { _ = ch.Close() }()
 						for req := range chReqs {
 							if req.Type != "exec" {
 								if req.WantReply {

@@ -21,11 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
 	"infra-node/internal/remote"
 	"infra-node/internal/remote/remotetest"
 	"infra-node/internal/store"
 	"infra-node/internal/tf"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // A stand-in for terraform that reads the dashboard's generated
@@ -315,9 +316,10 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 				if len(parts) == 3 && parts[1] == "status" {
 					vmid, _ := strconv.Atoi(parts[0])
 					fp.mu.Lock()
-					if parts[2] == "start" {
+					switch parts[2] {
+					case "start":
 						fp.states[vmid] = "running"
-					} else if parts[2] == "shutdown" || parts[2] == "stop" {
+					case "shutdown", "stop":
 						fp.states[vmid] = "stopped"
 					}
 					fp.mu.Unlock()
@@ -331,9 +333,10 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 				vmid, _ := strconv.Atoi(parts[0])
 				if len(parts) == 3 && parts[1] == "status" {
 					fp.mu.Lock()
-					if parts[2] == "start" {
+					switch parts[2] {
+					case "start":
 						fp.vmStates[vmid] = "running"
-					} else if parts[2] == "shutdown" || parts[2] == "stop" {
+					case "shutdown", "stop":
 						fp.vmStates[vmid] = "stopped"
 					}
 					fp.mu.Unlock()
@@ -1339,7 +1342,7 @@ func main() {
 							continue
 						}
 						go func(c ssh.Channel, in <-chan *ssh.Request) {
-							defer c.Close()
+							defer func() { _ = c.Close() }()
 							for req := range in {
 								if req.Type == "exec" {
 									if req.WantReply {

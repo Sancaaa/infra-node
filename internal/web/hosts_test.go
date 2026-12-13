@@ -177,14 +177,14 @@ func TestAddHostChecksItsInput(t *testing.T) {
 	_, admin := a.user("ada", store.RoleAdmin)
 
 	cases := map[string]map[string]any{
-		"name with a space":        {"name": "web 1", "address": "10.0.0.1", "port": 22, "user": "root", "method": "key"},
-		"uppercase name":           {"name": "Web", "address": "10.0.0.1", "port": 22, "user": "root", "method": "key"},
-		"address that is a flag":   {"name": "web", "address": "-oProxyCommand=id", "port": 22, "user": "root", "method": "key"},
-		"address with a command":   {"name": "web", "address": "10.0.0.1;id", "port": 22, "user": "root", "method": "key"},
-		"port 0 means 22, so 70000": {"name": "web", "address": "10.0.0.1", "port": 70000, "user": "root", "method": "key"},
-		"user with a semicolon":    {"name": "web", "address": "10.0.0.1", "port": 22, "user": "a;id", "method": "key"},
-		"user with a substitution": {"name": "web", "address": "10.0.0.1", "port": 22, "user": "$(id)", "method": "key"},
-		"no method":                {"name": "web", "address": "10.0.0.1", "port": 22, "user": "root"},
+		"name with a space":            {"name": "web 1", "address": "10.0.0.1", "port": 22, "user": "root", "method": "key"},
+		"uppercase name":               {"name": "Web", "address": "10.0.0.1", "port": 22, "user": "root", "method": "key"},
+		"address that is a flag":       {"name": "web", "address": "-oProxyCommand=id", "port": 22, "user": "root", "method": "key"},
+		"address with a command":       {"name": "web", "address": "10.0.0.1;id", "port": 22, "user": "root", "method": "key"},
+		"port 0 means 22, so 70000":    {"name": "web", "address": "10.0.0.1", "port": 70000, "user": "root", "method": "key"},
+		"user with a semicolon":        {"name": "web", "address": "10.0.0.1", "port": 22, "user": "a;id", "method": "key"},
+		"user with a substitution":     {"name": "web", "address": "10.0.0.1", "port": 22, "user": "$(id)", "method": "key"},
+		"no method":                    {"name": "web", "address": "10.0.0.1", "port": 22, "user": "root"},
 		"password method, no password": {"name": "web", "address": "10.0.0.1", "port": 22, "user": "root", "method": "password"},
 	}
 	for name, body := range cases {

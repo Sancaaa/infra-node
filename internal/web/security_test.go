@@ -100,8 +100,8 @@ func TestScrubWriterAcrossChunkBoundaries(t *testing.T) {
 func TestSSEWriterSplitsLinesAndSendsResult(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s := &sseWriter{w: rec, flusher: rec}
-	s.Write([]byte("Plan: 1 to add"))
-	s.Write([]byte(", 0 to change\nnext"))
+	_, _ = s.Write([]byte("Plan: 1 to add"))
+	_, _ = s.Write([]byte(", 0 to change\nnext"))
 	s.result(map[string]int{"add": 1})
 	s.finish(nil)
 	got := rec.Body.String()

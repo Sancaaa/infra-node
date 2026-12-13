@@ -730,7 +730,7 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(backupPath); errors.Is(err, fs.ErrNotExist) { // #nosec G703 -- id validated via tf.BackupPath
 		writeError(w, http.StatusNotFound, "There is no such state backup.")
 		return
 	}
@@ -761,7 +761,7 @@ func (s *Server) previewRestore(w http.ResponseWriter, r *http.Request, me store
 		writePlanError(w, status, msg, detail, cmds)
 		return
 	}
-	_ = os.Remove(planPath)
+	_ = os.Remove(planPath) // #nosec G703 -- planPath generated via os.CreateTemp inside runner.Dir
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"target_id":     targetID,

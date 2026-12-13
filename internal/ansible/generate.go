@@ -624,7 +624,7 @@ func Write(dir string, files map[string]string) error {
 			}
 			rel, _ := filepath.Rel(dir, path)
 			if _, wanted := files[filepath.ToSlash(rel)]; !wanted {
-				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) { // #nosec G122 -- WalkDir skips subdirs safely; removes stale generated files inside data dir
 					return fmt.Errorf("remove %s: %w", rel, err)
 				}
 			}
@@ -638,7 +638,7 @@ func Write(dir string, files map[string]string) error {
 }
 
 func writeFile(path string, data []byte) error {
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) { // #nosec G304 -- path is generated under Ansible managed directory
 		return nil
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // 0600
@@ -689,7 +689,7 @@ func Read(dir string) ([][2]string, error) {
 		case strings.HasPrefix(d.Name(), "."):
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G122,G304 -- WalkDir confined to managedDirs under Ansible data directory
 		if err != nil {
 			return err
 		}

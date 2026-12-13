@@ -347,9 +347,9 @@ func TestHasRebooted(t *testing.T) {
 		uptime, since time.Duration
 		want          bool
 	}{
-		{3 * time.Second, 40 * time.Second, true},         // up for 3 s, asked 40 s ago
-		{50 * time.Second, 40 * time.Second, true},        // within the margin
-		{2 * time.Hour, 20 * time.Second, false},          // still the old boot
+		{3 * time.Second, 40 * time.Second, true},  // up for 3 s, asked 40 s ago
+		{50 * time.Second, 40 * time.Second, true}, // within the margin
+		{2 * time.Hour, 20 * time.Second, false},   // still the old boot
 		{36 * time.Hour, 10 * time.Minute, false},
 		{0, 0, true},
 	}

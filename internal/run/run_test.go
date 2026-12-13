@@ -51,9 +51,9 @@ func TestStripANSI(t *testing.T) {
 func TestStripWriterKeepsCodesCutAcrossWrites(t *testing.T) {
 	var out strings.Builder
 	w := &stripWriter{w: &out}
-	w.Write([]byte("plain \x1b[3"))
-	w.Write([]byte("1mred\x1b[0m\nnext \x1b["))
-	w.Write([]byte("0mend"))
+	_, _ = w.Write([]byte("plain \x1b[3"))
+	_, _ = w.Write([]byte("1mred\x1b[0m\nnext \x1b["))
+	_, _ = w.Write([]byte("0mend"))
 	w.Flush()
 	if got := out.String(); got != "plain red\nnext end" {
 		t.Fatalf("got %q", got)

@@ -55,8 +55,12 @@ func TestAccessKeysAndGrants(t *testing.T) {
 	}
 
 	// A deleted group takes its grants with it.
-	SetAccessGrants(db, k.ID, []int64{web.ID}, []int64{h1.ID})
-	DeleteGroup(db, web.ID)
+	if err := SetAccessGrants(db, k.ID, []int64{web.ID}, []int64{h1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteGroup(db, web.ID); err != nil {
+		t.Fatal(err)
+	}
 	if got, _ = GetAccessKey(db, k.ID); len(got.GroupIDs) != 0 || len(got.HostIDs) != 1 {
 		t.Errorf("grants after the group was deleted: %+v", got)
 	}
@@ -82,7 +86,9 @@ func TestInstalledKeysSurviveTheKeyRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Deleting the key must not forget it is on the host: that is how it gets taken off.
-	DeleteAccessKey(db, k.ID)
+	if err := DeleteAccessKey(db, k.ID); err != nil {
+		t.Fatal(err)
+	}
 	all, err := AllInstalled(db)
 	if err != nil || len(all[h.ID]) != 1 || all[h.ID][0].PublicKey != "ssh-ed25519 AAAAkey1" {
 		t.Fatalf("installed: %+v %v", all, err)
@@ -95,8 +101,12 @@ func TestInstalledKeysSurviveTheKeyRow(t *testing.T) {
 		t.Errorf("not cleared: %+v", all)
 	}
 	// A host that is deleted takes its records.
-	SaveInstalled(db, h.ID, []InstalledKey{{Name: "x", PublicKey: "ssh-ed25519 AAAAx", User: "u"}})
-	DeleteHost(db, h.ID)
+	if err := SaveInstalled(db, h.ID, []InstalledKey{{Name: "x", PublicKey: "ssh-ed25519 AAAAx", User: "u"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteHost(db, h.ID); err != nil {
+		t.Fatal(err)
+	}
 	if all, _ = AllInstalled(db); len(all) != 0 {
 		t.Errorf("records of a deleted host: %+v", all)
 	}
