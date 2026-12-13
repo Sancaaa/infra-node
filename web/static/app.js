@@ -150,6 +150,24 @@ const ICON_CHEVRON = 'M6 4l4 4-4 4';
 const ICON_DOWNLOAD = 'M8 2.5v7.5M5 7.5l3 3 3-3M3 12.5h10';
 const ICON_GROUP_HOSTS = 'M3 3.5h10v3.5H3zM3 9.5h5.5v3.5H3zM12 9v4M10 11h4';
 const ICON_UPGRADE = 'M8 11.5V4.5M5 7.5l3-3 3 3M3 13h10';
+const ICON_MENU = 'M2.5 4h11M2.5 8h11M2.5 12h11';
+const ICON_CLOUD = 'M4.5 12h7.5a2.5 2.5 0 0 0 .3-4.98A3.5 3.5 0 0 0 5.5 6.5 2.5 2.5 0 0 0 4.5 12z';
+const ICON_PROVIDERS = 'M5.5 2.5v3M10.5 2.5v3M4 5.5h8v2.5a4 4 0 0 1-8 0zM8 12v2';
+
+function shortAgo(unixSeconds) {
+  const sec = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));
+  if (sec < 60) return 'just now';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm ago';
+  if (sec < 86400) return Math.floor(sec / 3600) + 'h ago';
+  return Math.floor(sec / 86400) + 'd ago';
+}
+
+function shortPVEVersion(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const m = text.match(/(\d+\.\d+(?:\.\d+)?)/);
+  return m ? 'PVE ' + m[1] : text.slice(0, 16);
+}
 
 function iconOnly(label, pathData, onClick) {
   const b = h('button', { class: 'icon-button', type: 'button', title: label, 'aria-label': label }, icon(pathData));
@@ -486,6 +504,7 @@ function leaveApp() {
     clearInterval(runsTimer);
     runsTimer = null;
   }
+  document.body.classList.remove('nav-open');
   lastActiveRuns = { max_concurrent: 3, running: 0, waiting: 0, runs: [] };
   const bar = document.getElementById('topbar');
   const wrap = document.getElementById('active-runs-wrap');
@@ -876,7 +895,7 @@ async function hostsPage(container, parsed) {
   applyFilter(query, false);
 
   container.replaceChildren(...[
-    pageHead('Hosts', 'The machines this dashboard manages and configures.', checkComp, add),
+    pageHead('Hosts', 'Managed Linux and Proxmox hosts.', checkComp, add),
     parsed && parsed.sub === 'add' && !isAdmin() ? notice('Only administrators can add hosts.') : null,
     ...hosts.filter((host) => host.status === 'key_changed').map(keyChangedNotice),
     filterBar,
@@ -913,18 +932,24 @@ function hostRow(host) {
 
   const headnodeURL = headnodeLink('/#/hosts?q=' + encodeURIComponent(host.name));
   const opHost = canOperateHost(host);
+  const hostBadges = [
+    facts && facts.pve_version ? h('span', { class: 'tag', title: facts.pve_version }, shortPVEVersion(facts.pve_version)) : null,
+    host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
+    host.jump_host ? h('span', { class: 'tag', title: 'Jump host: ' + host.jump_host }, 'via ' + host.jump_host) : null,
+    host.sudo_ok ? null : h('span', { class: 'tag tag-warn', title: 'sudo asks for a password, so this host can be looked at but not configured' }, 'no sudo'),
+  ].filter(Boolean);
+
   return h('tr', {},
-    h('td', { class: 'name' }, button(host.name, 'link-button host-name-btn', () => detailsDialog(host)),
-      envBadge(host.environment),
-      facts && facts.pve_version ? h('span', { class: 'tag bp-kind', title: 'Detected Proxmox VE hypervisor node' }, 'Proxmox VE ' + facts.pve_version) : null,
-      host.machine_id ? h('span', { class: 'tag', title: 'Managed by Proxmox machine ' + host.machine_name }, 'proxmox') : null,
-      host.jump_host ? h('span', { class: 'tag', title: 'Jump host: ' + host.jump_host }, 'via ' + host.jump_host) : null,
-      host.sudo_ok ? null : h('span', { class: 'tag tag-warn', title: 'sudo asks for a password, so this host can be looked at but not configured' }, 'no sudo')),
+    h('td', { class: 'name' },
+      h('div', { class: 'host-cell-head' },
+        button(host.name, 'link-button host-name-btn', () => detailsDialog(host)),
+        envBadge(host.environment)),
+      hostBadges.length ? h('div', { class: 'host-tags' }, hostBadges) : null),
     h('td', {}, host.address + (host.port === 22 ? '' : ':' + host.port), h('div', { class: 'sub' }, 'as ' + host.user)),
     h('td', { class: 'col-hide' }, (host.groups || []).length ? host.groups.map((g) => h('span', { class: 'tag' }, g)) : h('span', { class: 'sub' }, '—')),
     h('td', { title: host.status_detail || null }, dot(status.dot), status.text,
-      host.status !== 'online' && host.last_seen ? h('div', { class: 'sub' }, 'last seen ' + ago(host.last_seen)) : null,
-      tags.length ? h('div', {}, tags.flatMap((t, i) => (i ? [' ', t] : [t]))) : null),
+      host.status !== 'online' && host.last_seen ? h('div', { class: 'sub nowrap', title: 'Last seen ' + when(host.last_seen) }, shortAgo(host.last_seen)) : null,
+      tags.length ? h('div', { class: 'host-tags' }, tags) : null),
     h('td', { class: 'col-hide' }, configCell(host)),
     h('td', { class: 'col-hide' }, (facts && facts.os) || '—'),
     h('td', { class: 'col-hide num' }, live ? [health.load1.toFixed(2), facts && facts.cpus ? h('div', { class: 'sub' }, facts.cpus + ' CPU') : null] : '—'),
@@ -1203,25 +1228,31 @@ function insideSections(f, health, ports) {
       ...(f.pve_version ? [['Proxmox VE', f.pve_version]] : []),
       ['Kernel', f.kernel || '—'], ['Architecture', f.arch || '—'], ['CPUs', f.cpus ? String(f.cpus) : '—']);
   }
-  if (health) {
+  if (health && (health.mem_total_kb || typeof health.load1 === 'number' || health.uptime_s)) {
     const total = health.mem_total_kb;
+    const loads = [health.load1, health.load5, health.load15].map((n) => (typeof n === 'number' ? n.toFixed(2) : '—')).join('   ');
+    const failed = Array.isArray(health.failed) ? health.failed : [];
     rows.push(
-      ['Memory', total ? gigabytes((total - health.mem_avail_kb) * 1024) + ' used of ' + gigabytes(total * 1024) : '—'],
-      ['Load', [health.load1, health.load5, health.load15].map((n) => n.toFixed(2)).join('   ') + '   (1, 5, 15 minutes)'],
+      ['Memory', total ? gigabytes((total - (health.mem_avail_kb || 0)) * 1024) + ' used of ' + gigabytes(total * 1024) : '—'],
+      ['Load', loads + '   (1, 5, 15 minutes)'],
       ['Uptime', health.uptime_s ? duration(health.uptime_s) : '—'],
       ['Reboot', health.reboot_required ? 'Needed: a newer kernel is installed, or the system asks for it' : 'Not needed'],
-      ['Updates', health.updates >= 0 ? health.updates + ' waiting (from the host\'s own package list)' : 'Not known'],
-      ['Failed services', health.failed.length ? health.failed.map((u) => h('div', { class: 'mono' }, u)) : 'None']);
+      ['Updates', typeof health.updates === 'number' && health.updates >= 0 ? health.updates + ' waiting (from the host\'s own package list)' : 'Not known'],
+      ['Failed services', failed.length ? failed.map((u) => h('div', { class: 'mono' }, u)) : 'None']);
   }
-  if (f) rows.push(['Addresses', f.ips.length ? f.ips.map((ip) => h('div', { class: 'mono' }, ip.interface + '   ' + ip.cidr)) : '—']);
+  if (f) {
+    const ips = Array.isArray(f.ips) ? f.ips : [];
+    rows.push(['Addresses', ips.length ? ips.map((ip) => h('div', { class: 'mono' }, ip.interface + '   ' + ip.cidr)) : '—']);
+  }
 
+  const disks = f && Array.isArray(f.disks) ? f.disks : [];
   return [
     factRows(rows),
-    f && f.disks.length
+    disks.length
       ? [h('h3', {}, 'Disks'),
         h('table', {},
           h('thead', {}, h('tr', {}, th('Mounted on'), th('Used'), th('Size'))),
-          h('tbody', {}, f.disks.map((d) => h('tr', {}, h('td', { class: 'mono' }, d.mount), h('td', { class: 'num' }, gigabytes(d.used)), h('td', { class: 'num' }, gigabytes(d.size))))))]
+          h('tbody', {}, disks.map((d) => h('tr', {}, h('td', { class: 'mono' }, d.mount), h('td', { class: 'num' }, gigabytes(d.used)), h('td', { class: 'num' }, gigabytes(d.size))))))]
       : null,
     ports
       ? [h('h3', {}, 'Listening ports'),
@@ -1313,23 +1344,24 @@ function detailsDialog(host) {
     submitLabel: '',
     wide: true,
     body: [
-      factRows([
-        ['Environment', envBadge(host.environment)],
-        ['Address', host.address + ':' + host.port + ' as ' + host.user],
-        ...(host.jump_host ? [['Jump host', (host.jump_user ? host.jump_user + '@' : '') + host.jump_host + ':' + (host.jump_port || 22)]] : []),
-        ['SSH command', h('span', { class: 'mono' }, sshCmd)],
-        ['Notes / Runbook', h('div', { class: 'notes-inline' },
-          notesBody,
-          isAdmin() ? button('Edit…', 'btn btn-small', () => editHostNotesDialog(host, (v) => notesBody.replaceChildren(...[].concat(renderNotesValue(v))))) : null)],
-        ...(host.machine_id ? [['Machine', host.machine_name + ' (Proxmox / Terraform)']] : []),
-        ['Status', [dot(status.dot), status.text, host.status_detail ? h('div', { class: 'sub' }, host.status_detail) : null]],
-        ['Last seen', host.last_seen ? when(host.last_seen) + ' (' + ago(host.last_seen) + ')' : 'never'],
-        ['Host key', h('span', { class: 'mono' }, host.host_key_fp || '—')],
-        ['sudo', host.sudo_ok ? 'Works without a password'
-          : 'Not available. The host can be looked at, but configuring it will not work. Edit the host to let the dashboard use sudo without a password, or give that user passwordless sudo.'],
-      ]),
-      actions.length ? h('div', { class: 'toolbar' }, actions) : null,
-      live,
+      h('div', { class: 'dialog-scroll' },
+        factRows([
+          ['Environment', envBadge(host.environment)],
+          ['Address', host.address + ':' + host.port + ' as ' + host.user],
+          ...(host.jump_host ? [['Jump host', (host.jump_user ? host.jump_user + '@' : '') + host.jump_host + ':' + (host.jump_port || 22)]] : []),
+          ['SSH command', h('span', { class: 'mono' }, sshCmd)],
+          ['Notes / Runbook', h('div', { class: 'notes-inline' },
+            notesBody,
+            isAdmin() ? button('Edit…', 'btn btn-small', () => editHostNotesDialog(host, (v) => notesBody.replaceChildren(...[].concat(renderNotesValue(v))))) : null)],
+          ...(host.machine_id ? [['Machine', host.machine_name + ' (Proxmox / Terraform)']] : []),
+          ['Status', [dot(status.dot), status.text, host.status_detail ? h('div', { class: 'sub' }, host.status_detail) : null]],
+          ['Last seen', host.last_seen ? when(host.last_seen) + ' (' + ago(host.last_seen) + ')' : 'never'],
+          ['Host key', h('span', { class: 'mono' }, host.host_key_fp || '—')],
+          ['sudo', host.sudo_ok ? 'Passwordless sudo available'
+            : 'Unavailable (read-only; enable passwordless sudo to configure).'],
+        ]),
+        actions.length ? h('div', { class: 'toolbar' }, actions) : null,
+        live),
     ],
   });
   // Read from the host now, not from the database: this is the one place a
@@ -1495,11 +1527,16 @@ function runDialog(host) {
 
 // ------------------------------------------------------- groups and Ansible
 
-// The sentence that says Ansible is missing, or nothing when it is there. The
-// rest of the page works without it.
+// Compact collapsible banner when Ansible is missing so it doesn't dominate 3 pages.
 async function ansibleNotice() {
   const r = await api('GET', '/api/ansible');
-  return r.ok && !r.data.installed ? notice(r.data.hint) : null;
+  if (!r.ok || r.data.installed) return null;
+  const cmdMatch = String(r.data.hint || '').match(/(sudo\s+apt[^\n]+)/);
+  const installCmd = cmdMatch ? cmdMatch[1].trim() : 'sudo apt install -y ansible openssh-client';
+  return h('details', { class: 'notice compact env-notice' },
+    h('summary', {}, 'Ansible not installed on server — click for install command'),
+    h('p', { class: 'sub' }, r.data.hint),
+    codeBlock(installCmd));
 }
 
 async function groupsPage(container) {
@@ -1512,7 +1549,7 @@ async function groupsPage(container) {
   const add = isAdmin() ? button('Create group', 'btn btn-primary', createGroupDialog) : null;
 
   setContent(container,
-    pageHead('Groups', 'Sets of hosts. A group is what a template config is given to and what an Ansible run is aimed at.', add),
+    pageHead('Groups', 'Host groups for template configs and Ansible runs.', add),
     missing,
     groups.length === 0
       ? h('div', { class: 'empty' },
@@ -2029,14 +2066,14 @@ async function codePage(container) {
 
   const head = pageHead(
     'Code',
-    'Generated Ansible and Terraform files rendered from your dashboard configuration. Read-only: rebuilt automatically before every run.',
+    'Generated read-only Ansible and Terraform configuration.',
     toggleAllBtn,
   );
 
   const ansibleDomain = h('section', { class: 'code-domain' },
     sectionHead(
       'Ansible',
-      'Inventory, configuration, variables, custom playbooks, and built-in roles.',
+      'Inventory, variables, playbooks, and roles.',
       button([icon(ICON_DOWNLOAD), 'Export Ansible (.zip)'], 'btn btn-small', () => downloadExport('/api/ansible/export', 'infra-node-ansible.zip')),
     ),
     ansibleSections.length
@@ -2054,12 +2091,12 @@ async function codePage(container) {
   const tfDomain = h('section', { class: 'code-domain' },
     sectionHead(
       'Terraform',
-      'Provider, machines, and variables generated by infra-node per Proxmox target. API token secrets stay in secrets/proxmox-<id>.tfvars.json (0600) and are never shown here.',
+      'Generated provider, stack, and resource HCL per target.',
       tfExportBtns,
     ),
     tfSection.length
       ? h('div', { class: 'code-sections' }, tfSection)
-      : emptyText('No Terraform files generated yet. Configure a Proxmox target in Settings first.'));
+      : emptyText('No Terraform files generated yet. Configure a provider under Providers first.'));
 
   setContent(container, head, ansibleDomain, tfDomain);
 }
@@ -2718,16 +2755,16 @@ async function overviewPage(container) {
   ];
 
   container.replaceChildren(...[
-    pageHead('Overview', 'How your hosts and Proxmox machines are doing.', ...actions),
+    pageHead('Overview', 'Fleet health, drift, and scheduled checks.', ...actions),
     h('div', { class: 'stats' },
-      stat(o.hosts ? (o.online + ' / ' + o.hosts) : '0', 'hosts online', o.hosts === 0 ? '' : (o.online === o.hosts ? 'ok' : 'bad')),
-      stat(String(o.config_failed), 'failing config', o.config_failed ? 'bad' : 'ok'),
-      stat(String(o.config_drifted), 'drifted from template config', o.config_drifted ? 'warn' : 'ok'),
-      stat(String(o.machines_drifted), 'drifted in Proxmox', o.machines_drifted ? 'warn' : 'ok'),
-      stat(String(o.with_updates), 'updates waiting', o.with_updates ? 'warn' : 'ok'),
-      stat(String(o.need_reboot), 'need a reboot', o.need_reboot ? 'warn' : 'ok')),
+      stat(o.hosts ? (o.online + ' / ' + o.hosts) : '0', 'Hosts online', o.hosts === 0 ? '' : (o.online === o.hosts ? 'ok' : 'bad')),
+      stat(String(o.config_failed), 'Failing', o.config_failed ? 'bad' : 'ok'),
+      stat(String(o.config_drifted), 'Template drift', o.config_drifted ? 'warn' : 'ok'),
+      stat(String(o.machines_drifted), 'Proxmox drift', o.machines_drifted ? 'warn' : 'ok'),
+      stat(String(o.with_updates), 'Updates', o.with_updates ? 'warn' : 'ok'),
+      stat(String(o.need_reboot), 'Reboot needed', o.need_reboot ? 'warn' : 'ok')),
     nextStepCard(o.next_step),
-    driftRows.length > 0 ? sectionHead('Drift', 'Changes made outside the dashboard on hosts or in Proxmox.') : null,
+    driftRows.length > 0 ? sectionHead('Drift', 'Changes detected outside the dashboard.') : null,
     driftRows.length > 0 ? h('table', {},
       h('thead', {}, h('tr', {}, th('Target'), th('What changed'), th('', 'col-act'))),
       h('tbody', {}, driftRows)) : null,
@@ -2737,12 +2774,12 @@ async function overviewPage(container) {
       h('tbody', {}, o.attention.map((a) => h('tr', {},
         h('td', { class: 'name' }, h('a', { href: '#/hosts' }, a.name)),
         h('td', {}, a.issues.map((issue) => h('div', {}, issue))))))) : null,
-    sectionHead('Scheduled checks', 'Background checks for host health, Proxmox drift and nightly compliance.',
-      isAdmin() ? h('a', { class: 'btn btn-small', href: '#/settings' }, 'Configure in Settings') : null),
+    sectionHead('Scheduled checks', 'Background health, drift, and compliance jobs' + (isAdmin() ? '.' : ' (fleet-wide).'),
+      isAdmin() ? h('a', { class: 'btn btn-small', href: '#/settings' }, 'Settings') : null),
     scheduleTable(o.schedule),
     ...(isAdmin()
       ? [
-        sectionHead('Recent activity', 'Recent configuration, package, Terraform and compliance runs.',
+        sectionHead('Recent activity', 'Latest configuration, Terraform, and compliance runs.',
           h('a', { href: '#/audit' }, 'Audit log →')),
         o.last_runs.length === 0
           ? emptyText('No runs recorded yet.')
@@ -3480,7 +3517,7 @@ function renderAPITokensSection(tokensData, reloadSettings) {
     statusEl);
 }
 
-async function settingsPage(container) {
+async function settingsPage(container, parsed) {
   const [r, schedRes, grRes, grRulesRes, snapRes, tgRes, r2Res, backupRes, gitSyncRes, gitSrcRes, tokRes] = await Promise.all([
     api('GET', '/api/ssh-key'), api('GET', '/api/schedule'), api('GET', '/api/settings/guardrails'), api('GET', '/api/settings/guardrail-rules'), api('GET', '/api/settings/snapshots'), api('GET', '/api/settings/telegram'),
     api('GET', '/api/settings/r2'), api('GET', '/api/backup/list'), api('GET', '/api/git/sync'), api('GET', '/api/git/sources'), api('GET', '/api/tokens'),
@@ -3496,7 +3533,23 @@ async function settingsPage(container) {
   const gitSourcesData = gitSrcRes.ok ? gitSrcRes.data : null;
   const tokensData = tokRes.ok ? tokRes.data : null;
 
-  const reloadSettings = () => settingsPage(container);
+  const validTabs = ['general', 'alerts', 'guardrails', 'state', 'tokens'];
+  const rawTab = (parsed && parsed.params && parsed.params.get('tab')) || 'general';
+  const activeTab = validTabs.includes(rawTab) ? rawTab : 'general';
+  const settingsTabs = h('div', { class: 'sub-tabs' },
+    [
+      ['general', 'General & Checks'],
+      ['alerts', 'Alerting'],
+      ['guardrails', 'Guardrails & Snapshots'],
+      ['state', 'State & GitOps'],
+      ['tokens', 'API Tokens'],
+    ].map(([id, label]) => button(
+      label,
+      'btn btn-small' + (activeTab === id ? ' active' : ''),
+      () => { location.hash = id === 'general' ? '#/settings' : '#/settings?tab=' + id; }
+    )));
+
+  const reloadSettings = () => route();
 
   const compEnabled = h('input', { type: 'checkbox', checked: sched ? Boolean(sched.compliance_enabled) : true });
   const compTime = input({ type: 'time', value: (sched && sched.compliance_time) || '03:00', required: '' });
@@ -3641,51 +3694,69 @@ async function settingsPage(container) {
     reloadSettings();
   }) : null;
 
+  let tabContent = [];
+  if (activeTab === 'general') {
+    tabContent = [
+      sectionHead('SSH key', 'Dashboard SSH identity used to connect to hosts.', sshToggle),
+      ...(r.ok ? [sshPanel] : [notice(r.data.error)]),
+      h('p', { class: 'sub me-gap' }, 'Proxmox, Cloudflare, and AWS credentials are managed under ', h('a', { href: '#/machines?tab=targets' }, 'Providers'), '.'),
+      sectionHead('Scheduled checks', 'Background host health, Proxmox drift, and nightly compliance.'),
+      h('div', { class: 'settings-form' },
+        check(compEnabled, 'Run nightly compliance check'),
+        field('Compliance time (24-hour' + (sched && sched.timezone ? ', ' + sched.timezone : '') + ')', compTime),
+        h('div', { class: 'toolbar' }, saveSchedBtn)),
+      schedStatus,
+      schedTableWrap,
+      sectionHead('Other dashboards', 'External links shown in the sidebar (HTTPS only).'),
+      h('div', { class: 'settings-form' },
+        ...linkInputs.map(([, label, el]) => field(label + ' URL', el)),
+        h('div', { class: 'toolbar' }, saveLinksBtn)),
+      linkStatus,
+      sectionHead('Interface', 'Preferences stored in this browser.'),
+      h('div', { class: 'settings-form' },
+        commandsSwitch(),
+        h('p', { class: 'note' }, 'Show Ansible, Terraform, and apt commands in dialogs.')),
+    ];
+  } else if (activeTab === 'alerts') {
+    tabContent = [
+      sectionHead('Telegram alerting', 'Outbound polling notifications for drift, failures, and host status.', tgStateLabel),
+      h('div', { class: 'settings-form' },
+        field('Bot token (write-only)', tgToken, 'Stored write-only on the server.'),
+        field('Dashboard public URL (optional)', tgURL, 'Used for alert deep-links (e.g. https://infra.example.com).'),
+        h('div', { class: 'toolbar' }, saveTgBtn, testTgBtn, removeTgBtn)),
+      tgStatus,
+    ];
+  } else if (activeTab === 'guardrails') {
+    tabContent = [
+      sectionHead('Guardrails', 'Size quotas, public firewall port policy, and custom rules.'),
+      h('div', { class: 'settings-form' },
+        h('div', { class: 'row three' }, field('Max CPU cores', maxCores), field('Max memory (MB)', maxMem), field('Max disk (GB)', maxDisk)),
+        field('Public sensitive port policy', portPol),
+        h('div', { class: 'toolbar' }, saveGrBtn)),
+      grStatus,
+      renderGuardrailRulesSection(grRules, reloadSettings),
+      sectionHead('Snapshots', 'Automatic Proxmox snapshots before risky changes.'),
+      h('div', { class: 'settings-form' },
+        field('Pre-change Proxmox snapshot', snapMode),
+        field('Keep auto-snapshots per machine', snapMax, 'Keeps 1–20 newest auto-snapshots.'),
+        h('div', { class: 'toolbar' }, saveSnapBtn)),
+      snapStatus,
+    ];
+  } else if (activeTab === 'state') {
+    tabContent = [
+      renderR2AndBackupsSection(r2Set, backupData, reloadSettings),
+      renderGitOpsSection(gitSync, gitSourcesData, reloadSettings),
+    ];
+  } else if (activeTab === 'tokens') {
+    tabContent = [
+      renderAPITokensSection(tokensData, reloadSettings),
+    ];
+  }
+
   container.replaceChildren(...[
-    pageHead('Settings'),
-    sectionHead('SSH key', 'The key the dashboard logs in to your hosts with. Its private half never leaves this server.', sshToggle),
-    ...(r.ok ? [sshPanel] : [notice(r.data.error)]),
-    h('p', { class: 'sub me-gap' }, 'Proxmox targets, discovery, global defaults, blueprints, and Terraform stacks are managed under ', h('a', { href: '#/machines?tab=targets' }, 'Machines → Targets / Providers'), '.'),
-    sectionHead('Scheduled checks', 'Health check runs every minute and Proxmox drift every 15 minutes. Set the nightly compliance check time here.'),
-    h('div', { class: 'settings-form' },
-      check(compEnabled, 'Run nightly compliance check'),
-      field('Nightly compliance time (24-hour' + (sched && sched.timezone ? ', ' + sched.timezone : '') + ')', compTime,
-        'Runs ansible-playbook --check --diff on every host with an applied template config.'),
-      h('div', { class: 'toolbar' }, saveSchedBtn)),
-    schedStatus,
-    schedTableWrap,
-    sectionHead('Telegram alerting', 'Outbound-only notifications (getUpdates long polling, zero inbound webhook ports) for drift, run failures, and host connectivity.', tgStateLabel),
-    h('div', { class: 'settings-form' },
-      field('Bot token (write-only)', tgToken, 'Dedicated BotFather token stored in secrets/telegram-token (0600). Never returned to the browser.'),
-      field('Dashboard Public URL (optional)', tgURL, 'Used for alert deep-links (for example https://infra.example.com).'),
-      h('div', { class: 'toolbar' }, saveTgBtn, testTgBtn, removeTgBtn)),
-    tgStatus,
-    sectionHead('Guardrails', 'Per-machine size quotas, sensitive public firewall port policy, and custom blueprint/machine rules.'),
-    h('div', { class: 'settings-form' },
-      h('div', { class: 'row three' }, field('Max CPU cores', maxCores), field('Max memory (MB)', maxMem), field('Max disk (GB)', maxDisk)),
-      field('Public sensitive port policy', portPol),
-      h('div', { class: 'toolbar' }, saveGrBtn)),
-    grStatus,
-    renderGuardrailRulesSection(grRules, reloadSettings),
-    renderR2AndBackupsSection(r2Set, backupData, reloadSettings),
-    renderGitOpsSection(gitSync, gitSourcesData, reloadSettings),
-    renderAPITokensSection(tokensData, reloadSettings),
-    sectionHead('Snapshots', 'Take Proxmox snapshots automatically before template config applies, package updates, playbooks, or in-place machine changes.'),
-    h('div', { class: 'settings-form' },
-      field('Pre-change Proxmox snapshot', snapMode, 'Aborts the change safely if a requested snapshot fails (for example on storage without snapshot support).'),
-      field('Keep auto-snapshots per machine', snapMax, 'Only oldest im-pre-* auto-snapshots are pruned (1–20); manual snapshots are kept.'),
-      h('div', { class: 'toolbar' }, saveSnapBtn)),
-    snapStatus,
-    h('h2', {}, 'Other dashboards'),
-    h('div', { class: 'settings-form' },
-      ...linkInputs.map(([, label, el]) => field(label + ' address', el)),
-      h('p', { class: 'note' }, 'Only https:// addresses. An empty field hides that link for everybody.'),
-      h('div', { class: 'toolbar' }, saveLinksBtn)),
-    linkStatus,
-    sectionHead('Interface', 'Preferences stored locally in this browser.'),
-    h('div', { class: 'settings-form' },
-      commandsSwitch(),
-      h('p', { class: 'note' }, 'Shows the underlying Ansible, Terraform, and apt CLI commands in confirm and result dialogs ("Will run" / "Ran").')),
+    pageHead('Settings', 'Dashboard, alerting, guardrails, state, and API tokens.'),
+    settingsTabs,
+    ...tabContent,
   ].filter(Boolean));
 }
 
@@ -4330,7 +4401,7 @@ async function accessPage(container) {
 
   const add = button('Add a key', 'btn btn-primary', addKeyDialog);
   setContent(container,
-    pageHead('Access', 'Who may log in to which hosts over SSH. Add a person\'s public key, say where it may log in, then apply.', add),
+    pageHead('SSH Access', 'Manage teammate SSH public keys and host grants.', add),
     missing,
     pendingBox,
     keys.length === 0
@@ -4459,7 +4530,7 @@ async function vaultPage(container) {
   ) : null;
 
   container.replaceChildren(
-    pageHead('Vault', 'Global variables and encrypted secrets. Groups and hosts inherit them and can override any key.', add),
+    pageHead('Vault', 'Global variables and encrypted secrets inherited by groups and hosts.', add),
     filterBar,
     entries.length === 0
       ? h('div', { class: 'empty' },
@@ -4591,7 +4662,7 @@ async function playbooksPage(container) {
   const addBuilder = button([icon(ICON_PLUS), 'New playbook (Builder)'], 'btn btn-primary', () => playbookBuilderDialog(''));
   const head = pageHead(
     'Playbooks',
-    'Build idempotent playbooks with the guided Task Builder or write raw YAML. Checked with --syntax-check on save and Previewed before running.',
+    'Compose idempotent playbooks with Task Builder or raw YAML.',
     addRaw, addBuilder,
   );
   head.classList.add('playbooks-head');
@@ -5007,11 +5078,10 @@ async function machinesPage(container, parsed) {
       if (machinesFilterKind !== 'all' && (m.kind || 'lxc') !== machinesFilterKind) return false;
       return true;
     });
-    tbody.replaceChildren(
+    setContent(tbody,
       visible.length
         ? visible.map((m) => machineRow(m, multiTarget))
-        : h('tr', {}, h('td', { colspan: '8', class: 'sub' }, 'No machines match the selected filter.'))
-    );
+        : h('tr', {}, h('td', { colspan: '8', class: 'sub' }, 'No machines match the selected filter.')));
   }
 
   let filterBar = null;
@@ -5056,7 +5126,7 @@ async function machinesPage(container, parsed) {
   }
 
   container.replaceChildren(...[
-    pageHead('Machines', 'Provision Proxmox targets, blueprints, compute machines, and custom Terraform stacks.', driftBtn, reviewBtn, requestBtn, createBtn, moreMenu),
+    pageHead('Proxmox Machines', 'LXC containers and QEMU virtual machines.', driftBtn, reviewBtn, requestBtn, createBtn, moreMenu),
     provisionSubTabs('machines'),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     proxmox_error ? notice('Could not read live status from Proxmox: ' + proxmox_error) : null,
@@ -5580,18 +5650,18 @@ async function runsPage(container, parsed) {
 }
 
 const pages = [
-  { id: 'overview', title: 'Overview', icon: ICON_OVERVIEW, render: overviewPage, refresh: true },
-  { id: 'hosts', title: 'Hosts', icon: ICON_HOSTS, render: hostsPage, refresh: true },
-  { id: 'machines', title: 'Machines', icon: ICON_MACHINES, render: machinesPage, refresh: true },
-  { id: 'runs', title: 'Runs', icon: ICON_PLAY, render: runsPage, refresh: false },
-  { id: 'users', title: 'Users', icon: ICON_USERS, render: usersPage, adminOnly: true },
-  { id: 'groups', title: 'Groups', icon: ICON_GROUPS, render: groupsPage, adminOnly: true },
-  { id: 'access', title: 'Access', icon: ICON_ACCESS, render: accessPage, adminOnly: true },
-  { id: 'vault', title: 'Vault', icon: ICON_SECRETS, render: vaultPage, adminOnly: true },
-  { id: 'playbooks', title: 'Playbooks', icon: ICON_PLAYBOOKS, render: playbooksPage, adminOnly: true },
-  { id: 'code', title: 'Code', icon: ICON_CODE, render: codePage, adminOnly: true },
-  { id: 'audit', title: 'Audit log', icon: ICON_HISTORY, render: auditPage, adminOnly: true },
-  { id: 'settings', title: 'Settings', icon: ICON_SETTINGS, render: settingsPage, adminOnly: true },
+  { id: 'overview', title: 'Overview', icon: ICON_OVERVIEW, group: 'Operate', render: overviewPage, refresh: true },
+  { id: 'hosts', title: 'Hosts', icon: ICON_HOSTS, group: 'Operate', render: hostsPage, refresh: true },
+  { id: 'runs', title: 'Runs', icon: ICON_PLAY, group: 'Operate', render: runsPage, refresh: false },
+  { id: 'machines', title: 'Proxmox', icon: ICON_MACHINES, group: 'Provisioning', render: machinesPage, refresh: true },
+  { id: 'groups', title: 'Groups', icon: ICON_GROUPS, group: 'Automation', render: groupsPage, adminOnly: true },
+  { id: 'playbooks', title: 'Playbooks', icon: ICON_PLAYBOOKS, group: 'Automation', render: playbooksPage, adminOnly: true },
+  { id: 'code', title: 'Code', icon: ICON_CODE, group: 'Automation', render: codePage, adminOnly: true },
+  { id: 'users', title: 'Users', icon: ICON_USERS, group: 'Access & System', render: usersPage, adminOnly: true },
+  { id: 'access', title: 'SSH Access', icon: ICON_ACCESS, group: 'Access & System', render: accessPage, adminOnly: true },
+  { id: 'vault', title: 'Vault', icon: ICON_SECRETS, group: 'Access & System', render: vaultPage, adminOnly: true },
+  { id: 'audit', title: 'Audit', icon: ICON_HISTORY, group: 'Access & System', render: auditPage, adminOnly: true },
+  { id: 'settings', title: 'Settings', icon: ICON_SETTINGS, group: 'Access & System', render: settingsPage, adminOnly: true },
   { id: 'profile', title: 'Profile', icon: ICON_PROFILE, render: profilePage, inMenu: true }, // reached from the user menu, not the nav
 ];
 
@@ -5616,6 +5686,16 @@ function currentPage(parsed = parseHash()) {
   return visiblePages().find((p) => p.id === pageId) || pages[0];
 }
 
+function navKeyFor(parsed, page) {
+  if (page.id === 'machines') {
+    const tab = (parsed && parsed.params && parsed.params.get('tab')) || 'machines';
+    if (tab === 'targets' && isAdmin()) return 'providers';
+    if (tab === 'dns' || tab === 'aws' || (tab === 'stacks' && isAdmin())) return 'cloud';
+    return 'machines';
+  }
+  return page.id;
+}
+
 let drawing = 0; // a page that finishes loading after another was opened must not draw
 
 // Pages draw into a spare element first and are swapped in when they are
@@ -5624,12 +5704,19 @@ async function route() {
   clearTimeout(refreshTimer);
   if (!me) return;
   closeMenu();
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  document.body.classList.remove('nav-open');
   const parsed = parseHash();
+  const reqId = parsed.id === 'secrets' ? 'vault' : parsed.id;
   const page = currentPage(parsed);
+  if (reqId && page.id === 'overview' && reqId !== 'overview') {
+    history.replaceState(null, '', '#/overview');
+  }
+  const activeKey = navKeyFor(parsed, page);
   // Every navigation passes here, and currentPage() already falls back to the
   // first page, so the tab title always matches what is on screen.
   document.title = page.title + ' · infra-node';
-  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.page === page.id));
+  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.navKey === activeKey));
   const ticket = ++drawing;
   const container = h('div');
   try {
@@ -5672,23 +5759,55 @@ function scheduleRefresh() {
 }
 
 // Also called after an admin saves the addresses of the other dashboards, so
-// the links appear without a reload. Mirrors headnode's sidebar sections (OD-43):
-// main pages, Other dashboards, then Admin (for admins only).
+// the links appear without a reload. Groups sidebar links by operational domain
+// so growing features never become a flat wall of controls.
 function renderNav() {
-  const navLink = (p) => h('a', { href: '#/' + p.id, 'data-page': p.id }, icon(p.icon), p.title);
+  const linkItem = (href, key, ic, label) => h('a', { href, 'data-nav-key': key }, icon(ic), label);
   const shown = visiblePages().filter((p) => !p.inMenu);
-  const main = shown.filter((p) => !p.adminOnly).map(navLink);
-  const admin = shown.filter((p) => p.adminOnly).map(navLink);
+  const byGroup = (g) => shown.filter((p) => p.group === g).map((p) => linkItem('#/' + p.id, p.id, p.icon, p.title));
+
+  const operate = byGroup('Operate');
+  const provisioning = [
+    ...byGroup('Provisioning'),
+    linkItem('#/machines?tab=dns', 'cloud', ICON_CLOUD, 'Cloud & DNS'),
+    ...(isAdmin() ? [linkItem('#/machines?tab=targets', 'providers', ICON_PROVIDERS, 'Providers')] : []),
+  ];
+  const automation = byGroup('Automation');
+  const system = byGroup('Access & System');
+
   nav.replaceChildren(
-    ...main,
+    ...(operate.length > 0 ? [h('div', { class: 'nav-label' }, 'Operate'), ...operate] : []),
+    ...(provisioning.length > 0 ? [h('div', { class: 'nav-label' }, 'Provisioning'), ...provisioning] : []),
+    ...(automation.length > 0 ? [h('div', { class: 'nav-label' }, 'Automation'), ...automation] : []),
+    ...(system.length > 0 ? [h('div', { class: 'nav-label' }, 'Access & System'), ...system] : []),
     ...otherDashboardLinks(),
-    ...(admin.length > 0 ? [h('div', { class: 'nav-label' }, 'Admin'), ...admin] : []));
-  const page = currentPage();
-  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.page === page.id));
+  );
+  const parsed = parseHash();
+  const activeKey = navKeyFor(parsed, currentPage(parsed));
+  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.navKey === activeKey));
+}
+
+let drawerWired = false;
+function wireNavDrawer() {
+  if (drawerWired) return;
+  drawerWired = true;
+  const toggle = document.getElementById('nav-toggle');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (toggle) {
+    toggle.replaceChildren(icon(ICON_MENU));
+    toggle.addEventListener('click', () => document.body.classList.toggle('nav-open'));
+  }
+  if (backdrop) {
+    backdrop.addEventListener('click', () => document.body.classList.remove('nav-open'));
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.body.classList.remove('nav-open');
+  });
 }
 
 function showApp() {
   document.body.classList.remove('logged-out');
+  wireNavDrawer();
   renderNav();
 
   applyCommandsSwitch();
@@ -5732,11 +5851,14 @@ async function openCommandPalette() {
   }));
   allItems = [
     ...navItems,
+    { kind: 'Tab', title: 'Topology', sub: '#/machines?tab=topology', search: 'topology proxmox map tree', run: () => { location.hash = '#/machines?tab=topology'; } },
+    ...(canOperate() ? [{ kind: 'Tab', title: 'Blueprints', sub: '#/machines?tab=blueprints', search: 'blueprints templates presets', run: () => { location.hash = '#/machines?tab=blueprints'; } }] : []),
+    { kind: 'Tab', title: 'Cloudflare DNS', sub: '#/machines?tab=dns', search: 'dns cloudflare', run: () => { location.hash = '#/machines?tab=dns'; } },
+    { kind: 'Tab', title: 'AWS EC2', sub: '#/machines?tab=aws', search: 'aws ec2 cloud', run: () => { location.hash = '#/machines?tab=aws'; } },
     ...(isAdmin() ? [
       { kind: 'Tab', title: 'Custom Terraform Stacks', sub: '#/machines?tab=stacks', search: 'stacks terraform hcl', run: () => { location.hash = '#/machines?tab=stacks'; } },
-      { kind: 'Tab', title: 'Cloudflare DNS', sub: '#/machines?tab=dns', search: 'dns cloudflare', run: () => { location.hash = '#/machines?tab=dns'; } },
-      { kind: 'Tab', title: 'AWS EC2', sub: '#/machines?tab=aws', search: 'aws ec2 cloud', run: () => { location.hash = '#/machines?tab=aws'; } },
-      { kind: 'Action', title: 'Scoped CI/CD API Tokens', sub: 'Settings -> API tokens', search: 'api token bearer ci cd github actions', run: () => { location.hash = '#/settings'; } },
+      { kind: 'Tab', title: 'Providers / Targets', sub: '#/machines?tab=targets', search: 'providers targets proxmox cloudflare aws', run: () => { location.hash = '#/machines?tab=targets'; } },
+      { kind: 'Action', title: 'Scoped CI/CD API Tokens', sub: 'Settings → API Tokens', search: 'api token bearer ci cd github actions', run: () => { location.hash = '#/settings?tab=tokens'; } },
     ] : []),
     { kind: 'Action', title: 'Active Runs & Concurrency Queue', sub: 'Inspect live locks & active workers', search: 'active runs lock queue', run: () => activeRunsDialog() },
   ];

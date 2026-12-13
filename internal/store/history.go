@@ -64,7 +64,7 @@ func ListEvents(db *sql.DB, before int64, limit int) ([]Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	events := []Event{}
 	for rows.Next() {

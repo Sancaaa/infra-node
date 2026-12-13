@@ -21,6 +21,17 @@ linters:
       rules:
         - name: exported
           disabled: true # Allow exported internal-package symbols without doc comments
+  exclusions:
+    rules:
+      # UI-facing Go sentinel errors intentionally end with full sentences/punctuation.
+      - linters:
+          - staticcheck
+        text: "ST1005:"
+      # Test fixtures intentionally use dummy tokens, non-HTTPS cookies/handlers in httptest, and temp-file/chmod checks.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G101|G124|G302|G304|G306|G705"
 
 formatters:
   enable:

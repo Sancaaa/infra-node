@@ -47,7 +47,7 @@ func readPassword(prompt string) (password string, interactive bool, err error) 
 		restore()
 		fmt.Fprintln(os.Stderr) // the Enter that was typed is not shown either
 	}
-	if readErr != nil && !(errors.Is(readErr, io.EOF) && line != "") {
+	if readErr != nil && (!errors.Is(readErr, io.EOF) || line == "") {
 		return "", interactive, fmt.Errorf("read the password: %w", readErr)
 	}
 	return strings.TrimRight(line, "\r\n"), interactive, nil

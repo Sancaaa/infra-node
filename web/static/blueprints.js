@@ -208,7 +208,7 @@ function mountPointListEditor(initialList, onChange) {
   });
 
   function render() {
-    listWrap.replaceChildren(rows.map((mp, idx) => {
+    setContent(listWrap, rows.map((mp, idx) => {
       const vol = input({ type: 'text', value: mp.volume, placeholder: 'local-lvm or /host/path', autocapitalize: 'none', spellcheck: 'false' });
       const sz = input({ type: 'text', value: mp.volume.startsWith('/') ? '' : mp.size, placeholder: '10G', autocapitalize: 'none', spellcheck: 'false', disabled: mp.volume.startsWith('/') });
       const path = input({ type: 'text', value: mp.path, placeholder: '/mnt/data', autocapitalize: 'none', spellcheck: 'false' });
@@ -273,7 +273,7 @@ function extraDiskListEditor(initialList, defaultStorage, onChange) {
   });
 
   function render() {
-    listWrap.replaceChildren(rows.map((d, idx) => {
+    setContent(listWrap, rows.map((d, idx) => {
       const storage = input({ type: 'text', value: d.storage, placeholder: 'local-lvm', autocapitalize: 'none', spellcheck: 'false' });
       const iface = input({ type: 'text', value: d.interface, placeholder: 'scsi1', autocapitalize: 'none', spellcheck: 'false' });
       const size = input({ type: 'number', value: String(d.size_gb), min: '1', max: '4096' });
@@ -325,7 +325,7 @@ function extraNICListEditor(initialList, defaultBridge, onChange) {
   });
 
   function render() {
-    listWrap.replaceChildren(rows.map((n, idx) => {
+    setContent(listWrap, rows.map((n, idx) => {
       const bridge = input({ type: 'text', value: n.bridge, placeholder: 'vmbr1', autocapitalize: 'none', spellcheck: 'false' });
       const vlan = input({ type: 'number', value: n.vlan_id ? String(n.vlan_id) : '', min: '1', max: '4094', placeholder: 'Untagged' });
       const ipMode = h('select', { class: 'input' },

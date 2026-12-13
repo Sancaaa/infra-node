@@ -34,12 +34,17 @@
     <div class="sidebar-foot" id="sidebar-foot"></div>
   </aside>
 
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
   <main class="main">
     <!-- app.js fills this in. There is no inline script or style anywhere in
          web/static, which is what lets the server send a strict
          Content-Security-Policy (internal/web/security.go). -->
     <header class="topbar" id="topbar" hidden>
-      <div class="topbar-inner" id="active-runs-wrap"></div>
+      <div class="topbar-inner">
+        <button class="icon-button nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation" title="Menu"></button>
+        <div class="topbar-actions" id="active-runs-wrap"></div>
+      </div>
     </header>
     <div class="content" id="view"></div>
   </main>
