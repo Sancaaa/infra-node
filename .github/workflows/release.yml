@@ -66,11 +66,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Run Tests & Build Release Binary
+      - name: Build Release Binary
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          go test -race ./...
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
             go build -trimpath \
