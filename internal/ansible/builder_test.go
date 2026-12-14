@@ -9,6 +9,7 @@ import (
 )
 
 func TestRenderBuilderFullWorkflow(t *testing.T) {
+	t.Parallel()
 	spec := BuilderSpec{
 		Description: "Deploy web stack",
 		Hosts:       "web",
@@ -127,6 +128,7 @@ func TestRenderBuilderFullWorkflow(t *testing.T) {
 }
 
 func TestRenderBuilderGuardrails(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		spec BuilderSpec
@@ -196,6 +198,7 @@ func TestRenderBuilderGuardrails(t *testing.T) {
 }
 
 func TestRenderBuilderV2And11CuratedTasks(t *testing.T) {
+	t.Parallel()
 	if len(TaskCatalog) != 11 {
 		t.Fatalf("len(TaskCatalog) = %d, want 11", len(TaskCatalog))
 	}
@@ -301,6 +304,7 @@ func TestRenderBuilderV2And11CuratedTasks(t *testing.T) {
 }
 
 func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
+	t.Parallel()
 	raw, err := ExportBundle(ExportInput{
 		BundleName: "deploy-app",
 		Hosts: []Host{
@@ -354,6 +358,7 @@ func TestExportBundleContainsNoSecretsOrServerPaths(t *testing.T) {
 }
 
 func TestExportBundleRedactsScopedEncryptedVars(t *testing.T) {
+	t.Parallel()
 	raw, err := ExportBundle(ExportInput{
 		BundleName:          "scoped-vault",
 		GlobalVars:          []Var{{Key: "app_env", Value: "production"}},

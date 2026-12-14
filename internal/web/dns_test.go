@@ -308,6 +308,7 @@ func startFakeCloudflareServer(t *testing.T, wantToken string) *httptest.Server 
 }
 
 func TestStage11CloudflareDNSLifecycleAndStackIsolation(t *testing.T) {
+	t.Parallel()
 	const cfToken = "cf-stage11-never-leak-token-secret-xyz"
 	a := newTestApp(t)
 	installDNSTerraformStub(t, a, cfToken)

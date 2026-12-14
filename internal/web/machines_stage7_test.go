@@ -17,6 +17,7 @@ import (
 )
 
 func TestStage7PreviewEditPasswordAndExport(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, viewer := a.user("vera", store.RoleViewer)

@@ -101,6 +101,7 @@ func TestThePasswordOfAddHostIsNowhere(t *testing.T) {
 }
 
 func TestAddHostWithAPasswordAndAgain(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	home := t.TempDir()
@@ -140,6 +141,7 @@ func TestAddHostWithAPasswordAndAgain(t *testing.T) {
 }
 
 func TestAddHostByHand(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	home := t.TempDir()
@@ -173,6 +175,7 @@ func TestAddHostByHand(t *testing.T) {
 }
 
 func TestAddHostChecksItsInput(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 
@@ -199,6 +202,7 @@ func TestAddHostChecksItsInput(t *testing.T) {
 }
 
 func TestWrongPasswordAddsNothing(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{})
@@ -220,6 +224,7 @@ func TestWrongPasswordAddsNothing(t *testing.T) {
 
 // The scenario of "Done when": the machine is reinstalled, so its host key is new.
 func TestReinstalledHostIsRefusedUntilAnAdminTrustsTheNewKey(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -276,6 +281,7 @@ func TestReinstalledHostIsRefusedUntilAnAdminTrustsTheNewKey(t *testing.T) {
 }
 
 func TestRemoveHostCanTakeTheKeyOff(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	home := t.TempDir()
@@ -317,6 +323,7 @@ func TestRemoveHostCanTakeTheKeyOff(t *testing.T) {
 }
 
 func TestEditHost(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{})
@@ -357,6 +364,7 @@ func mustID(t *testing.T, id string) int64 {
 }
 
 func TestSSHKeyEndpointGivesOnlyThePublicKey(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 

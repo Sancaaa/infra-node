@@ -33,12 +33,7 @@ type testApp struct {
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := store.OpenDB(filepath.Join(dir, store.DBFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Closed before the temp folder is removed: Windows cannot delete an open file.
-	t.Cleanup(func() { db.Close() })
+	db := store.OpenTestDB(t, filepath.Join(dir, store.DBFile))
 	rem, err := remote.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +174,7 @@ func routeRequest(pattern string) (method, path string) {
 // "Without login, every /api/* answers 401": the test walks the route table
 // itself, so a route added later is checked without anyone remembering to.
 func TestEveryAPIRouteNeedsALogin(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 
 	checked := 0
@@ -215,6 +211,7 @@ func TestEveryAPIRouteNeedsALogin(t *testing.T) {
 // below the one its action needs. The test reads the route table and the role
 // table, so a route added later is held to them without anybody remembering to.
 func TestEveryRouteRefusesRolesBelowItsAction(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, viewer := a.user("vera", store.RoleViewer)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -258,6 +255,7 @@ func TestEveryRouteRefusesRolesBelowItsAction(t *testing.T) {
 // The line under the tool's name (OD-33): /api/me and the finished login both
 // carry the server's version and the time it started.
 func TestServerLineInMeAndLogin(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.Version = "9.9.9"
 	if _, err := store.CreateUser(a.db, "ada", testPassword, store.RoleAdmin); err != nil {
@@ -310,6 +308,7 @@ func TestServerLineInMeAndLogin(t *testing.T) {
 }
 
 func TestLoginAndLogout(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	if _, err := store.CreateUser(a.db, "ada", testPassword, store.RoleAdmin); err != nil {
 		t.Fatal(err)
@@ -398,6 +397,7 @@ func TestLoginAndLogout(t *testing.T) {
 }
 
 func TestLoginRateLimit(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	body := map[string]string{"username": "nobody", "password": "wrong password!"}
 
@@ -413,6 +413,7 @@ func TestLoginRateLimit(t *testing.T) {
 }
 
 func TestDisablingLogsAPersonOutAtOnce(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	alice, aliceCookie := a.user("alice", store.RoleOperator)
@@ -433,6 +434,7 @@ func TestDisablingLogsAPersonOutAtOnce(t *testing.T) {
 }
 
 func TestNobodyDemotesOrDisablesThemselves(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	ada, admin := a.user("ada", store.RoleAdmin)
 	id := strconv.FormatInt(ada.ID, 10)
@@ -457,6 +459,7 @@ func TestNobodyDemotesOrDisablesThemselves(t *testing.T) {
 }
 
 func TestCreateUserAndItsPasswordStaysOutOfHistory(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	const secret = "a-very-secret-password"
@@ -488,6 +491,7 @@ func TestCreateUserAndItsPasswordStaysOutOfHistory(t *testing.T) {
 }
 
 func TestResetPasswordEndsThatPersonsSessions(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	alice, aliceCookie := a.user("alice", store.RoleViewer)
@@ -503,6 +507,7 @@ func TestResetPasswordEndsThatPersonsSessions(t *testing.T) {
 }
 
 func TestChangingYourPasswordEndsYourOtherSessions(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	alice, here := a.user("alice", store.RoleViewer)
 	elsewhere := a.session(alice)
@@ -528,6 +533,7 @@ func TestChangingYourPasswordEndsYourOtherSessions(t *testing.T) {
 }
 
 func TestProfileListsSessionsAndSignsOutTheOthers(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	alice, here := a.user("alice", store.RoleViewer)
 	elsewhere := a.session(alice)
@@ -561,6 +567,7 @@ func TestProfileListsSessionsAndSignsOutTheOthers(t *testing.T) {
 }
 
 func TestHistoryPages(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, c := a.user("alice", store.RoleAdmin)
 	for i := 0; i < 5; i++ {
@@ -586,6 +593,7 @@ func TestHistoryPages(t *testing.T) {
 }
 
 func TestCan(t *testing.T) {
+	t.Parallel()
 	user := func(role string, disabled bool) store.User { return store.User{Role: role, Disabled: disabled} }
 	cases := []struct {
 		who    store.User
@@ -613,6 +621,7 @@ func TestCan(t *testing.T) {
 }
 
 func TestPenaltyGrowsAndIsCapped(t *testing.T) {
+	t.Parallel()
 	cases := map[int]time.Duration{1: 0, 3: 0, 4: time.Second, 5: 2 * time.Second, 6: 4 * time.Second, 40: maxPenalty}
 	for count, want := range cases {
 		if got := penalty(count); got != want {
@@ -622,6 +631,7 @@ func TestPenaltyGrowsAndIsCapped(t *testing.T) {
 }
 
 func TestLimiterForgetsAfterASuccessAndAfterAnHour(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	l := newLoginLimiter()
 	l.now = func() time.Time { return now }
@@ -647,6 +657,7 @@ func TestLimiterForgetsAfterASuccessAndAfterAnHour(t *testing.T) {
 }
 
 func TestLimiterIsStrictlyBoundedUnderIPBurst(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	l := newLoginLimiter()
 	l.now = func() time.Time { return now }
@@ -680,6 +691,7 @@ func TestLimiterIsStrictlyBoundedUnderIPBurst(t *testing.T) {
 }
 
 func TestEventCapLimitsAnonymousLines(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	c := &eventCap{now: func() time.Time { return now }}
 	allowed := 0
@@ -698,6 +710,7 @@ func TestEventCapLimitsAnonymousLines(t *testing.T) {
 }
 
 func TestClientIPTrustsTheProxyOnlyFromLoopback(t *testing.T) {
+	t.Parallel()
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.7")
 

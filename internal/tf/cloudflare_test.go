@@ -15,6 +15,7 @@ import (
 )
 
 func TestCloudflareClientDiscoveryAndPagination(t *testing.T) {
+	t.Parallel()
 	const apiToken = "cf-super-secret-token-value-123456"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+apiToken {
@@ -73,6 +74,7 @@ func TestCloudflareClientDiscoveryAndPagination(t *testing.T) {
 }
 
 func TestDNSValidationAndDefaults(t *testing.T) {
+	t.Parallel()
 	if _, err := CheckCloudflareDefaults(CloudflareDefaults{DefaultTTL: 30}); err == nil {
 		t.Fatal("expected TTL 30 to fail")
 	}
@@ -117,6 +119,7 @@ func TestDNSValidationAndDefaults(t *testing.T) {
 }
 
 func TestDNSWorkspaceRenderStateAndZipExport(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	proxied := true
 	prio := 10

@@ -42,6 +42,7 @@ web-2                      : ok=1    changed=0    unreachable=0    failed=1    s
 `
 
 func TestParsePlaybookReadsDiffsFailuresAndRoles(t *testing.T) {
+	t.Parallel()
 	r := ParsePlaybook(dryRun)
 	if len(r.Tasks) != 5 || len(r.Recap) != 2 {
 		t.Fatalf("%d tasks, %d recap rows", len(r.Tasks), len(r.Recap))
@@ -95,6 +96,7 @@ func TestParsePlaybookReadsDiffsFailuresAndRoles(t *testing.T) {
 }
 
 func TestFailureMessage(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		`fatal: [web-1]: FAILED! => {"changed": false, "msg": "boom"}`:                      "boom",
 		`fatal: [web-1]: UNREACHABLE! => {"msg": "Failed to connect", "unreachable": true}`: "Failed to connect",
@@ -110,6 +112,7 @@ func TestFailureMessage(t *testing.T) {
 }
 
 func TestExplainKnowsTheRolesProblems(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		`couldn't resolve module/action 'community.general.ufw'`: "collection",
 		"Could not get lock /var/lib/dpkg/lock-frontend":         "Another package manager",
@@ -124,6 +127,7 @@ func TestExplainKnowsTheRolesProblems(t *testing.T) {
 }
 
 func TestPlaybookCommand(t *testing.T) {
+	t.Parallel()
 	r := NewRunner("/var/lib/infra-node/ansible")
 	c, err := r.PlaybookCmd([]string{"web-1", "web-2"}, "", true)
 	if err != nil {

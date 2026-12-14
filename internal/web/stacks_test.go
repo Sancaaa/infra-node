@@ -115,6 +115,7 @@ func main() {
 }
 
 func TestStage9CustomStacksLifecycleGuardrailsAndIsolation(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	installStackTerraformStub(t, a)
 	_, admin := a.user("ada", store.RoleAdmin)

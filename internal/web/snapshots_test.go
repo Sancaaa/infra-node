@@ -135,6 +135,7 @@ func (fp *fakeSnapProxmox) names(kind string, vmid int) []string {
 }
 
 func TestSnapshotSettingsRBACAndManualCRUD(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -231,6 +232,7 @@ func TestSnapshotSettingsRBACAndManualCRUD(t *testing.T) {
 }
 
 func TestPreChangeSnapshotGatesAndFailSafeAbort(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Now().UTC()
 	a.s.clock = func() time.Time { return now }

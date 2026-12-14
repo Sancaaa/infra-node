@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"infra-node/internal/store"
 	"infra-node/internal/tf"
@@ -192,7 +193,15 @@ func startCustomFakeProxmox(t *testing.T, tokenID, secret, version, node, pool, 
 }
 
 func TestMultiProxmoxTargetsIsolationDefaultsAndDiscovery(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
+	a.s.provision = provisionTiming{
+		sshWait:  50 * time.Millisecond,
+		sshPoll:  10 * time.Millisecond,
+		dhcpWait: 50 * time.Millisecond,
+		dhcpPoll: 10 * time.Millisecond,
+		planTTL:  15 * time.Minute,
+	}
 	a.s.tf.Bin = buildMultiTargetFakeTerraform(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)

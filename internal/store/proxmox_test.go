@@ -9,6 +9,7 @@ import (
 )
 
 func TestMigration34PreservesSingleTargetAndMachines(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), DBFile)
 
 	rawDB, err := sql.Open("sqlite", dbPath)
@@ -72,6 +73,7 @@ func TestMigration34PreservesSingleTargetAndMachines(t *testing.T) {
 }
 
 func TestProxmoxTargetsLifecycle(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t, filepath.Join(t.TempDir(), DBFile))
 	now := time.Now()
 

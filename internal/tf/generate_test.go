@@ -12,6 +12,7 @@ import (
 )
 
 func TestRenderWriteAndReadNeverIncludesSecretsOrState(t *testing.T) {
+	t.Parallel()
 	files, err := Render(Input{
 		Endpoint:     "https://192.168.5.131:8006",
 		TokenID:      "terraform@pve!infra",
@@ -67,6 +68,7 @@ func TestRenderWriteAndReadNeverIncludesSecretsOrState(t *testing.T) {
 }
 
 func TestParseStateAndPlainSummary(t *testing.T) {
+	t.Parallel()
 	raw := `{
 		"values": {
 			"outputs": {
@@ -118,6 +120,7 @@ func TestParseStateAndPlainSummary(t *testing.T) {
 }
 
 func TestDriftExplainImportAndBackups(t *testing.T) {
+	t.Parallel()
 	d := ExplainDrift(Change{
 		Address: `proxmox_virtual_environment_container.machine["web-1"]`,
 		Action:  "update",
@@ -168,6 +171,7 @@ func TestDriftExplainImportAndBackups(t *testing.T) {
 }
 
 func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
+	t.Parallel()
 	files, err := Render(Input{
 		Endpoint:     "https://192.168.5.131:8006",
 		TokenID:      "terraform@pve!infra",
@@ -338,6 +342,7 @@ func TestRenderVMsBothSourcesParseStateAndExportSanitization(t *testing.T) {
 }
 
 func TestStage7ExpandedCapabilitiesPreviewAndSnippets(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pwPath := PasswordSecretPathForTarget(dir, 2)
 	if err := SaveLXCPassword(pwPath, "app-ct", "s3cr3t-init"); err != nil {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestCheckListen(t *testing.T) {
+	t.Parallel()
 	good := map[string]bool{ // address → is it this machine's own
 		"127.0.0.1:8095": true,
 		"localhost:8095": true,
@@ -36,6 +37,7 @@ func TestCheckListen(t *testing.T) {
 
 // The unit is the part of the installer that decides who the service runs as.
 func TestUnitFileRunsAsItsOwnUser(t *testing.T) {
+	t.Parallel()
 	unit := unitFile("/usr/local/bin/infra-node", "127.0.0.1:8095")
 
 	for _, want := range []string{
@@ -60,6 +62,7 @@ func TestUnitFileRunsAsItsOwnUser(t *testing.T) {
 }
 
 func TestUserTOTPResetCLI(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, store.DBFile)
 

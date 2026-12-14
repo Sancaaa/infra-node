@@ -13,6 +13,7 @@ import (
 )
 
 func TestValidation(t *testing.T) {
+	t.Parallel()
 	ep, err := CheckEndpoint("https://192.168.5.131:8006/api2/json/")
 	if err != nil || ep != "https://192.168.5.131:8006" {
 		t.Errorf("CheckEndpoint valid: %q %v", ep, err)
@@ -159,6 +160,7 @@ func TestValidation(t *testing.T) {
 }
 
 func TestSaveAndLoadTokenSecret(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := SecretPath(dir)
 	const secret = "super-secret-proxmox-token-uuid"
@@ -195,6 +197,7 @@ func TestSaveAndLoadTokenSecret(t *testing.T) {
 }
 
 func TestProxmoxClientDiscoverAndPower(t *testing.T) {
+	t.Parallel()
 	const tokenID = "terraform@pve!infra"
 	const secret = "11111111-2222-3333-4444-555555555555"
 	wantAuth := "PVEAPIToken=" + tokenID + "=" + secret
@@ -334,6 +337,7 @@ func TestProxmoxClientDiscoverAndPower(t *testing.T) {
 }
 
 func TestProxmoxSnapshots(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"pre-upgrade", "a", "snap_2026-12-05", strings.Repeat("a", 40)} {
 		if err := CheckSnapshotName(ok); err != nil {
 			t.Errorf("CheckSnapshotName(%q): %v", ok, err)
@@ -439,6 +443,7 @@ func TestProxmoxSnapshots(t *testing.T) {
 }
 
 func TestExtendedDiscoveryPoolsCapabilitiesAndMigrate(t *testing.T) {
+	t.Parallel()
 	// Validation helpers for Stage 6 target names, prefixes, and tags.
 	if name, err := CheckTargetName(" Homelab-PVE_1 "); err != nil || name != "homelab-pve_1" {
 		t.Errorf("CheckTargetName valid: %q %v", name, err)

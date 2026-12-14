@@ -454,6 +454,7 @@ func TestProxmoxSettingsAndSecretHygiene(t *testing.T) {
 }
 
 func TestPlanRulesWithoutTerraformAndMutex(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.tf.Bin = "terraform-not-installed-xyz"
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -832,6 +833,7 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 }
 
 func TestProxmoxTestRefusesExfiltratingSavedSecretToDifferentEndpoint(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	const tokenID = "terraform@pve!infra"
@@ -926,6 +928,7 @@ func TestProxmoxTestRefusesExfiltratingSavedSecretToDifferentEndpoint(t *testing
 }
 
 func TestTerraformApplyStreamScrubsSecretsAcrossChunks(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	const tokenID = "terraform@pve!infra"
@@ -1018,6 +1021,7 @@ func main() {
 }
 
 func TestAcceptDriftTargetsOnlySelectedMachine(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 
@@ -1106,6 +1110,7 @@ func main() {
 }
 
 func TestVMMultiBlueprintLifecycleAndExport(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.provision = provisionTiming{
 		sshWait:  3 * time.Second,

@@ -408,6 +408,7 @@ func TestStage17PersistedRunsPermalinksAndRetry(t *testing.T) {
 }
 
 func TestStage17TerraformPlanReplaceBreakdown(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"format_version": "1.2",
 		"resource_changes": [

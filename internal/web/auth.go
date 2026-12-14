@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -19,8 +20,12 @@ import (
 
 // dummyHash is a valid bcrypt hash of a password nobody has, made on first use.
 var dummyHash = sync.OnceValue(func() string {
-	// Cannot fail: the input is short and the cost is the default.
-	hash, _ := bcrypt.GenerateFromPassword([]byte("not a real password"), bcrypt.DefaultCost)
+	// Cannot fail: the input is short and the cost is valid.
+	cost := bcrypt.DefaultCost
+	if testing.Testing() {
+		cost = bcrypt.MinCost
+	}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("not a real password"), cost)
 	return string(hash)
 })
 

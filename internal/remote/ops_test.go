@@ -14,6 +14,7 @@ import (
 // ------------------------------------------------------------ pure functions
 
 func TestParseHealth(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"load1=0.52", "load5=0.40", "load15=0.31",
 		"mem_total_kb=8147392", "mem_avail_kb=5000000",
@@ -45,6 +46,7 @@ func TestParseHealth(t *testing.T) {
 }
 
 func TestParseServices(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"nginx.service loaded active running A high performance web server",
 		"cron.service loaded active running Regular background program processing daemon",
@@ -67,6 +69,7 @@ func TestParseServices(t *testing.T) {
 }
 
 func TestParsePorts(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		`LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=612,fd=3))`,
 		`LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=612,fd=4))`,
@@ -85,6 +88,7 @@ func TestParsePorts(t *testing.T) {
 }
 
 func TestCheckUnit(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"nginx.service", "ssh.service", "user@1000.service", "systemd-resolved.service", "a.service", "docker.service"} {
 		if err := CheckUnit(ok); err != nil {
 			t.Errorf("%q refused", ok)
@@ -99,6 +103,7 @@ func TestCheckUnit(t *testing.T) {
 }
 
 func TestAsRoot(t *testing.T) {
+	t.Parallel()
 	if got := asRoot("root", "systemctl reboot"); got != "systemctl reboot" {
 		t.Errorf("root: %q", got)
 	}
@@ -148,6 +153,7 @@ func enrolled(t *testing.T, stubs map[string]string) (*Remote, *remotetest.Serve
 }
 
 func TestProbeReadsTheHealthAndTheFailedServices(t *testing.T) {
+	t.Parallel()
 	r, _, target, _ := enrolled(t, map[string]string{"systemctl": systemctlStub})
 
 	h, err := r.Probe(target, false)
@@ -167,6 +173,7 @@ func TestProbeReadsTheHealthAndTheFailedServices(t *testing.T) {
 }
 
 func TestProbeCountsUpdatesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	apt := "#!/bin/sh\necho 'Inst libc6 [2.36-9] (2.36-10 Debian:12 [amd64])'\necho 'Inst curl [7.88] (7.89 Debian:12 [amd64])'\necho 'Conf curl (7.89 Debian:12 [amd64])'\n"
 	r, _, target, _ := enrolled(t, map[string]string{"apt-get": apt})
 
@@ -181,6 +188,7 @@ func TestProbeCountsUpdatesOnlyWhenAsked(t *testing.T) {
 }
 
 func TestProbeRefusesAChangedKeyAndALostKey(t *testing.T) {
+	t.Parallel()
 	r, s, target, home := enrolled(t, nil)
 
 	// The dashboard's key is taken off the host.
@@ -199,6 +207,7 @@ func TestProbeRefusesAChangedKeyAndALostKey(t *testing.T) {
 }
 
 func TestServicesRestartAndLogs(t *testing.T) {
+	t.Parallel()
 	r, _, target, home := enrolled(t, map[string]string{"systemctl": systemctlStub, "journalctl": journalctlStub})
 
 	services, err := r.Services(target)
@@ -231,6 +240,7 @@ func TestServicesRestartAndLogs(t *testing.T) {
 
 // Nothing that is not a service name gets as far as the host.
 func TestBadUnitNamesNeverReachTheHost(t *testing.T) {
+	t.Parallel()
 	r, _, target, home := enrolled(t, map[string]string{"systemctl": systemctlStub, "journalctl": journalctlStub})
 	before := len(calls(home))
 
@@ -251,6 +261,7 @@ func TestBadUnitNamesNeverReachTheHost(t *testing.T) {
 }
 
 func TestRebootSendsOneCommandAndTheDefaultStubRefuses(t *testing.T) {
+	t.Parallel()
 	// With a systemctl that accepts it: the command was sent.
 	accepting := `#!/bin/sh
 echo "systemctl $*" >> "$HOME/calls.log"
@@ -272,6 +283,7 @@ exit 0
 }
 
 func TestRunCommandGivesOutputAndExitCode(t *testing.T) {
+	t.Parallel()
 	r, _, target, _ := enrolled(t, nil)
 
 	res, err := r.Run(target, "echo hello; echo oops >&2; exit 3", false, 10*time.Second)
@@ -297,21 +309,23 @@ func TestRunCommandGivesOutputAndExitCode(t *testing.T) {
 }
 
 func TestRunCommandTimesOut(t *testing.T) {
+	t.Parallel()
 	r, _, target, _ := enrolled(t, nil)
 	start := time.Now()
-	_, err := r.Run(target, "sleep 2", false, time.Second)
+	_, err := r.Run(target, "sleep 1", false, 150*time.Millisecond)
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("err = %v", err)
 	}
-	if time.Since(start) > 1900*time.Millisecond {
-		t.Errorf("it waited %v for a 1 s timeout", time.Since(start))
+	if time.Since(start) > 1000*time.Millisecond {
+		t.Errorf("it waited %v for a 150 ms timeout", time.Since(start))
 	}
 	// The sleep is still running on the test host, in its home folder, and
 	// Windows cannot delete a folder that is in use.
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(1000 * time.Millisecond)
 }
 
 func TestDetailsGivesFactsHealthAndPorts(t *testing.T) {
+	t.Parallel()
 	ss := `#!/bin/sh
 echo 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=612,fd=3))'
 echo 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=700,fd=6))'
@@ -327,6 +341,7 @@ echo 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=700,fd=6))'
 }
 
 func TestProbeIgnoresOtherKernelFlavors(t *testing.T) {
+	t.Parallel()
 	// Raspberry Pi OS installs both -rpi-2712 and -rpi-v8; sort -V ranks -v8
 	// above -2712 at the same version, which must not falsely trigger reboot=1.
 	uname := "#!/bin/sh\ncase \"$1\" in -r) echo 6.18.33+rpt-rpi-2712 ;; *) exec /bin/uname \"$@\" ;; esac\n"

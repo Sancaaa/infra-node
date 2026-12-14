@@ -13,6 +13,7 @@ import (
 // custom playbooks, as the files and commands the dashboard makes of them.
 
 func TestRollingIsWrittenIntoEveryPlaybookOrNone(t *testing.T) {
+	t.Parallel()
 	rolling := "  serial: 2\n  max_fail_percentage: 0\n"
 	for _, serial := range []int{0, 2} {
 		in := sampleInput()
@@ -39,6 +40,7 @@ func TestRollingIsWrittenIntoEveryPlaybookOrNone(t *testing.T) {
 }
 
 func TestPatchPlaybookRefreshesThenUpgradesSafely(t *testing.T) {
+	t.Parallel()
 	files, _ := Render(sampleInput())
 	patch := files["patch.yml"]
 	for _, want := range []string{"hosts: all", "become: true", "update_cache: true", "upgrade: safe"} {
@@ -53,6 +55,7 @@ func TestPatchPlaybookRefreshesThenUpgradesSafely(t *testing.T) {
 }
 
 func TestAccessIsInTheHostVarsAndTheAccessPlaybook(t *testing.T) {
+	t.Parallel()
 	in := sampleInput()
 	in.Access = map[string]HostAccess{
 		"web-1": {
@@ -98,6 +101,7 @@ func TestAccessIsInTheHostVarsAndTheAccessPlaybook(t *testing.T) {
 }
 
 func TestSecretsAreWrittenAsVaultValuesAndTheirNamesAreChecked(t *testing.T) {
+	t.Parallel()
 	in := sampleInput()
 	in.VaultPasswordPath = "/var/lib/infra-node/secrets/vault_password"
 	in.Secrets = map[string]string{
@@ -157,6 +161,7 @@ func TestSecretsAreWrittenAsVaultValuesAndTheirNamesAreChecked(t *testing.T) {
 }
 
 func TestParseVaultBlockReadsWhatAnsibleVaultPrints(t *testing.T) {
+	t.Parallel()
 	real := "secret_db_pass: !vault |\n          $ANSIBLE_VAULT;1.1;AES256\n          61626364\n          65666768\n\n"
 	got, err := ParseVaultBlock(real)
 	if err != nil || got != "$ANSIBLE_VAULT;1.1;AES256\n61626364\n65666768" {
@@ -177,6 +182,7 @@ func TestParseVaultBlockReadsWhatAnsibleVaultPrints(t *testing.T) {
 }
 
 func TestTheVaultPasswordIsMadeOnceAndPrivate(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "secrets", "vault_password")
 	if err := EnsureVaultPassword(path); err != nil {
 		t.Fatal(err)
@@ -203,6 +209,7 @@ func TestTheVaultPasswordIsMadeOnceAndPrivate(t *testing.T) {
 }
 
 func TestTheValueOfASecretIsNeverOnACommandLine(t *testing.T) {
+	t.Parallel()
 	r := NewRunner("/var/lib/infra-node/ansible")
 	const value = "s3cr3t-Value"
 	c, err := r.EncryptCmd("/var/lib/infra-node/secrets/vault_password", "db_pass", value)
@@ -225,6 +232,7 @@ func TestTheValueOfASecretIsNeverOnACommandLine(t *testing.T) {
 }
 
 func TestEncryptDoesNotPassTheValueOnInAnError(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("the stand-in is a shell script")
 	}
@@ -244,6 +252,7 @@ func TestEncryptDoesNotPassTheValueOnInAnError(t *testing.T) {
 }
 
 func TestPlaybooksTheDashboardMayRun(t *testing.T) {
+	t.Parallel()
 	r := NewRunner("/var/lib/infra-node/ansible")
 	for _, ok := range []string{"site.yml", "patch.yml", "access.yml", "custom/tune.yml", "custom/a-b_1.yml"} {
 		c, err := r.PlaybookRun(ok, []string{"web-1"}, "", false)
@@ -277,6 +286,7 @@ func TestPlaybooksTheDashboardMayRun(t *testing.T) {
 }
 
 func TestCustomPlaybooksAreWrittenUnderCustom(t *testing.T) {
+	t.Parallel()
 	in := sampleInput()
 	in.Playbooks = map[string]string{"tune": "- hosts: all\n  tasks: []\n"}
 	files, err := Render(in)
@@ -301,6 +311,7 @@ func TestCustomPlaybooksAreWrittenUnderCustom(t *testing.T) {
 }
 
 func TestAccessInputIsChecked(t *testing.T) {
+	t.Parallel()
 	good := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample"
 	for _, key := range []string{good, good + " dewi@laptop", "ssh-rsa AAAAB3NzaC1yc2E=", "ecdsa-sha2-nistp256 AAAAE2VjZHNh"} {
 		if err := CheckSSHKey(key); err != nil {
@@ -325,6 +336,7 @@ func TestAccessInputIsChecked(t *testing.T) {
 }
 
 func TestSecretParametersTakeOnlyAReference(t *testing.T) {
+	t.Parallel()
 	nginx, _ := FindRole("nginx")
 	var token Param
 	for _, p := range nginx.Params {
@@ -386,6 +398,7 @@ func TestSecretParametersTakeOnlyAReference(t *testing.T) {
 }
 
 func TestTheNginxRoleKeepsAProxyTokenOutOfWorldReadableFilesAndOutOfLogs(t *testing.T) {
+	t.Parallel()
 	files := RoleFiles()
 	tasks := files["roles/nginx/tasks/main.yml"]
 	if !strings.Contains(tasks, "no_log:") || !strings.Contains(tasks, "0600") {

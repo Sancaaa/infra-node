@@ -11,6 +11,7 @@ import (
 )
 
 func TestCheckTerraformContentGuardrails(t *testing.T) {
+	t.Parallel()
 	validProxmox := `# Comments mentioning provisioner "local-exec" and file("/etc/passwd") are safe.
 resource "proxmox_virtual_environment_pool" "lab" {
   pool_id = "lab-pool"
@@ -87,6 +88,7 @@ data "aws_caller_identity" "current" {}
 }
 
 func TestFormatHCL(t *testing.T) {
+	t.Parallel()
 	messy := "resource \"aws_s3_bucket\" \"b\" {\nbucket=\"demo\"\n  acl =   \"private\"\n}\n"
 	got := FormatHCL(messy)
 	if !strings.Contains(got, "  bucket = \"demo\"\n  acl    = \"private\"") {
@@ -95,6 +97,7 @@ func TestFormatHCL(t *testing.T) {
 }
 
 func TestRunnerEnvInjectionNeverAppearsInLoggedCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	r := Runner{
 		Bin:            "terraform",
@@ -130,6 +133,7 @@ func TestRunnerEnvInjectionNeverAppearsInLoggedCommand(t *testing.T) {
 }
 
 func TestWriteStackParseOutputsAndExportBundle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	hcl := `resource "proxmox_virtual_environment_pool" "p" { pool_id = "dev" }`
 	if err := WriteStack(dir, "https://10.0.0.5:8006", "tf@pve!tok", true, "ssh-ed25519 AAAA test", hcl); err != nil {

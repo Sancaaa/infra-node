@@ -352,6 +352,7 @@ func TestPatchingThenRebootingOneByOne(t *testing.T) {
 }
 
 func TestRebootOneByOneStopsWhereAHostDoesNotComeBack(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.reboot = rebootTiming{settle: 10 * time.Millisecond, poll: 30 * time.Millisecond, timeout: 400 * time.Millisecond}
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -398,6 +399,7 @@ func TestRebootOneByOneStopsWhereAHostDoesNotComeBack(t *testing.T) {
 }
 
 func TestRebootOneByOneIsCheckedBeforeAnythingHappens(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -600,6 +602,7 @@ func TestAccessGoesToSingleHostsAndTheAccountCanBeChosen(t *testing.T) {
 }
 
 func TestOnlyAdminsSeeAccessSecretsAndPlaybooks(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, viewer := a.user("vera", store.RoleViewer)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -756,6 +759,7 @@ func TestASecretsValueIsNowhereButInsideTheVault(t *testing.T) {
 }
 
 func TestSettingASecretNeedsAnsibleVault(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.ansible.VaultBin = "ansible-vault-that-is-not-installed"
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -890,6 +894,7 @@ func TestACustomPlaybookIsPreviewedThenAppliedToAGroup(t *testing.T) {
 }
 
 func TestCustomPlaybookGuardrailsRefuseControlPlaneEscape(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 
@@ -922,6 +927,7 @@ func TestCustomPlaybookGuardrailsRefuseControlPlaneEscape(t *testing.T) {
 }
 
 func TestCustomPlaybookRejectsNonZeroSerial(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	now := time.Now()
@@ -949,6 +955,7 @@ func TestCustomPlaybookRejectsNonZeroSerial(t *testing.T) {
 }
 
 func TestSecretUsageDoesNotCollideOnSubstring(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	now := time.Now()

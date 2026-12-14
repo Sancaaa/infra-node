@@ -15,6 +15,7 @@ import (
 )
 
 func TestPlaybookBuilderCatalogRenderSaveAndExport(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)

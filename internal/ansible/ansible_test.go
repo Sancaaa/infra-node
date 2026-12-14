@@ -8,6 +8,7 @@ import (
 )
 
 func TestParsePlaybookAndIdempotency(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("testdata", "playbook_run2.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +40,7 @@ func TestParsePlaybookAndIdempotency(t *testing.T) {
 }
 
 func TestIdempotentClean(t *testing.T) {
+	t.Parallel()
 	text := "TASK [Install nginx] ***\nok: [a]\n\nPLAY RECAP ***\na : ok=2 changed=0 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n"
 	if ok, changed := Idempotent(ParsePlaybook(text)); !ok || len(changed) != 0 {
 		t.Fatalf("ok=%v changed=%+v", ok, changed)
@@ -49,6 +51,7 @@ func TestIdempotentClean(t *testing.T) {
 }
 
 func TestParsePlaybookFatal(t *testing.T) {
+	t.Parallel()
 	text := "TASK [ping] ***\nfatal: [b]: UNREACHABLE! => {\"msg\": \"no route\"}\nfatal: [a]: FAILED! => {\"msg\": \"x\"}\n"
 	r := ParsePlaybook(text)
 	if r.Tasks[0].Hosts["b"] != "unreachable" || r.Tasks[0].Hosts["a"] != "failed" {
@@ -57,6 +60,7 @@ func TestParsePlaybookFatal(t *testing.T) {
 }
 
 func TestParseOneline(t *testing.T) {
+	t.Parallel()
 	text := strings.Join([]string{
 		`[WARNING]: Platform linux on host web is using the discovered Python interpreter`,
 		`web | SUCCESS => {"ansible_facts": {"discovered_interpreter_python": "/usr/bin/python3"}, "changed": false, "ping": "pong"}`,

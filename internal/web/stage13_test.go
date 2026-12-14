@@ -108,6 +108,7 @@ func addTestHostDB(t *testing.T, a *testApp, name string, port int, env, notes, 
 }
 
 func TestStage13TargetLockManagerConcurrencyAndSemaphore(t *testing.T) {
+	t.Parallel()
 	// 1. Disjoint host sets acquire concurrently and run in parallel.
 	mgr := NewTargetLockManager(3)
 
@@ -192,6 +193,7 @@ func TestStage13TargetLockManagerConcurrencyAndSemaphore(t *testing.T) {
 }
 
 func TestStage13ActiveRunsEndpoint(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	h1 := addTestHostDB(t, a, "alpha", 2201, "staging", "", "", "", 22)
@@ -232,6 +234,7 @@ func TestStage13ActiveRunsEndpoint(t *testing.T) {
 }
 
 func TestStage13ConcurrencyHTTPDisjointRuns(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	installStage13AnsibleStubs(t, a)
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -257,6 +260,7 @@ func TestStage13ConcurrencyHTTPDisjointRuns(t *testing.T) {
 }
 
 func TestStage13GroupScopedRBAC(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	installStage13AnsibleStubs(t, a)
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -348,6 +352,7 @@ func TestStage13GroupScopedRBAC(t *testing.T) {
 }
 
 func TestStage13TypedConfirmationGuardrails(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	installStage13AnsibleStubs(t, a)
 	_, admin := a.user("ada", store.RoleAdmin)

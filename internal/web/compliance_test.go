@@ -17,6 +17,7 @@ import (
 )
 
 func TestNextDailyRunAndCheckHHMM(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"00:00", "03:00", "23:59"} {
 		if _, _, err := checkHHMM(ok); err != nil {
 			t.Errorf("checkHHMM(%q): %v", ok, err)
@@ -44,6 +45,7 @@ func TestNextDailyRunAndCheckHHMM(t *testing.T) {
 }
 
 func TestPickNextStepPriority(t *testing.T) {
+	t.Parallel()
 	// Empty lab.
 	if s := pickNextStep(overviewAnswer{}, nil, nil); s.Page != "hosts" || !strings.Contains(s.Title, "first host") {
 		t.Errorf("empty: %+v", s)
@@ -85,6 +87,7 @@ func TestPickNextStepPriority(t *testing.T) {
 }
 
 func TestScheduleSettingsAPI(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, viewer := a.user("vera", store.RoleViewer)
@@ -204,6 +207,7 @@ func TestComplianceCheckDriftFixAndFullOverview(t *testing.T) {
 }
 
 func TestRunMonitorStopsCleanlyOnCancel(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

@@ -12,13 +12,7 @@ import (
 
 func openTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := OpenDB(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Closed before the temp folder is removed: Windows cannot delete an open file.
-	t.Cleanup(func() { db.Close() })
-	return db
+	return OpenTestDB(t, path)
 }
 
 func schemaVersion(t *testing.T, db *sql.DB) int {
@@ -31,7 +25,11 @@ func schemaVersion(t *testing.T, db *sql.DB) int {
 }
 
 func TestNewDatabaseGetsEveryMigration(t *testing.T) {
-	db := openTestDB(t, filepath.Join(t.TempDir(), DBFile))
+	db, err := OpenDB(filepath.Join(t.TempDir(), DBFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 
 	if got := schemaVersion(t, db); got != len(migrations) {
 		t.Errorf("schema version = %d, want %d", got, len(migrations))

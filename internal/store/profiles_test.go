@@ -10,6 +10,7 @@ import (
 )
 
 func TestProfilesBelongToAGroupOrAHostAndAreReplacedWhole(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	h, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)
@@ -77,6 +78,7 @@ func TestProfilesBelongToAGroupOrAHostAndAreReplacedWhole(t *testing.T) {
 }
 
 func TestRunsAndWhatWasApplied(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	h, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)

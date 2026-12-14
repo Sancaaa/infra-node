@@ -288,6 +288,7 @@ func resultOf(t *testing.T, rec *httptest.ResponseRecorder) (answer struct {
 }
 
 func TestProfilesAreCheckedAndOnlyTheRolesAreWrittenInHistory(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -335,6 +336,7 @@ func TestProfilesAreCheckedAndOnlyTheRolesAreWrittenInHistory(t *testing.T) {
 }
 
 func TestAHostsProfileIsItsGroupsPlusItsOwn(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -368,6 +370,7 @@ func TestAHostsProfileIsItsGroupsPlusItsOwn(t *testing.T) {
 }
 
 func TestViewCodeShowsThePlanOfEachHost(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	group, _ := a.webGroup(admin)
@@ -455,6 +458,7 @@ func TestTheConfigurationStateOfAHostFollowsWhatWasApplied(t *testing.T) {
 }
 
 func TestPlanSaysWhoGetsWhatAndWhoIsLeftOut(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -734,6 +738,7 @@ func (a *testApp) setHostProfileRole(admin *http.Cookie, host string, roles ...r
 }
 
 func TestConfiguringNeedsAnsibleButEverythingElseDoesNot(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.ansible.Bin = "ansible-that-is-not-installed"
 	_, admin := a.user("ada", store.RoleAdmin)

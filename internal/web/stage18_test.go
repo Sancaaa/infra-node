@@ -34,6 +34,7 @@ func (a *testApp) doBearer(method, path, token string, body any) *httptest.Respo
 }
 
 func TestStage18BastionHostInventoryAndCopySSHContext(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 

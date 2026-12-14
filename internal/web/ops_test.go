@@ -77,7 +77,10 @@ func callsOf(s *remotetest.Server) []string {
 }
 
 func TestMonitorRecordsHealthAndNoticesAHostGoingOffline(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
+	now := time.Now()
+	a.s.clock = func() time.Time { return now }
 	_, admin := a.user("ada", store.RoleAdmin)
 	home := t.TempDir()
 	hostKey := remotetest.NewHostKey(t) // the same machine, switched off and on again
@@ -99,7 +102,7 @@ func TestMonitorRecordsHealthAndNoticesAHostGoingOffline(t *testing.T) {
 	// "Shutting a VM down turns it offline": the next round says so, and keeps
 	// what it knew.
 	s.Close()
-	time.Sleep(1100 * time.Millisecond) // so that "last seen" and "now" are different seconds
+	now = now.Add(2 * time.Second) // so that "last seen" and "now" are different seconds
 	a.s.monitorRound()
 	h = a.host(id)
 	if h.Status != "offline" || h.LastSeen != seen || h.HealthJSON == "" || !strings.Contains(h.StatusDetail, "Nothing answers") {
@@ -111,6 +114,7 @@ func TestMonitorRecordsHealthAndNoticesAHostGoingOffline(t *testing.T) {
 	}
 
 	// And back.
+	now = now.Add(2 * time.Second)
 	remotetest.Start(t, home, remotetest.Options{Port: s.Port, HostKey: hostKey, Stubs: map[string]string{"systemctl": systemctlStub}})
 	a.s.monitorRound()
 	if h = a.host(id); h.Status != "online" || h.LastSeen <= seen {
@@ -119,6 +123,7 @@ func TestMonitorRecordsHealthAndNoticesAHostGoingOffline(t *testing.T) {
 }
 
 func TestMonitorTakesTheUpdateCountOnlyEveryTenMinutes(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	// Not asked for, and an old count is kept with the time it was taken.
 	first, err := mergeHealth(remote.Health{Updates: 5}, "", now)
@@ -136,6 +141,7 @@ func TestMonitorTakesTheUpdateCountOnlyEveryTenMinutes(t *testing.T) {
 }
 
 func TestMonitorLeavesBrokenAndRebootingHostsAlone(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Now()
 	h := store.Host{ID: 1, Status: "online"}
@@ -173,6 +179,7 @@ func TestMonitorLeavesBrokenAndRebootingHostsAlone(t *testing.T) {
 }
 
 func TestOperatorQuickActionsAndTheirHistory(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -232,6 +239,7 @@ func TestOperatorQuickActionsAndTheirHistory(t *testing.T) {
 }
 
 func TestQuickActionsNeedSudo(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -260,6 +268,7 @@ func TestQuickActionsNeedSudo(t *testing.T) {
 }
 
 func TestRebootWaitsUntilTheHostIsBack(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.reboot = rebootTiming{settle: 10 * time.Millisecond, poll: 30 * time.Millisecond, timeout: 3 * time.Second}
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -300,6 +309,7 @@ func TestRebootWaitsUntilTheHostIsBack(t *testing.T) {
 }
 
 func TestRebootThatNeverHappenedIsSaidSo(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.reboot = rebootTiming{settle: 10 * time.Millisecond, poll: 30 * time.Millisecond, timeout: 300 * time.Millisecond}
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -316,6 +326,7 @@ func TestRebootThatNeverHappenedIsSaidSo(t *testing.T) {
 }
 
 func TestRebootThatNeverComesBackIsOffline(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.reboot = rebootTiming{settle: 10 * time.Millisecond, poll: 30 * time.Millisecond, timeout: 400 * time.Millisecond}
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -337,12 +348,13 @@ func waitFor(t *testing.T, what string, done func() bool) {
 		if done() {
 			return
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
 
 func TestHasRebooted(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		uptime, since time.Duration
 		want          bool
@@ -361,6 +373,7 @@ func TestHasRebooted(t *testing.T) {
 }
 
 func TestAdminRunsACommandAndItIsWrittenInFull(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -414,6 +427,7 @@ func TestAdminRunsACommandAndItIsWrittenInFull(t *testing.T) {
 }
 
 func TestACommandThatRunsTooLongIsStopped(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{})
@@ -439,6 +453,7 @@ func (a *testApp) eventsText() string {
 }
 
 func TestDetailsAreLiveAndForEveryRole(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, viewer := a.user("vera", store.RoleViewer)
@@ -461,6 +476,7 @@ func TestDetailsAreLiveAndForEveryRole(t *testing.T) {
 }
 
 func TestSummarizeCountsWhatNeedsAttention(t *testing.T) {
+	t.Parallel()
 	health := func(h remote.Health) string {
 		data, _ := json.Marshal(h)
 		return string(data)

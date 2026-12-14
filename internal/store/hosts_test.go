@@ -11,6 +11,7 @@ func sampleHost(name, address string) Host {
 }
 
 func TestHostsCreateListUpdateDelete(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 
@@ -69,6 +70,7 @@ func TestHostsCreateListUpdateDelete(t *testing.T) {
 // A host that answers is online again, and a host that stops answering keeps
 // its last health and the time it was last seen.
 func TestHealthAndLastSeen(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	t0 := time.Now().Add(-time.Hour)
 	h, err := CreateHost(db, sampleHost("web-1", "10.0.0.1"), t0)
@@ -101,6 +103,7 @@ func TestHealthAndLastSeen(t *testing.T) {
 }
 
 func TestHostNamesAndAddressesAreUnique(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	a, err := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)

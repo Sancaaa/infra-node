@@ -8,6 +8,7 @@ import (
 )
 
 func TestGroupsMembersAndCascades(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	web1, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)
@@ -88,6 +89,7 @@ func TestGroupsMembersAndCascades(t *testing.T) {
 }
 
 func TestVariablesAreReplacedWholeAndSorted(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	h, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestSettingsAndMachinesLifecycle(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t, filepath.Join(t.TempDir(), DBFile))
 	now := time.Now()
 
@@ -80,6 +81,7 @@ func TestSettingsAndMachinesLifecycle(t *testing.T) {
 }
 
 func TestVMMachinesAndMigration32PreservesExistingLXC(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), DBFile)
 
 	// Simulate an existing v31 database with a pre-existing LXC row before migration 32.

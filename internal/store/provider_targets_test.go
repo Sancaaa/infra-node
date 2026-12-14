@@ -8,6 +8,7 @@ import (
 )
 
 func TestProviderTargetsAndStackProviderKind(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t, filepath.Join(t.TempDir(), DBFile))
 	now := time.Now()
 

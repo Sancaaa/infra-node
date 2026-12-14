@@ -16,6 +16,7 @@ import (
 )
 
 func TestProxmoxHostDetectionGuardrailsAndTopology(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Now().UTC()
 	_, admin := a.user("ada", store.RoleAdmin)

@@ -108,6 +108,7 @@ func (a *testApp) webGroup(admin *http.Cookie) (group string, hosts []string) {
 }
 
 func TestGroupsAndTheirMembers(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, viewer := a.user("vera", store.RoleViewer)
@@ -169,6 +170,7 @@ func TestGroupsAndTheirMembers(t *testing.T) {
 }
 
 func TestVariablesAreCheckedAndTheirValuesStayOutOfHistory(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -221,6 +223,7 @@ func TestVariablesAreCheckedAndTheirValuesStayOutOfHistory(t *testing.T) {
 // "Changing a group variable in the form changes group_vars/web.yml", and View
 // code shows the inventory with both hosts (admin-only per OD-43).
 func TestTheGeneratedFilesFollowTheForms(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 	_, operator := a.user("otto", store.RoleOperator)
@@ -397,6 +400,7 @@ func TestFactsAreSearchable(t *testing.T) {
 // "Without ansible on the VPS: one sentence with the install command, and the
 // rest of the app keeps working."
 func TestWithoutAnsibleTheRestKeepsWorking(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	a.s.ansible.Bin = "ansible-that-is-not-installed"
 	_, admin := a.user("ada", store.RoleAdmin)

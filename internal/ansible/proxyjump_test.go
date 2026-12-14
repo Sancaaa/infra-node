@@ -6,6 +6,7 @@ import (
 )
 
 func TestProxyJumpInventoryGenerationAndExport(t *testing.T) {
+	t.Parallel()
 	spec, err := ProxyJumpSpec("bastion.example.com", "jumpuser", 2222)
 	if err != nil || spec != "jumpuser@bastion.example.com:2222" {
 		t.Fatalf("ProxyJumpSpec = %q, err=%v", spec, err)
