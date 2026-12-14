@@ -98,6 +98,7 @@ jobs:
       - name: Fail if secrets detected
         if: steps.eval.outputs.total != '0'
         run: |
+          jq -r '.[] | "::error file=\(.File),line=\(.StartLine)::[\(.RuleID)] commit=\(.Commit[0:7]) fingerprint=\(.Fingerprint)"' gitleaks-report.json
           echo "::error::Gitleaks detected ${{ steps.eval.outputs.total }} potential leaked secret(s)."
           exit 1
 
@@ -171,5 +172,6 @@ jobs:
       - name: Gate on CRITICAL findings
         if: steps.eval.outputs.critical != '0'
         run: |
+          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? | select(.Severity=="CRITICAL") | "::error file=\($t)::[\(.VulnerabilityID)] \(.PkgName) \(.InstalledVersion) -> fix: \(.FixedVersion // "none") (\(.Title // ""))"' trivy-fs-report.json
           echo "::error::Found ${{ steps.eval.outputs.critical }} fixable CRITICAL vulnerabilities."
           exit 1
