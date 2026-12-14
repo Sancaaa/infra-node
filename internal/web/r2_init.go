@@ -75,12 +75,12 @@ func (s *Server) ensureRunnerInitialized(runner tf.Runner, migrate bool) ([]run.
 		cmds = append(cmds, initCmd.Shown())
 		res, err := run.Output(initCmd, 10*time.Minute)
 		if err != nil {
-			return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+			return cmds, http.StatusUnprocessableEntity, scrubSecrets(err.Error(), secrets), ""
 		}
 		if res.Exit != 0 {
 			raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)
 			msg := firstNonEmpty(tf.Explain(raw), firstLine(strings.TrimSpace(scrubSecrets(res.Message(), secrets))), fmt.Sprintf("terraform init failed (exit %d).", res.Exit))
-			return cmds, http.StatusBadGateway, msg, raw
+			return cmds, http.StatusUnprocessableEntity, msg, raw
 		}
 		return cmds, 0, "", ""
 	}
@@ -103,12 +103,12 @@ func (s *Server) ensureRunnerInitialized(runner tf.Runner, migrate bool) ([]run.
 	cmds = append(cmds, initCmd.Shown())
 	res, err := run.Output(initCmd, 10*time.Minute)
 	if err != nil {
-		return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+		return cmds, http.StatusUnprocessableEntity, scrubSecrets(err.Error(), secrets), ""
 	}
 	if res.Exit != 0 {
 		raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)
 		msg := firstNonEmpty(tf.Explain(raw), firstLine(strings.TrimSpace(scrubSecrets(res.Message(), secrets))), fmt.Sprintf("terraform init failed (exit %d).", res.Exit))
-		return cmds, http.StatusBadGateway, msg, raw
+		return cmds, http.StatusUnprocessableEntity, msg, raw
 	}
 	return cmds, 0, "", ""
 }

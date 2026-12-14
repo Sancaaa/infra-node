@@ -350,7 +350,7 @@ func (s *Server) validateStackHCL(runner tf.Runner, providerKind string, targetI
 	cmds = append(cmds, valCmd.Shown())
 	vres, err := run.Output(valCmd, 2*time.Minute)
 	if err != nil {
-		return cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+		return cmds, http.StatusUnprocessableEntity, scrubSecrets(err.Error(), secrets), ""
 	}
 	raw := scrubSecrets(strings.TrimSpace(vres.Stdout+"\n"+vres.Stderr), secrets)
 	valid, diags := tf.ParseValidateJSON([]byte(vres.Stdout))

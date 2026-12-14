@@ -2529,6 +2529,16 @@ async function streamTask(path, body, onLine, onResult) {
   return outcome;
 }
 
+// Convenience wrapper over streamTask for callers that pass only (path, body, onLine)
+// and read { result, error } from the returned promise (dns.js, stacks.js).
+async function apiStream(path, body, onLine) {
+  let result = null;
+  const outcome = await streamTask(path, body,
+    (line) => { if (onLine) onLine(line + '\n'); },
+    (data) => { result = data; });
+  return outcome.ok ? { result } : { result, error: outcome.error };
+}
+
 // The window of a run: the live log, and under it the recap. Closing it does not
 // stop the run on the server.
 // opts: path (what to post to, /api/configure by default), recap (draws the
