@@ -9,6 +9,7 @@ import (
 )
 
 func TestAccessKeysAndGrants(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	h1, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)
@@ -77,6 +78,7 @@ func TestAccessKeysAndGrants(t *testing.T) {
 }
 
 func TestInstalledKeysSurviveTheKeyRow(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	h, _ := CreateHost(db, sampleHost("web-1", "10.0.0.1"), now)
@@ -113,6 +115,7 @@ func TestInstalledKeysSurviveTheKeyRow(t *testing.T) {
 }
 
 func TestSecretsHaveNoReadBack(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	if err := SetSecret(db, "db_pass", "$ANSIBLE_VAULT;1.1;AES256\nabc", now); err != nil {
@@ -149,6 +152,7 @@ func TestSecretsHaveNoReadBack(t *testing.T) {
 }
 
 func TestPlaybooks(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	now := time.Now()
 	if err := SavePlaybook(db, "tune", "- hosts: all\n", now); err != nil {

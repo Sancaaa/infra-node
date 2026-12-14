@@ -313,6 +313,7 @@ func main() {
 }
 
 func TestStage12AWSProvisioningLifecycleAndGuardrails(t *testing.T) {
+	t.Parallel()
 	const awsKey = "AKIAIOSFODNN7EXAMPLE"
 	const awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 

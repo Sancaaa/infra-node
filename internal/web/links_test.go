@@ -23,6 +23,7 @@ func meLinks(t *testing.T, a *testApp, cookie *http.Cookie) map[string]string {
 }
 
 func TestSaveLinks(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("root", store.RoleAdmin)
 
@@ -43,6 +44,7 @@ func TestSaveLinks(t *testing.T) {
 }
 
 func TestSaveLinksRefusesHTTP(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("root", store.RoleAdmin)
 
@@ -58,6 +60,7 @@ func TestSaveLinksRefusesHTTP(t *testing.T) {
 }
 
 func TestSaveLinksNeedsEveryKey(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("root", store.RoleAdmin)
 
@@ -69,6 +72,7 @@ func TestSaveLinksNeedsEveryKey(t *testing.T) {
 }
 
 func TestSaveLinksOperatorRefused(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, op := a.user("ops", store.RoleOperator)
 

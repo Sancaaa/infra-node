@@ -12,6 +12,7 @@ const goodKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH
 
 // The schema in Go and the YAML of the roles are two places that must agree.
 func TestEveryRoleHasFilesAndTheSettingsItReads(t *testing.T) {
+	t.Parallel()
 	files := RoleFiles()
 	if len(Library) < 7 {
 		t.Fatalf("%d roles", len(Library))
@@ -61,6 +62,7 @@ func TestEveryRoleHasFilesAndTheSettingsItReads(t *testing.T) {
 }
 
 func TestResolveChecksWhatGoesIntoFiles(t *testing.T) {
+	t.Parallel()
 	role := func(name string) Role {
 		r, ok := FindRole(name)
 		if !ok {
@@ -156,6 +158,7 @@ func TestResolveChecksWhatGoesIntoFiles(t *testing.T) {
 }
 
 func TestBuildPlanMergesProfilesTheHostsOwnWinning(t *testing.T) {
+	t.Parallel()
 	groupA := []ProfileRole{{Role: "nginx", Params: map[string]any{"nginx_domain": "a.example.com"}}}
 	groupB := []ProfileRole{
 		{Role: "nginx", Params: map[string]any{"nginx_domain": "b.example.com", "nginx_mode": "proxy"}},
@@ -196,6 +199,7 @@ func TestBuildPlanMergesProfilesTheHostsOwnWinning(t *testing.T) {
 
 // "changes waiting" is a comparison of these.
 func TestRoleHashesFollowTheParametersAndOnlyTheirRole(t *testing.T) {
+	t.Parallel()
 	plan := func(domain string) HostPlan {
 		p, err := BuildPlan(nil, []ProfileRole{
 			{Role: "base"},
@@ -227,6 +231,7 @@ func TestRoleHashesFollowTheParametersAndOnlyTheirRole(t *testing.T) {
 }
 
 func TestCheckProfile(t *testing.T) {
+	t.Parallel()
 	cleaned, err := CheckProfile([]ProfileRole{
 		{Role: "nginx", Params: map[string]any{"nginx_domain": " app.example.com "}},
 		{Role: "base", Params: nil},
@@ -252,6 +257,7 @@ func TestCheckProfile(t *testing.T) {
 }
 
 func TestRenderWritesThePlanAndTheManualVariablesWin(t *testing.T) {
+	t.Parallel()
 	plan, err := BuildPlan(nil, []ProfileRole{
 		{Role: "base"},
 		{Role: "nginx", Params: map[string]any{"nginx_domain": "app.example.com"}},
@@ -311,6 +317,7 @@ func TestRenderWritesThePlanAndTheManualVariablesWin(t *testing.T) {
 }
 
 func TestYAMLParams(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		yamlParam(true):                 "true",
 		yamlParam(false):                "false",
@@ -330,6 +337,7 @@ func TestYAMLParams(t *testing.T) {
 // With Ansible on the machine, the generated playbook and roles must at least
 // parse. (Without it, this test is skipped: it is a check on the YAML.)
 func TestGeneratedPlaybookPassesAnsiblesSyntaxCheck(t *testing.T) {
+	t.Parallel()
 	bin, err := exec.LookPath("ansible-playbook")
 	if err != nil {
 		t.Skip("ansible-playbook is not installed here")

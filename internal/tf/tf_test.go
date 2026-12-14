@@ -41,6 +41,7 @@ func findAttr(c Change, path string) (AttrChange, bool) {
 }
 
 func TestPlanSummaryAndActions(t *testing.T) {
+	t.Parallel()
 	p := loadPlan(t)
 	want := Summary{Add: 1, Change: 1, Replace: 1, Destroy: 1}
 	if p.Summary != want {
@@ -58,6 +59,7 @@ func TestPlanSummaryAndActions(t *testing.T) {
 }
 
 func TestPlanCreateHidesSensitiveAndMarksUnknown(t *testing.T) {
+	t.Parallel()
 	c := findChange(t, loadPlan(t).Changes, "proxmox_virtual_environment_container.web")
 	pw, ok := findAttr(c, "initialization[0].user_account[0].password")
 	if !ok || pw.After != "(sensitive)" || !pw.Sensitive {
@@ -80,6 +82,7 @@ func TestPlanCreateHidesSensitiveAndMarksUnknown(t *testing.T) {
 }
 
 func TestPlanUpdateListsOnlyWhatChanged(t *testing.T) {
+	t.Parallel()
 	c := findChange(t, loadPlan(t).Changes, "proxmox_virtual_environment_container.db")
 	if len(c.Attributes) != 1 {
 		t.Fatalf("attributes %+v, want only the memory", c.Attributes)
@@ -90,6 +93,7 @@ func TestPlanUpdateListsOnlyWhatChanged(t *testing.T) {
 }
 
 func TestPlanDestroyHidesSensitiveBefore(t *testing.T) {
+	t.Parallel()
 	c := findChange(t, loadPlan(t).Changes, "local_file.gone")
 	content, ok := findAttr(c, "content")
 	if !ok || content.Before != "(sensitive)" || content.After != "" {
@@ -98,6 +102,7 @@ func TestPlanDestroyHidesSensitiveBefore(t *testing.T) {
 }
 
 func TestPlanDrift(t *testing.T) {
+	t.Parallel()
 	p := loadPlan(t)
 	if len(p.Drift) != 1 {
 		t.Fatalf("drift: %+v", p.Drift)
@@ -109,6 +114,7 @@ func TestPlanDrift(t *testing.T) {
 }
 
 func TestExplain(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"Error: Error acquiring the state lock\n\nLock Info:\n  ID: 1234":                                        "Another terraform",
 		"The process cannot access the file because another process has locked a portion of the file.":           "Another terraform",

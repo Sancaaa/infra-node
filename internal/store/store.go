@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"runtime"
+	"testing"
 
 	_ "modernc.org/sqlite" // pure Go, registers itself as "sqlite" (OD-06, the same driver as headnode)
 )
@@ -59,6 +60,10 @@ func OpenDB(path string) (*sql.DB, error) {
 	// locked": health checks and requests will write together. foreign_keys is off
 	// in SQLite unless asked for. Each pragma runs on every new connection.
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	if testing.Testing() {
+		// Tests use throwaway temp directories; skip per-commit fsync overhead.
+		dsn += "&_pragma=synchronous(OFF)"
+	}
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

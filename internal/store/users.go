@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -60,6 +61,13 @@ func NormalizeUsername(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
+func bcryptCost() int {
+	if testing.Testing() {
+		return bcrypt.MinCost
+	}
+	return bcrypt.DefaultCost
+}
+
 // HashPassword checks a new password's length and hashes it. bcrypt is slow on
 // purpose (about 50 ms), so guessing from a stolen database is slow too, and it
 // salts every hash itself.
@@ -67,7 +75,7 @@ func HashPassword(password string) (string, error) {
 	if len(password) < MinPasswordLen || len(password) > MaxPasswordLen {
 		return "", ErrInvalidPassword
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost())
 	if err != nil {
 		return "", fmt.Errorf("hash the password: %w", err)
 	}

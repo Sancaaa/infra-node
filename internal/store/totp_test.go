@@ -10,6 +10,7 @@ import (
 )
 
 func TestTOTPRFC6238Vectors(t *testing.T) {
+	t.Parallel()
 	// RFC 6238 Appendix B SHA-1 test secret: ASCII "12345678901234567890" (20 bytes).
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("12345678901234567890"))
 
@@ -42,6 +43,7 @@ func TestTOTPRFC6238Vectors(t *testing.T) {
 }
 
 func TestVerifyTOTPWindowAndFormatting(t *testing.T) {
+	t.Parallel()
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("12345678901234567890"))
 	now := time.Unix(1234567890, 0).UTC() // step 41152263
 
@@ -92,6 +94,7 @@ func TestVerifyTOTPWindowAndFormatting(t *testing.T) {
 }
 
 func TestGenerateTOTPSecretAndURI(t *testing.T) {
+	t.Parallel()
 	s1, err := GenerateTOTPSecret()
 	if err != nil {
 		t.Fatal(err)

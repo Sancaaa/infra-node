@@ -10,6 +10,7 @@ import (
 )
 
 func TestShownSplitsExtras(t *testing.T) {
+	t.Parallel()
 	c := New("/tmp", "terraform", "plan", Extra("-input=false"), Extra("-no-color"), "-out=/data/plan 1.tfplan")
 	got := c.Shown()
 	if got.Command != "terraform plan '-out=/data/plan 1.tfplan'" {
@@ -24,6 +25,7 @@ func TestShownSplitsExtras(t *testing.T) {
 }
 
 func TestQuote(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"plain":                       "plain",
 		"":                            "''",
@@ -41,6 +43,7 @@ func TestQuote(t *testing.T) {
 }
 
 func TestStripANSI(t *testing.T) {
+	t.Parallel()
 	in := "\x1b[31m╷\x1b[0m\n\x1b[31m│\x1b[0m \x1b[1m\x1b[31mError: \x1b[0m\x1b[0m\x1b[1mError acquiring the state lock\x1b[0m"
 	want := "╷\n│ Error: Error acquiring the state lock"
 	if got := StripANSI(in); got != want {
@@ -49,6 +52,7 @@ func TestStripANSI(t *testing.T) {
 }
 
 func TestStripWriterKeepsCodesCutAcrossWrites(t *testing.T) {
+	t.Parallel()
 	var out strings.Builder
 	w := &stripWriter{w: &out}
 	_, _ = w.Write([]byte("plain \x1b[3"))
@@ -61,6 +65,7 @@ func TestStripWriterKeepsCodesCutAcrossWrites(t *testing.T) {
 }
 
 func TestNewPanicsOnWrongType(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("no panic for an int argument")
@@ -70,6 +75,7 @@ func TestNewPanicsOnWrongType(t *testing.T) {
 }
 
 func TestNewSliceArgs(t *testing.T) {
+	t.Parallel()
 	c := New("", "ansible", "all", []string{"-i", "inventory.ini"}, "-m", "ping", Extra("-o"))
 	if got := c.Shown().Command; got != "ansible all -i inventory.ini -m ping" {
 		t.Errorf("got %q", got)
@@ -79,6 +85,7 @@ func TestNewSliceArgs(t *testing.T) {
 // A secret reaches a program on its standard input, so it is in no argument and
 // not in the command a page shows.
 func TestStdinIsFedToTheProgramAndIsNotInTheCommand(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("cat"); err != nil {
 		t.Skip("there is no cat here")
 	}
@@ -101,6 +108,7 @@ func TestStreamHelperSleep(t *testing.T) {
 }
 
 func TestStreamTimesOut(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

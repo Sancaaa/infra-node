@@ -79,15 +79,12 @@ func seedBackupDataDir(t *testing.T, dir string) {
 }
 
 func TestSnapshotAndRestoreRoundTripPassphraseAndX25519(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	srcDir := t.TempDir()
 	seedBackupDataDir(t, srcDir)
 
-	db, err := store.OpenDB(filepath.Join(srcDir, store.DBFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := store.OpenTestDB(t, filepath.Join(srcDir, store.DBFile))
 	if _, err := store.CreateUser(db, "admin1", "correct horse battery", store.RoleAdmin); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +172,7 @@ func TestSnapshotAndRestoreRoundTripPassphraseAndX25519(t *testing.T) {
 }
 
 func TestRestoreRejectsPathTraversal(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	id, err := age.GenerateHybridIdentity()
 	if err != nil {

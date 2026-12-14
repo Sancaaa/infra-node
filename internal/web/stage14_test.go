@@ -87,6 +87,7 @@ func (ft *fakeTelegramAPI) messages() []sentTelegramMsg {
 }
 
 func TestStage14TelegramSettingsAndLinking(t *testing.T) {
+	t.Parallel()
 	const testToken = "987654321:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
 	ft, srv := startFakeTelegramServer(t, testToken, "infra_test_bot")
 
@@ -202,7 +203,7 @@ func TestStage14TelegramSettingsAndLinking(t *testing.T) {
 		if len(ft.messages()) >= 1 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	<-done
@@ -234,6 +235,7 @@ func TestStage14TelegramSettingsAndLinking(t *testing.T) {
 }
 
 func TestStage14RBACFilteredAlertsAndRunFailures(t *testing.T) {
+	t.Parallel()
 	const testToken = "987654321:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
 	ft, srv := startFakeTelegramServer(t, testToken, "infra_rbac_bot")
 
@@ -308,6 +310,7 @@ func TestStage14RBACFilteredAlertsAndRunFailures(t *testing.T) {
 }
 
 func TestStage14DriftAlertsAndSnooze(t *testing.T) {
+	t.Parallel()
 	const testToken = "987654321:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
 	ft, srv := startFakeTelegramServer(t, testToken, "infra_drift_bot")
 
@@ -375,9 +378,9 @@ func TestStage14DriftAlertsAndSnooze(t *testing.T) {
 		if len(ft.messages()) >= 1 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	time.Sleep(40 * time.Millisecond) // allow any unexpected snoozed message time to surface
+	time.Sleep(15 * time.Millisecond) // allow any unexpected snoozed message time to surface
 	msgs := ft.messages()
 	if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "prd-drift-host") || strings.Contains(msgs[0].Text, "stg-drift-host") {
 		cancel()
@@ -392,7 +395,7 @@ func TestStage14DriftAlertsAndSnooze(t *testing.T) {
 		if len(ft.messages()) >= 2 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	<-done
@@ -431,9 +434,9 @@ func TestStage14DriftAlertsAndSnooze(t *testing.T) {
 		if len(ft.messages()) >= 4 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
 	cancel2()
 	<-done2
 	msgs = ft.messages()

@@ -15,6 +15,7 @@ import (
 )
 
 func TestStage16TaskBuilderV2CatalogAndRender(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 
@@ -109,6 +110,7 @@ func TestStage16TaskBuilderV2CatalogAndRender(t *testing.T) {
 }
 
 func TestStage16PlaybookCheckEndpoint(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	_, admin := a.user("ada", store.RoleAdmin)
 
@@ -141,6 +143,7 @@ func TestStage16PlaybookCheckEndpoint(t *testing.T) {
 }
 
 func TestStage16GitSyncedRepoScopedPlaybook(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not installed in PATH")
 	}

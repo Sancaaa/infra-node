@@ -26,6 +26,7 @@ func sampleInput() Input {
 }
 
 func TestRenderTheInventoryAndTheVariables(t *testing.T) {
+	t.Parallel()
 	files, err := Render(sampleInput())
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +90,7 @@ web-2
 }
 
 func TestYAMLValues(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"80":                   `80`,
 		"-5":                   `-5`,
@@ -119,6 +121,7 @@ func TestYAMLValues(t *testing.T) {
 }
 
 func TestChecksOfNamesAndVariables(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"web", "db_servers", "a", "web2"} {
 		if err := CheckGroupName(ok); err != nil {
 			t.Errorf("group %q refused: %v", ok, err)
@@ -171,6 +174,7 @@ func TestChecksOfNamesAndVariables(t *testing.T) {
 }
 
 func TestRenderRefusesWhatCouldBreakTheFiles(t *testing.T) {
+	t.Parallel()
 	bad := func(mutate func(*Input)) {
 		t.Helper()
 		in := sampleInput()
@@ -192,6 +196,7 @@ func TestRenderRefusesWhatCouldBreakTheFiles(t *testing.T) {
 }
 
 func TestWriteIsPrivateAtomicAndTidy(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "ansible")
 	files, err := Render(sampleInput())
 	if err != nil {
@@ -279,6 +284,7 @@ func TestWriteIsPrivateAtomicAndTidy(t *testing.T) {
 }
 
 func TestReadListsTheFilesInTheOrderOfReading(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	files, err := Render(sampleInput())
 	if err != nil {
@@ -323,6 +329,7 @@ func TestReadListsTheFilesInTheOrderOfReading(t *testing.T) {
 }
 
 func TestRunnerCommands(t *testing.T) {
+	t.Parallel()
 	r := NewRunner("/var/lib/infra-node/ansible")
 	c, err := r.PingCmd("web")
 	if err != nil {
@@ -355,6 +362,7 @@ func TestRunnerCommands(t *testing.T) {
 }
 
 func TestVersionOfAnsibleThatIsNotThere(t *testing.T) {
+	t.Parallel()
 	r := Runner{Dir: t.TempDir(), Bin: "ansible-that-does-not-exist"}
 	if v := r.Version(); v != "" {
 		t.Errorf("version %q", v)

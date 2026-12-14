@@ -75,6 +75,7 @@ func main() {
 }
 
 func TestStage10ProviderTargetsSecretsAndStacks(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	installStage10TerraformStub(t, a)
 	_, admin := a.user("ada", store.RoleAdmin)

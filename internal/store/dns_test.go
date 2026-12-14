@@ -8,11 +8,8 @@ import (
 )
 
 func TestDNSRecordsAndProviderTargetGuard(t *testing.T) {
-	db, err := OpenDB(filepath.Join(t.TempDir(), DBFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	t.Parallel()
+	db := openTestDB(t, filepath.Join(t.TempDir(), DBFile))
 
 	now := time.Unix(1700000000, 0)
 	tgt, err := CreateProviderTarget(db, ProviderTarget{

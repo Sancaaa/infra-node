@@ -11,6 +11,7 @@ import (
 )
 
 func TestR2SecretsAndBackendConfigIsolation(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	secPath := R2SecretPath(dataDir)
 	want := R2Secrets{
@@ -105,6 +106,7 @@ func TestR2SecretsAndBackendConfigIsolation(t *testing.T) {
 }
 
 func TestValidateR2ConfigRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	if _, err := ValidateR2Config(R2BackendConfig{Endpoint: "http://insecure.example.com", Bucket: "b"}); err == nil {
 		t.Fatal("expected http endpoint rejection")
 	}
@@ -114,6 +116,7 @@ func TestValidateR2ConfigRejectsInvalid(t *testing.T) {
 }
 
 func TestTestR2ConnectionWithMock(t *testing.T) {
+	t.Parallel()
 	var seen string
 	err := TestR2ConnectionWith(context.Background(), "my-bucket", func(ctx context.Context, bucket string) error {
 		seen = bucket

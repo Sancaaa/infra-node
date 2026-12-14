@@ -10,6 +10,7 @@ import (
 )
 
 func TestSameOrigin(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		method     string
@@ -52,6 +53,7 @@ func TestSameOrigin(t *testing.T) {
 }
 
 func TestScrubWriterAcrossChunkBoundaries(t *testing.T) {
+	t.Parallel()
 	const secretA = "SUPER-SECRET-TOKEN-12345"
 	const secretB = "VAULT-PASS-98765"
 
@@ -98,6 +100,7 @@ func TestScrubWriterAcrossChunkBoundaries(t *testing.T) {
 }
 
 func TestSSEWriterSplitsLinesAndSendsResult(t *testing.T) {
+	t.Parallel()
 	rec := httptest.NewRecorder()
 	s := &sseWriter{w: rec, flusher: rec}
 	_, _ = s.Write([]byte("Plan: 1 to add"))

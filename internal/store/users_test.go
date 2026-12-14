@@ -28,6 +28,7 @@ func mustUser(t *testing.T, db *sql.DB, name, role string) User {
 }
 
 func TestCreateUserChecksItsInput(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 
 	u, err := CreateUser(db, "  Alice ", goodPassword, RoleAdmin)
@@ -60,6 +61,7 @@ func TestCreateUserChecksItsInput(t *testing.T) {
 }
 
 func TestFindForLogin(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	mustUser(t, db, "alice", RoleViewer)
 
@@ -75,6 +77,7 @@ func TestFindForLogin(t *testing.T) {
 // The rule that keeps somebody in charge. Two admins demoting each other is the
 // case a check made before the change would miss.
 func TestLastEnabledAdminStays(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	a := mustUser(t, db, "a", RoleAdmin)
 	b := mustUser(t, db, "b", RoleAdmin)
@@ -114,6 +117,7 @@ func TestLastEnabledAdminStays(t *testing.T) {
 }
 
 func TestUnknownUserIsNotFound(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	if err := SetRole(db, 99, RoleViewer); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetRole: %v", err)
@@ -127,6 +131,7 @@ func TestUnknownUserIsNotFound(t *testing.T) {
 }
 
 func TestSessionsLifetimeAndDisabling(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	u := mustUser(t, db, "alice", RoleOperator)
 	now := time.Now()
@@ -170,6 +175,7 @@ func TestSessionsLifetimeAndDisabling(t *testing.T) {
 }
 
 func TestDeleteOtherSessions(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	u := mustUser(t, db, "alice", RoleViewer)
 	other := mustUser(t, db, "bob", RoleViewer)
@@ -200,6 +206,7 @@ func TestDeleteOtherSessions(t *testing.T) {
 }
 
 func TestHistoryPagesByID(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	for i := 0; i < 5; i++ {
 		if err := AddEvent(db, Event{Username: "alice", Action: "x", Result: ResultOK}); err != nil {
@@ -220,6 +227,7 @@ func TestHistoryPagesByID(t *testing.T) {
 }
 
 func TestUserTOTPLifecycle(t *testing.T) {
+	t.Parallel()
 	db := newTestDB(t)
 	u := mustUser(t, db, "alice", RoleOperator)
 	other := mustUser(t, db, "bob", RoleViewer)

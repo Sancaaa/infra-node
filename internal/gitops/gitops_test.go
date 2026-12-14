@@ -30,6 +30,7 @@ func runLocalGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestDeployKeyAndValidation(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	if err := SaveDeployKey(dataDir, "not a key"); err == nil {
 		t.Fatal("expected invalid deploy key error")
@@ -64,6 +65,7 @@ func TestDeployKeyAndValidation(t *testing.T) {
 }
 
 func TestPushSnapshotAndPullSourceLocalRemote(t *testing.T) {
+	t.Parallel()
 	requireGit(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

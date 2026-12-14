@@ -14,6 +14,7 @@ import (
 )
 
 func TestTOTPEnrollmentNormalLoginAndReplayRejection(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }
@@ -148,6 +149,7 @@ func TestTOTPEnrollmentNormalLoginAndReplayRejection(t *testing.T) {
 }
 
 func TestTOTPWrongCodeRateLimitAndEmptyCodeDoesNotBypass(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }
@@ -175,6 +177,7 @@ func TestTOTPWrongCodeRateLimitAndEmptyCodeDoesNotBypass(t *testing.T) {
 }
 
 func TestWrongPasswordNeverLeaksTOTPState(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }
@@ -216,6 +219,7 @@ func TestWrongPasswordNeverLeaksTOTPState(t *testing.T) {
 }
 
 func TestAdminResetUserTOTP(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }
@@ -259,6 +263,7 @@ func TestAdminResetUserTOTP(t *testing.T) {
 }
 
 func TestSelfResetTOTP(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }
@@ -319,6 +324,7 @@ func TestSelfResetTOTP(t *testing.T) {
 }
 
 func TestSelfResetTOTPRateLimited(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	now := time.Unix(1_700_000_010, 0).UTC()
 	a.s.clock = func() time.Time { return now }

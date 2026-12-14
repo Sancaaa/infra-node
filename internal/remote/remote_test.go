@@ -20,6 +20,7 @@ import (
 // ------------------------------------------------------------ pure functions
 
 func TestShellQuote(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":              `''`,
 		"plain":         `'plain'`,
@@ -45,6 +46,7 @@ func TestShellQuote(t *testing.T) {
 // What a quoting function has to do is give back exactly what went in, after a
 // real shell has read it.
 func TestShellQuoteSurvivesARealShell(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh here")
 	}
@@ -59,6 +61,7 @@ func TestShellQuoteSurvivesARealShell(t *testing.T) {
 }
 
 func TestShellQuoteRefusesNUL(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("a NUL byte was quoted")
@@ -68,6 +71,7 @@ func TestShellQuoteRefusesNUL(t *testing.T) {
 }
 
 func TestShellCommand(t *testing.T) {
+	t.Parallel()
 	got := shellCommand("sudo -S -p '' ", `echo "$1"`, []string{"it's", "b c"})
 	want := `sudo -S -p '' sh -c 'echo "$1"' sh 'it'\''s' 'b c'`
 	if got != want {
@@ -79,6 +83,7 @@ func TestShellCommand(t *testing.T) {
 }
 
 func TestChecks(t *testing.T) {
+	t.Parallel()
 	good := func(err error) bool { return err == nil }
 	for _, n := range []string{"web-1", "db.lab", "a", "x_y-z.9"} {
 		if !good(CheckName(n)) {
@@ -118,6 +123,7 @@ func TestChecks(t *testing.T) {
 // sudo ignores a sudoers.d file with a dot in its name, so a rule for "john.doe"
 // would silently do nothing.
 func TestSudoersFileHasNoDot(t *testing.T) {
+	t.Parallel()
 	if got := sudoersPath("john.doe"); got != "/etc/sudoers.d/infra-node-john_doe" {
 		t.Errorf("got %s", got)
 	}
@@ -133,6 +139,7 @@ func TestSudoersFileHasNoDot(t *testing.T) {
 }
 
 func TestParseFacts(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"hostname=web-1",
 		"os=Debian GNU/Linux 12 (bookworm)",
@@ -174,6 +181,7 @@ func TestParseFacts(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		err    error
 		status string
@@ -207,6 +215,7 @@ func TestClassify(t *testing.T) {
 // ------------------------------------------------------------------ the key
 
 func TestOpenMakesTheKeyOnceAndKeepsIt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	r1, err := Open(dir)
 	if err != nil {
@@ -242,6 +251,7 @@ func TestOpenMakesTheKeyOnceAndKeepsIt(t *testing.T) {
 }
 
 func TestOpenNeverOverwritesAKeyItCannotRead(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "keys"), 0o700); err != nil {
 		t.Fatal(err)
@@ -303,6 +313,7 @@ func publicLineOf(t *testing.T, key ssh.Signer) string {
 // "adding the same host twice keeps one copy of the key", with the real script,
 // on a file that has another key and no newline at its end.
 func TestEnrollWithAPasswordInstallsTheKeyOnce(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	home := t.TempDir()
 	s := remotetest.Start(t, home, remotetest.Options{})
@@ -340,6 +351,7 @@ func TestEnrollWithAPasswordInstallsTheKeyOnce(t *testing.T) {
 }
 
 func TestEnrollKeepsNoPasswordOnDisk(t *testing.T) {
+	t.Parallel()
 	r, dir := newRemote(t)
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{Password: "a-very-distinct-password-7391"})
 	if _, err := r.Enroll(EnrollRequest{Target: targetOf(s), Password: s.Password}, true); err != nil {
@@ -360,6 +372,7 @@ func TestEnrollKeepsNoPasswordOnDisk(t *testing.T) {
 }
 
 func TestWrongPasswordLeavesNoTrace(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	home := t.TempDir()
 	s := remotetest.Start(t, home, remotetest.Options{})
@@ -380,6 +393,7 @@ func TestWrongPasswordLeavesNoTrace(t *testing.T) {
 }
 
 func TestEnrollByHandChecksTheKeyLogin(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	home := t.TempDir()
 	s := remotetest.Start(t, home, remotetest.Options{})
@@ -407,6 +421,7 @@ func TestEnrollByHandChecksTheKeyLogin(t *testing.T) {
 }
 
 func TestStrictRefusesAnUnknownHost(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{})
 	_, err := r.Check(targetOf(s))
@@ -422,6 +437,7 @@ func TestStrictRefusesAnUnknownHost(t *testing.T) {
 // "Reinstalling the VM (new host key) makes the dashboard refuse it with the
 // warning until an admin trusts the new key."
 func TestChangedHostKeyIsRefusedUntilTrusted(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	home := t.TempDir()
 	first := remotetest.Start(t, home, remotetest.Options{})
@@ -491,6 +507,7 @@ func (r *Remote) mustSavedFingerprint(t *testing.T, target Target) string {
 }
 
 func TestRemoveKeyTakesOnlyTheDashboardsKey(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	home := t.TempDir()
 	s := remotetest.Start(t, home, remotetest.Options{})
@@ -525,6 +542,7 @@ func TestRemoveKeyTakesOnlyTheDashboardsKey(t *testing.T) {
 }
 
 func TestForgetOnlyRemovesThatAddress(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	a := remotetest.Start(t, t.TempDir(), remotetest.Options{})
 	b := remotetest.Start(t, t.TempDir(), remotetest.Options{})
@@ -543,6 +561,7 @@ func TestForgetOnlyRemovesThatAddress(t *testing.T) {
 }
 
 func TestParseAptUpgrades(t *testing.T) {
+	t.Parallel()
 	out := strings.Join([]string{
 		"NOTE: This is only a simulation!",
 		"Inst curl [7.88.1-10+deb12u6] (7.88.1-10+deb12u8 Debian-Security:12/stable-security [amd64])",
@@ -567,6 +586,7 @@ func TestParseAptUpgrades(t *testing.T) {
 }
 
 func TestPendingUpgradesOverSSH(t *testing.T) {
+	t.Parallel()
 	r, _ := newRemote(t)
 	aptStub := `#!/bin/sh
 if [ "$1" = "-s" ] && [ "$2" = "upgrade" ]; then

@@ -8,6 +8,7 @@ import (
 )
 
 func TestCheckPlaybookContentAllowsSafePlaybooks(t *testing.T) {
+	t.Parallel()
 	safe := []string{
 		"- name: Tune\n  hosts: all\n  become: true\n  tasks:\n    - ansible.builtin.debug:\n        msg: hello\n",
 		"# Never use local_action, delegate_to: localhost, connection: local, or lookup('file', '/etc/passwd')\n- hosts: web:db # not localhost\n  connection: ssh\n  tasks:\n    - ansible.builtin.apt:\n        name: curl\n      delegate_to: db-1\n",
@@ -21,6 +22,7 @@ func TestCheckPlaybookContentAllowsSafePlaybooks(t *testing.T) {
 }
 
 func TestCheckPlaybookContentRejectsControlPlaneEscape(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, content, wantErr string
 	}{
@@ -72,6 +74,7 @@ func TestCheckPlaybookContentRejectsControlPlaneEscape(t *testing.T) {
 }
 
 func TestYAMLMultilineStringCommentsAndShellAST(t *testing.T) {
+	t.Parallel()
 	// Multiline file content and # comments mentioning localhost/shell:/local_action
 	// are string literals/comments, not YAML keys, so neither security check nor shell guardrail false-positives.
 	multilineSafe := `---
@@ -114,6 +117,7 @@ func TestYAMLMultilineStringCommentsAndShellAST(t *testing.T) {
 }
 
 func TestRepoScopedPlaybookGuardrails(t *testing.T) {
+	t.Parallel()
 	repoRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repoRoot, "vars"), 0o755); err != nil {
 		t.Fatal(err)

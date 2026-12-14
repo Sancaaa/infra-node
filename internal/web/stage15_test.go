@@ -254,6 +254,7 @@ func TestStage15R2SettingsScrubbingTestAndStateMigration(t *testing.T) {
 }
 
 func TestStage15OffsiteBackupAndRestore(t *testing.T) {
+	t.Parallel()
 	a := newTestApp(t)
 	t.Cleanup(func() { a.s.gitSyncWG.Wait() })
 	_, admin := a.user("ada", store.RoleAdmin)
@@ -316,6 +317,7 @@ func TestStage15OffsiteBackupAndRestore(t *testing.T) {
 }
 
 func TestStage15HybridGitOpsPushAndPullWithASTGuardrail(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not installed in PATH")
 	}

@@ -122,6 +122,7 @@ func (f *fakeEC2) DeleteSnapshot(_ context.Context, in *ec2.DeleteSnapshotInput,
 }
 
 func TestAWSClientDiscoveryAndLifecycle(t *testing.T) {
+	t.Parallel()
 	ec2Stub := &fakeEC2{}
 	c := NewAWSClientWithAPIs("us-east-1", AWSCredentials{AccessKeyID: "AKIA1234567890123456", SecretAccessKey: "sec"}, fakeSTS{
 		out: &sts.GetCallerIdentityOutput{Account: aws.String("123456789012"), Arn: aws.String("arn:aws:iam::123456789012:user/infra")},
@@ -164,6 +165,7 @@ func TestAWSClientDiscoveryAndLifecycle(t *testing.T) {
 }
 
 func TestEC2ValidationRenderAndExport(t *testing.T) {
+	t.Parallel()
 	if _, err := CheckAWSDefaults(AWSDefaults{MaxEBSGB: 4}); err == nil {
 		t.Fatal("expected MaxEBSGB 4 to fail")
 	}

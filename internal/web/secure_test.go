@@ -9,6 +9,7 @@ import (
 // Secure wraps every route, so this is the check that the wrapping is there:
 // the headers on every answer, and a refusal for a change from another site.
 func TestSecureWrapsTheHandler(t *testing.T) {
+	t.Parallel()
 	reached := false
 	h := Secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
 

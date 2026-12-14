@@ -6,6 +6,7 @@ import (
 )
 
 func TestExplain(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"Failed to connect to the host via ssh: root@192.168.5.133: Permission denied (publickey,password).":      "refused the SSH key",
 		"Failed to connect to the host via ssh: ssh: connect to host 192.168.5.133 port 22: Connection timed out": "cannot be reached",

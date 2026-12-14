@@ -8,11 +8,8 @@ import (
 )
 
 func TestStage8FoundryRulesAndRequestsCRUD(t *testing.T) {
-	db, err := OpenDB(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	t.Parallel()
+	db := openTestDB(t, filepath.Join(t.TempDir(), "test.db"))
 
 	now := time.Now()
 	swap := 256

@@ -132,7 +132,7 @@ func (s *Server) monitorRound() int {
 	slots := make(chan struct{}, monitorWorkers)
 	checked := 0
 	for _, h := range hosts {
-		if !s.due(h, time.Now()) {
+		if !s.due(h, s.now()) {
 			continue
 		}
 		checked++
@@ -163,7 +163,7 @@ func (s *Server) due(h store.Host, now time.Time) bool {
 // probeHost checks one host and records the result. An unreachable host is not
 // an error: it is the result.
 func (s *Server) probeHost(h store.Host) {
-	now := time.Now()
+	now := s.now()
 	withUpdates := true
 	if h.HealthJSON != "" {
 		var prev remote.Health

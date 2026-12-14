@@ -10,6 +10,7 @@ import (
 )
 
 func TestStage18APITokensLifecycle(t *testing.T) {
+	t.Parallel()
 	db := openTestDB(t, filepath.Join(t.TempDir(), "tokens.db"))
 	now := time.Unix(1790000000, 0)
 

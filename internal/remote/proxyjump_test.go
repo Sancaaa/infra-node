@@ -196,6 +196,7 @@ func startMockTargetSSH(t *testing.T, allowPub ssh.PublicKey) (host string, port
 }
 
 func TestProxyJumpEnrollAndProbe(t *testing.T) {
+	t.Parallel()
 	r, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
