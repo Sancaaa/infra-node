@@ -1672,7 +1672,7 @@ func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...str
 	failRes := func(res run.Result, cmds []run.Shown) (*tf.Plan, string, []run.Shown, int, string, string) {
 		raw := scrubSecrets(strings.TrimSpace(res.Stderr+"\n"+res.Stdout), secrets)
 		msg := firstNonEmpty(tf.Explain(raw), firstLine(strings.TrimSpace(scrubSecrets(res.Message(), secrets))), fmt.Sprintf("Terraform failed (exit %d).", res.Exit))
-		return nil, "", cmds, http.StatusBadGateway, msg, raw
+		return nil, "", cmds, http.StatusUnprocessableEntity, msg, raw
 	}
 
 	cmds, status, msg, detail := s.ensureRunnerInitialized(runner, false)
@@ -1694,7 +1694,7 @@ func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...str
 	res, err := run.Output(planCmd, 5*time.Minute)
 	if err != nil {
 		_ = os.Remove(planPath)
-		return nil, "", cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+		return nil, "", cmds, http.StatusUnprocessableEntity, scrubSecrets(err.Error(), secrets), ""
 	}
 	if res.Exit != 0 {
 		_ = os.Remove(planPath)
@@ -1705,7 +1705,7 @@ func (s *Server) runPlanWithRunner(runner tf.Runner, prefix string, flags ...str
 	showRes, err := run.Output(runner.ShowPlanCmd(planPath), 2*time.Minute)
 	if err != nil {
 		_ = os.Remove(planPath)
-		return nil, "", cmds, http.StatusBadGateway, scrubSecrets(err.Error(), secrets), ""
+		return nil, "", cmds, http.StatusUnprocessableEntity, scrubSecrets(err.Error(), secrets), ""
 	}
 	if showRes.Exit != 0 {
 		_ = os.Remove(planPath)

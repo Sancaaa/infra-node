@@ -105,6 +105,10 @@ func main() {
 	}
 	switch cmd {
 	case "init":
+		if _, err := os.Stat("FAIL_INIT.flag"); err == nil {
+			fmt.Fprintln(os.Stderr, "Error: Simulated terraform init failure")
+			os.Exit(1)
+		}
 		_ = os.MkdirAll(".terraform", 0o700)
 		fmt.Println("Initialized!")
 	case "validate":
@@ -600,4 +604,16 @@ func TestStage11CloudflareDNSLifecycleAndStackIsolation(t *testing.T) {
 	if strings.Contains(auditRec.Body.String(), cfToken) {
 		t.Fatal("audit log leaked Cloudflare API token")
 	}
+
+	// Terraform init/plan failures return 422 JSON (not 502, which reverse proxies/Cloudflare may replace with HTML).
+	_ = os.RemoveAll(filepath.Join(dnsDir, ".terraform"))
+	if err := os.WriteFile(filepath.Join(dnsDir, "FAIL_INIT.flag"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failPlan := a.do("POST", "/api/dns/plan", admin, map[string]any{"target_id": tid})
+	want(t, failPlan, http.StatusUnprocessableEntity)
+	if !strings.Contains(failPlan.Body.String(), "Simulated terraform init failure") {
+		t.Fatalf("expected JSON error detail on 422, got: %s", failPlan.Body.String())
+	}
+	_ = os.Remove(filepath.Join(dnsDir, "FAIL_INIT.flag"))
 }
