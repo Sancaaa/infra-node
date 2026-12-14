@@ -5,7 +5,7 @@
 7046b1d324c381968d5446186cdca2dae28b9b8f:internal/tf/r2_test.go:generic-api-key:71
 7046b1d324c381968d5446186cdca2dae28b9b8f:internal/backup/backup_test.go:generic-api-key:73
 
-# AWS provisioning dummy AccessKeyID fixture (AKIA1234567890123456)
+# AWS provisioning dummy AccessKeyID fixture
 a853230b6e1dd6acc4913a98cafda03fc0bdb6af:internal/tf/aws_test.go:aws-access-token:126
 
 # Proxmox mock secret fixture (stage8-secret-4321)
@@ -14,7 +14,7 @@ a54e26b8fba734b5e3a9f90a50b42fe0bb307fde:internal/web/machines_stage8_test.go:ge
 # Proxmox legacy secret migration test fixture (legacy-secret-123)
 e3ddfec0324755e452b2f3571f581d3ea03494b1:internal/tf/proxmox_test.go:generic-api-key:514
 
-# Provider targets dummy AccessKeyID fixture (AKIATESTSTAGE10KEY99)
+# Provider targets dummy AccessKeyID fixture
 f851a7dc7303367da704b85ea1537e8833e39c8a:internal/web/provider_targets_test.go:aws-access-token:86
 
 # Security/SSH/Proxmox mock test fixtures
@@ -22,3 +22,7 @@ f851a7dc7303367da704b85ea1537e8833e39c8a:internal/web/provider_targets_test.go:a
 39b1ab7ec6b0a19bb4c7bded46e1337a80d3acd9:internal/remote/remote_test.go:generic-api-key:228
 39b1ab7ec6b0a19bb4c7bded46e1337a80d3acd9:internal/web/machines_test.go:generic-api-key:321
 39b1ab7ec6b0a19bb4c7bded46e1337a80d3acd9:internal/web/machines_test.go:generic-api-key:468
+
+# Ignore AKIA regex matches inside earlier .gitleaksignore comments (commit de4d93f)
+de4d93fe3711a5b02d66ff89eb46657d64812113:.gitleaksignore:aws-access-token:8
+de4d93fe3711a5b02d66ff89eb46657d64812113:.gitleaksignore:aws-access-token:17
