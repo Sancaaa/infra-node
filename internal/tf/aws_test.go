@@ -227,6 +227,9 @@ func TestEC2ValidationRenderAndExport(t *testing.T) {
 	if !strings.Contains(files["main.tf"], `resource "aws_instance" "ec2"`) || !strings.Contains(files["provider.tf"], `region = var.aws_region`) {
 		t.Fatal("missing expected AWS Terraform content")
 	}
+	if strings.Contains(files["main.tf"], `output "ec2_instances"`) || !strings.Contains(files["outputs.tf"], `output "ec2_instances"`) {
+		t.Fatalf("expected output ec2_instances only in outputs.tf (not duplicated in main.tf)")
+	}
 	if err := WriteAWS(dir, files); err != nil {
 		t.Fatal(err)
 	}

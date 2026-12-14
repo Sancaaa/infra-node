@@ -150,6 +150,9 @@ func TestDNSWorkspaceRenderStateAndZipExport(t *testing.T) {
 		!strings.Contains(files["provider.tf"], `provider "cloudflare"`) {
 		t.Fatalf("unexpected rendered DNS workspace files")
 	}
+	if strings.Contains(files["main.tf"], `output "dns_records"`) || !strings.Contains(files["outputs.tf"], `output "dns_records"`) {
+		t.Fatalf("expected output dns_records only in outputs.tf (not duplicated in main.tf)")
+	}
 	if err := WriteDNS(dir, files); err != nil {
 		t.Fatalf("WriteDNS: %v", err)
 	}
