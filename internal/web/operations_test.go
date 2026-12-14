@@ -140,7 +140,7 @@ func TestUpdatingPackagesIsRollingAndStopsAtAFailingHost(t *testing.T) {
 		t.Errorf("plan: %s", rec.Body.String())
 	}
 
-	rec = a.do("POST", "/api/patch", operator, map[string]any{"mode": "apply", "group_id": gid})
+	rec = a.do("POST", "/api/patch", operator, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "fleet"})
 	want(t, rec, http.StatusOK)
 	answer, final := opResult(t, rec)
 	if final != "done: ok" {
@@ -237,7 +237,7 @@ func TestARollingApplyLeavesTheHostsItDidNotReachAsTheyWere(t *testing.T) {
 	gid, _, _ := a.fleet(admin, "fleet", remotetest.Options{}, "app-1", "bad-1", "web-1")
 	want(t, a.setGroupProfile(admin, itoa(gid), role("nginx", nil)), http.StatusNoContent)
 
-	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid, "serial": 1})
+	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid, "serial": 1, "confirm_target": "fleet"})
 	want(t, rec, http.StatusOK)
 	answer, _ := opResult(t, rec)
 	if !answer.host("app-1").OK || answer.host("bad-1").OK || !answer.host("web-1").NotReached {
@@ -252,7 +252,7 @@ func TestARollingApplyLeavesTheHostsItDidNotReachAsTheyWere(t *testing.T) {
 	}
 
 	// Without serial the same run goes to every host at once (and web-1 is applied).
-	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid})
+	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "fleet"})
 	answer, _ = opResult(t, rec)
 	if answer.host("web-1").NotReached || !answer.host("web-1").OK {
 		t.Errorf("not rolling: %+v", answer)
@@ -286,7 +286,7 @@ func TestPatchingThenRebootingOneByOne(t *testing.T) {
 	gid, ids, servers := a.fleet(admin, "fleet", needsReboot("3"), "web-1", "web-2")
 
 	// The update says which hosts now wait for a reboot.
-	rec := a.do("POST", "/api/patch", operator, map[string]any{"mode": "apply", "group_id": gid})
+	rec := a.do("POST", "/api/patch", operator, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "fleet"})
 	want(t, rec, http.StatusOK)
 	answer, final := opResult(t, rec)
 	if final != "done: ok" || len(answer.RebootNeeded) != 2 || answer.RebootNeeded[0] != "web-1" || answer.RebootNeeded[1] != "web-2" {
@@ -297,7 +297,7 @@ func TestPatchingThenRebootingOneByOne(t *testing.T) {
 	}
 
 	// One by one: the second is not touched until the first is back.
-	rec = a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["web-1"]), mustID(t, ids["web-2"])}})
+	rec = a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["web-1"]), mustID(t, ids["web-2"])}, "confirm_target": "reboot"})
 	want(t, rec, http.StatusOK)
 	body := rec.Body.String()
 	order := []string{"Rebooting web-1", "web-1 is back", "Rebooting web-2", "web-2 is back"}
@@ -359,7 +359,7 @@ func TestRebootOneByOneStopsWhereAHostDoesNotComeBack(t *testing.T) {
 	// An uptime of a day and a half: s-1 takes the reboot and never goes down.
 	_, ids, servers := a.fleet(admin, "fleet", needsReboot("129600"), "s-1", "s-2", "s-3")
 
-	rec := a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["s-1"]), mustID(t, ids["s-2"]), mustID(t, ids["s-3"])}})
+	rec := a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["s-1"]), mustID(t, ids["s-2"]), mustID(t, ids["s-3"])}, "confirm_target": "reboot"})
 	want(t, rec, http.StatusOK)
 	var steps struct {
 		Steps []struct {
@@ -406,7 +406,7 @@ func TestRebootOneByOneIsCheckedBeforeAnythingHappens(t *testing.T) {
 	want(t, a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{}}), http.StatusBadRequest)
 	want(t, a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["web-1"]), 999}}), http.StatusNotFound)
 	a.s.rebootSeq.Lock()
-	want(t, a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["web-1"])}}), http.StatusConflict)
+	want(t, a.do("POST", "/api/patch/reboot", operator, map[string]any{"host_ids": []int64{mustID(t, ids["web-1"])}, "confirm_target": "web-1"}), http.StatusConflict)
 	a.s.rebootSeq.Unlock()
 	for _, c := range callsOf(servers["web-1"]) {
 		if c == "systemctl reboot" {
@@ -701,7 +701,7 @@ func TestASecretsValueIsNowhereButInsideTheVault(t *testing.T) {
 	}
 
 	// A secret that is set again makes the roles that use it "changes waiting".
-	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": mustID(t, group)}), http.StatusOK)
+	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": mustID(t, group), "confirm_target": "web"}), http.StatusOK)
 	if st := a.configOf(operator)["web-1"].State; st != configApplied {
 		t.Fatalf("state after the apply: %s", st)
 	}
@@ -849,7 +849,11 @@ func TestACustomPlaybookIsPreviewedThenAppliedToAGroup(t *testing.T) {
 	want(t, a.do("POST", "/api/playbooks", admin, map[string]string{"name": "tune", "content": tunePlaybook}), http.StatusOK)
 
 	body := func(mode string, serial int) map[string]any {
-		return map[string]any{"mode": mode, "group_id": gid, "serial": serial}
+		m := map[string]any{"mode": mode, "group_id": gid, "serial": serial}
+		if mode == "apply" {
+			m["confirm_target"] = "fleet"
+		}
+		return m
 	}
 	rec := a.do("POST", "/api/playbooks/tune/run", admin, body("plan", 0))
 	want(t, rec, http.StatusOK)

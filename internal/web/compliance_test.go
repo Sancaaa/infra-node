@@ -137,7 +137,7 @@ func TestComplianceCheckDriftFixAndFullOverview(t *testing.T) {
 	want(t, a.do("POST", "/api/hosts/"+idStr+"/profile", admin, map[string]any{
 		"roles": []map[string]any{role("nginx", nil)},
 	}), http.StatusNoContent)
-	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": hostID}), http.StatusOK)
+	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": hostID, "confirm_target": "web-1"}), http.StatusOK)
 
 	// Immediately after apply, compliance check reports zero drift.
 	cRec := a.do("POST", "/api/compliance/check", operator, nil)
@@ -188,7 +188,7 @@ func TestComplianceCheckDriftFixAndFullOverview(t *testing.T) {
 	}
 
 	// Fix (Apply) clears profile drift immediately and subsequent compliance check stays clean.
-	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": hostID}), http.StatusOK)
+	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": hostID, "confirm_target": "web-1"}), http.StatusOK)
 
 	ovRec = a.do("GET", "/api/overview", operator, nil)
 	want(t, ovRec, http.StatusOK)
