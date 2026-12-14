@@ -252,7 +252,7 @@ async function renderAWSSubTab(container) {
   const tbody = h('tbody', {});
   const renderRows = () => {
     const visible = instances.filter((e) => awsFilterTarget === 'all' || String(e.target_id) === awsFilterTarget);
-    tbody.replaceChildren(
+    setContent(tbody,
       visible.length
         ? visible.map((e) => {
           const st = AWS_EC2_STATUS[e.status] || AWS_EC2_STATUS.unknown;
@@ -350,16 +350,19 @@ async function renderAWSSubTab(container) {
 
   let body;
   if (!configured) {
+    const hasMissingSecret = targets.length > 0;
     body = h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No AWS target configured yet'),
+      h('div', { class: 'name' }, hasMissingSecret ? 'AWS credentials incomplete' : 'No AWS target configured'),
       h('div', {}, isAdmin()
-        ? 'Add AWS IAM credentials and region under Targets / Providers, then test discovery to see VPCs, Subnets, and official AMIs.'
-        : 'An admin needs to configure an AWS target before launching EC2 instances.'),
-      isAdmin() ? button('Configure AWS target…', 'btn btn-primary', () => { location.hash = '#/machines?tab=targets'; }) : null);
+        ? (hasMissingSecret
+          ? 'Add missing IAM credentials under Providers to launch EC2 instances.'
+          : 'Add an AWS target under Providers to launch EC2 instances.')
+        : 'An admin needs to configure AWS credentials first.'),
+      isAdmin() ? button('Open Providers', 'btn btn-primary', () => { location.hash = '#/machines?tab=targets'; }) : null);
   } else if (instances.length === 0) {
     body = h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No Guided EC2 instances yet'),
-      h('div', {}, 'Launch EC2 instances with cost guardrails, security group rules, automatic Host enrollment, and EBS snapshots.'),
+      h('div', { class: 'name' }, 'No EC2 instances yet'),
+      h('div', {}, 'Launch EC2 instances with cost guardrails, security groups, and EBS snapshots.'),
       createBtn);
   } else {
     renderRows();
@@ -376,7 +379,7 @@ async function renderAWSSubTab(container) {
   }
 
   container.replaceChildren(...[
-    pageHead('AWS EC2', 'Guided EC2 provisioning with cost/port guardrails, Start/Stop/Reboot, EBS snapshots, and Host enrollment.', createBtn, reviewBtn, moreMenu),
+    pageHead('AWS EC2', 'Provision EC2 instances, security groups, and EBS snapshots.', createBtn, reviewBtn, moreMenu),
     provisionSubTabs('aws'),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     driftBox,

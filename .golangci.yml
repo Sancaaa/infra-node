@@ -14,6 +14,20 @@ linters:
     - revive
     - sqlclosecheck
   settings:
+    errcheck:
+      exclude-functions:
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Tx).Rollback
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+        - (net.Conn).Close
+        - (*os.File).Close
+        - os.Remove
+        - os.RemoveAll
+        - fmt.Fprint
+        - fmt.Fprintln
+        - fmt.Fprintf
     gosec:
       excludes:
         - G104 # Duplicates errcheck
@@ -21,6 +35,17 @@ linters:
       rules:
         - name: exported
           disabled: true # Allow exported internal-package symbols without doc comments
+  exclusions:
+    rules:
+      # UI-facing Go sentinel errors intentionally end with full sentences/punctuation.
+      - linters:
+          - staticcheck
+        text: "ST1005:"
+      # Test fixtures intentionally use dummy tokens, non-HTTPS cookies/handlers in httptest, and temp-file/chmod/subcommand helpers.
+      - path: (_test\.go|remotetest/)
+        linters:
+          - gosec
+        text: "G101|G115|G122|G124|G204|G301|G302|G304|G306|G703|G705"
 
 formatters:
   enable:

@@ -117,18 +117,23 @@ const AWS_STACK_TEMPLATES = [
 ];
 
 function provisionSubTabs(activeTab) {
-  const items = [
-    { id: 'machines', label: 'Machines', show: true },
-    { id: 'dns', label: 'DNS', show: true },
-    { id: 'aws', label: 'AWS EC2', show: true },
-    { id: 'stacks', label: 'Stacks (Raw HCL)', show: isAdmin() },
-    { id: 'blueprints', label: 'Blueprints', show: canOperate() },
-    { id: 'targets', label: 'Targets / Providers', show: isAdmin() },
-    { id: 'topology', label: 'Topology', show: true },
-  ].filter((t) => t.show);
+  if (activeTab === 'targets') return null;
 
-  return h('div', { class: 'hosts-filters prov-tabs' },
-    items.map((t) => button(
+  const isCloud = activeTab === 'dns' || activeTab === 'aws' || activeTab === 'stacks';
+  const items = isCloud
+    ? [
+      { id: 'dns', label: 'Cloudflare DNS', show: true },
+      { id: 'aws', label: 'AWS EC2', show: true },
+      { id: 'stacks', label: 'Stacks (HCL)', show: isAdmin() },
+    ]
+    : [
+      { id: 'machines', label: 'Machines', show: true },
+      { id: 'blueprints', label: 'Blueprints', show: canOperate() },
+      { id: 'topology', label: 'Topology', show: true },
+    ];
+
+  return h('div', { class: 'sub-tabs prov-tabs' },
+    items.filter((t) => t.show).map((t) => button(
       t.label,
       'btn btn-small' + (t.id === activeTab ? ' active' : ''),
       () => {
@@ -141,8 +146,7 @@ async function renderTargetsSubTab(container) {
   const [px, prov] = await Promise.all([api('GET', '/api/proxmox'), api('GET', '/api/providers/targets')]);
   if (!px.ok) {
     container.replaceChildren(
-      pageHead('Targets / Providers', 'Connect Proxmox VE, Cloudflare, and AWS providers with isolated credentials and Terraform workspaces.'),
-      provisionSubTabs('targets'),
+      pageHead('Providers', 'Proxmox, Cloudflare, and AWS credentials and defaults.'),
       notice(px.data.error));
     return;
   }
@@ -343,16 +347,15 @@ async function renderTargetsSubTab(container) {
   };
 
   container.replaceChildren(...[
-    pageHead('Targets / Providers', 'Manage Proxmox VE, Cloudflare, and AWS connections with isolated credentials and Terraform workspaces.', backupsBtn),
-    provisionSubTabs('targets'),
+    pageHead('Providers', 'Proxmox, Cloudflare, and AWS credentials and defaults.', backupsBtn),
     tfInfo && !tfInfo.installed ? notice(tfInfo.hint) : null,
     tfInfo && tfInfo.installed ? h('p', { class: 'sub' }, tfInfo.version) : null,
     !prov.ok ? notice(prov.data.error) : null,
-    sectionHead('Proxmox VE', 'Hypervisor targets for LXC containers, QEMU VMs, discovery, and custom stacks.', addProxmoxBtn),
+    sectionHead('Proxmox VE', 'Hypervisor targets for LXC, VM, and stack provisioning.', addProxmoxBtn),
     targetsSection,
-    sectionHead('Cloudflare', 'API token targets injected via CLOUDFLARE_API_TOKEN for custom Terraform stacks.', addCFBtn),
+    sectionHead('Cloudflare', 'API token targets for DNS and Cloudflare stacks.', addCFBtn),
     renderProviderSection('cloudflare', cfTargets),
-    sectionHead('AWS', 'IAM credential targets injected via AWS_* environment variables for custom Terraform stacks.', addAWSBtn),
+    sectionHead('AWS', 'IAM targets for EC2 instances and AWS stacks.', addAWSBtn),
     renderProviderSection('aws', awsTargets),
   ].filter(Boolean));
 }
@@ -456,7 +459,7 @@ function providerTargetDialog(kind, existing, onSaved) {
 async function renderBlueprintsSubTab(container) {
   const [bpRes, pxRes, dnsRes, awsRes] = await Promise.all([
     api('GET', '/api/blueprints'),
-    api('GET', '/api/proxmox/targets'),
+    isAdmin() ? api('GET', '/api/proxmox/targets') : api('GET', '/api/machines'),
     api('GET', '/api/dns'),
     api('GET', '/api/aws/ec2'),
   ]);
@@ -470,8 +473,10 @@ async function renderBlueprintsSubTab(container) {
   const hasConfigured = targets.some((t) => t.configured);
   const dnsData = dnsRes && dnsRes.ok ? dnsRes.data : null;
   const hasCFConfigured = Boolean(dnsData && dnsData.configured);
+  const hasCFTargets = Boolean(dnsData && Array.isArray(dnsData.targets) && dnsData.targets.length > 0);
   const awsData = awsRes && awsRes.ok ? awsRes.data : null;
   const hasAWSConfigured = Boolean(awsData && awsData.configured);
+  const hasAWSTargets = Boolean(awsData && Array.isArray(awsData.targets) && awsData.targets.length > 0);
 
   const newBtn = isAdmin()
     ? button('+ New custom blueprint', 'btn btn-primary', () => customBlueprintEditorDialog(null, targets, route))
@@ -484,15 +489,15 @@ async function renderBlueprintsSubTab(container) {
     : null;
   const cfDeployBtn = isAdmin() && hasCFConfigured && typeof dnsRecordDialog === 'function'
     ? button('Deploy…', 'btn btn-small btn-primary', () => dnsRecordDialog(null, dnsData, () => { location.hash = '#/machines?tab=dns'; }))
-    : (isAdmin() ? button('Configure Cloudflare…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
+    : (isAdmin() ? button(hasCFTargets ? 'Add CF secret…' : 'Configure Cloudflare…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
   const awsDeployBtn = isAdmin() && hasAWSConfigured && typeof ec2Dialog === 'function'
     ? button('Deploy…', 'btn btn-small btn-primary', () => ec2Dialog(null, awsData, () => { location.hash = '#/machines?tab=aws'; }))
-    : (isAdmin() ? button('Configure AWS…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
+    : (isAdmin() ? button(hasAWSTargets ? 'Add AWS secret…' : 'Configure AWS…', 'btn btn-small', () => { location.hash = '#/machines?tab=targets'; }) : null);
 
   const customSection = blueprints.length === 0
     ? h('div', { class: 'empty' },
       h('div', { class: 'name' }, 'No custom blueprints yet'),
-      h('div', {}, 'Admins can build constrained LXC or VM templates with locked pools, storages, templates, and size caps.'),
+      h('div', {}, 'Create constrained LXC or VM templates with locked pools and size caps.'),
       newBtn)
     : h('table', {},
       h('thead', {}, h('tr', {}, th('Blueprint'), th('Kind'), th('Target', 'col-hide'), th('Locked fields'), th('', 'col-act'))),
@@ -513,9 +518,9 @@ async function renderBlueprintsSubTab(container) {
           }) : null)))));
 
   container.replaceChildren(...[
-    pageHead('Blueprints', 'Reusable LXC, QEMU VM, and Cloudflare DNS blueprints with live HCL preview.', newBtn),
+    pageHead('Blueprints', 'Reusable LXC, VM, DNS, and EC2 templates.', newBtn),
     provisionSubTabs('blueprints'),
-    sectionHead('Built-in Blueprints & Presets', 'Standard templates ready to deploy or request.'),
+    sectionHead('Built-in Presets', 'Ready-to-deploy templates.'),
     h('div', { class: 'bp-grid' },
       ...MACHINE_BLUEPRINTS.map((def) => h('div', { class: 'bp-card' },
         h('div', { class: 'bp-card-head' },
@@ -527,15 +532,15 @@ async function renderBlueprintsSubTab(container) {
         h('div', { class: 'bp-card-head' },
           h('span', { class: 'bp-card-title' }, 'Cloudflare DNS Record'),
           h('span', { class: 'tag' }, 'DNS')),
-        h('div', { class: 'sub bp-card-desc' }, 'Guided A, AAAA, CNAME, TXT, or MX record with Host/Machine IP picker, zone conflict checks, and live HCL preview.'),
+        h('div', { class: 'sub bp-card-desc' }, 'A, AAAA, CNAME, TXT, or MX record with Host/Machine IP picker.'),
         h('div', { class: 'toolbar' }, cfDeployBtn)),
       h('div', { class: 'bp-card' },
         h('div', { class: 'bp-card-head' },
           h('span', { class: 'bp-card-title' }, 'AWS EC2 Instance'),
           h('span', { class: 'tag' }, 'AWS')),
-        h('div', { class: 'sub bp-card-desc' }, 'Guided EC2 VM with VPC/Subnet/AMI discovery, Security Group rules, cost guardrails, and automatic Host enrollment.'),
+        h('div', { class: 'sub bp-card-desc' }, 'EC2 VM with VPC/AMI discovery, security rules, and Host enrollment.'),
         h('div', { class: 'toolbar' }, awsDeployBtn))),
-    sectionHead('Custom Blueprints (Mini Foundry)', 'Constrained organization templates with locked fields and size caps.'),
+    sectionHead('Custom Blueprints', 'Constrained organization templates.'),
     customSection,
   ].filter(Boolean));
 }
@@ -548,7 +553,7 @@ async function renderTopologySubTab(container) {
   }
   const nodes = r.data.nodes || [];
   container.replaceChildren(
-    pageHead('Topology', 'Read-only map from Proxmox targets and nodes to machines, groups, and applied Ansible roles.'),
+    pageHead('Topology', 'Proxmox targets, nodes, machines, groups, and applied roles.'),
     provisionSubTabs('topology'),
     renderTopologyTree(nodes));
 }
@@ -624,7 +629,7 @@ async function renderStacksSubTab(container) {
       })));
 
   container.replaceChildren(...[
-    pageHead('Custom Terraform Stacks', 'Raw HCL workspaces completely isolated from Blueprint-managed Machines state.', newBtn),
+    pageHead('Custom Terraform Stacks', 'Isolated raw HCL workspaces for Proxmox, Cloudflare, and AWS.', newBtn),
     provisionSubTabs('stacks'),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     body,

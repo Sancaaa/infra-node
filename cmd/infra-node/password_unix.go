@@ -33,7 +33,7 @@ func hideInput() (restore func(), err error) {
 		return nil, err
 	}
 	return func() {
-		back := exec.Command("stty", state)
+		back := exec.Command("stty", state) // #nosec G204 -- state comes only from stty -g above
 		back.Stdin = os.Stdin
 		_ = back.Run() // nothing more can be done if it fails
 	}, nil

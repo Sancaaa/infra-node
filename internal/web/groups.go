@@ -269,15 +269,6 @@ type varsBody struct {
 	Vars []varEntryReq `json:"vars"`
 }
 
-// toAnsibleVars is for plain variable checks and export.
-func toAnsibleVars(vars []store.Var) []ansible.Var {
-	out := make([]ansible.Var, len(vars))
-	for i, v := range vars {
-		out[i] = ansible.Var{Key: v.Key, Value: v.Value}
-	}
-	return out
-}
-
 func splitVaultVars(vv []store.VaultVar) ([]ansible.Var, map[string]string) {
 	var plain []ansible.Var
 	enc := map[string]string{}

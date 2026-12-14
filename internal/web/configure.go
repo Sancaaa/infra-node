@@ -163,7 +163,11 @@ func (s *Server) execute(w http.ResponseWriter, r *http.Request, me store.User, 
 	}
 	unlock, err := s.lockMgr.Acquire(r.Context(), "ansible."+ts.ActionPrefix+"."+mode, ts.Label, me.Username, hostIDs)
 	if err != nil {
-		writeError(w, http.StatusConflict, "Run was cancelled while waiting for target host locks.")
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "Run was cancelled while waiting for target host locks.")
+		} else {
+			writeError(w, http.StatusConflict, "Run was cancelled while waiting for target host locks.")
+		}
 		return
 	}
 	defer unlock()
@@ -611,4 +615,3 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-

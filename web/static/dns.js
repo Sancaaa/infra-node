@@ -208,7 +208,7 @@ async function renderDNSSubTab(container) {
       if (dnsFilterType !== 'all' && rec.type !== dnsFilterType) return false;
       return true;
     });
-    tbody.replaceChildren(
+    setContent(tbody,
       visible.length
         ? visible.map((rec) => {
           const st = DNS_RECORD_STATUS[rec.status] || DNS_RECORD_STATUS.active;
@@ -286,14 +286,19 @@ async function renderDNSSubTab(container) {
 
   let body;
   if (!configured && records.length === 0) {
+    const hasMissingSecret = targets.length > 0;
     body = h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No Cloudflare target configured yet'),
-      h('div', {}, isAdmin() ? 'Add a Cloudflare target under Targets / Providers and run Test / Refresh discovery to see your zones.' : 'An admin has to configure a Cloudflare target first.'),
-      isAdmin() ? h('a', { class: 'btn btn-primary', href: '#/machines?tab=targets' }, 'Go to Targets / Providers') : null);
+      h('div', { class: 'name' }, hasMissingSecret ? 'Cloudflare credentials incomplete' : 'No Cloudflare target configured'),
+      h('div', {}, isAdmin()
+        ? (hasMissingSecret
+          ? 'Add the missing API token secret under Providers to manage DNS records.'
+          : 'Add a Cloudflare target under Providers to manage DNS records.')
+        : 'An admin needs to configure Cloudflare credentials first.'),
+      isAdmin() ? h('a', { class: 'btn btn-primary', href: '#/machines?tab=targets' }, 'Open Providers') : null);
   } else if (records.length === 0) {
     body = h('div', { class: 'empty' },
-      h('div', { class: 'name' }, 'No guided DNS records yet'),
-      h('div', {}, isAdmin() ? 'Create a DNS record with Host/Machine IP picking and live HCL preview, or adopt an existing Cloudflare record.' : 'Cloudflare DNS records managed by an admin show up here.'),
+      h('div', { class: 'name' }, 'No DNS records yet'),
+      h('div', {}, isAdmin() ? 'Create a DNS record or adopt an existing Cloudflare record.' : 'Managed DNS records appear here.'),
       createBtn);
   } else {
     renderRows();
@@ -303,7 +308,7 @@ async function renderDNSSubTab(container) {
   }
 
   container.replaceChildren(...[
-    pageHead('Cloudflare DNS', 'Guided DNS records managed via Terraform in isolated Cloudflare workspaces.', driftBtn, reviewBtn, createBtn, moreMenu),
+    pageHead('Cloudflare DNS', 'Managed DNS records in isolated Cloudflare workspaces.', driftBtn, reviewBtn, createBtn, moreMenu),
     provisionSubTabs('dns'),
     terraform && !terraform.installed ? notice(terraform.hint) : null,
     driftBox,

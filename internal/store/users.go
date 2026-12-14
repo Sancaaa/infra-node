@@ -166,7 +166,7 @@ func ListUsers(db *sql.DB) ([]User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	users := []User{}
 	for rows.Next() {
@@ -344,7 +344,7 @@ func ResetTOTP(db *sql.DB, userID int64) error {
 	if err != nil {
 		return fmt.Errorf("begin totp reset: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.Exec(
 		`UPDATE users SET totp_secret = '', totp_enabled = 0, totp_last_step = 0 WHERE id = ?`,
@@ -393,7 +393,7 @@ func ListUserGroupRoles(db *sql.DB, userID int64) ([]UserGroupRole, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list user group roles: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []UserGroupRole{}
 	for rows.Next() {
 		var r UserGroupRole
@@ -414,7 +414,7 @@ func AllUserGroupRoles(db *sql.DB) (map[int64][]UserGroupRole, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list all user group roles: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := map[int64][]UserGroupRole{}
 	for rows.Next() {
 		var r UserGroupRole
@@ -452,7 +452,7 @@ func SetUserGroupRoles(db *sql.DB, userID int64, roles []UserGroupRole) error {
 	if err != nil {
 		return fmt.Errorf("begin user group roles: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.Exec(`DELETE FROM user_group_roles WHERE user_id = ?`, userID); err != nil {
 		return fmt.Errorf("clear user group roles: %w", err)

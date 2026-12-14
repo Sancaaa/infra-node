@@ -28,7 +28,7 @@ type InheritedVar struct {
 	Key        string `json:"key"`
 	Value      string `json:"value"`
 	IsSecret   bool   `json:"is_secret,omitempty"`
-	Source     string `json:"source"`               // "global" or "group:<name>"
+	Source     string `json:"source"`                // "global" or "group:<name>"
 	SourceName string `json:"source_name,omitempty"` // "Global" or group name
 	Overridden bool   `json:"overridden,omitempty"`
 }
@@ -272,28 +272,28 @@ func HostInheritedVars(db *sql.DB, hostID int64) ([]InheritedVar, error) {
 		}
 	}
 
-	rows, err := db.Query(`SELECT g.id, g.name FROM group_hosts gh JOIN groups g ON g.id = gh.group_id WHERE gh.host_id = ? ORDER BY g.name`, hostID)
-	if err != nil {
-		return nil, fmt.Errorf("list host groups: %w", err)
-	}
 	type gInfo struct {
 		id   int64
 		name string
 	}
 	var groups []gInfo
-	for rows.Next() {
-		var gi gInfo
-		if err := rows.Scan(&gi.id, &gi.name); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan host group: %w", err)
+	if err := func() error {
+		rows, err := db.Query(`SELECT g.id, g.name FROM group_hosts gh JOIN groups g ON g.id = gh.group_id WHERE gh.host_id = ? ORDER BY g.name`, hostID)
+		if err != nil {
+			return fmt.Errorf("list host groups: %w", err)
 		}
-		groups = append(groups, gi)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+		defer rows.Close()
+		for rows.Next() {
+			var gi gInfo
+			if err := rows.Scan(&gi.id, &gi.name); err != nil {
+				return fmt.Errorf("scan host group: %w", err)
+			}
+			groups = append(groups, gi)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return nil, err
 	}
-	rows.Close()
 
 	for _, gi := range groups {
 		gvars, err := GroupVaultVars(db, gi.id)

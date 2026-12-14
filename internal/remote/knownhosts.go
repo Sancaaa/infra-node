@@ -30,7 +30,7 @@ type KnownHosts struct {
 
 func newKnownHosts(path string) (*KnownHosts, error) {
 	// Created empty if missing: the library refuses a file that does not exist.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- known_hosts path controlled under dataDir/keys
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -227,7 +227,10 @@ func (k *KnownHosts) forgetLocked(hostport string) error {
 	}
 	defer os.Remove(tmp.Name())
 	for _, line := range kept {
-		fmt.Fprintln(tmp, line)
+		if _, err := fmt.Fprintln(tmp, line); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("write the host keys: %w", err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("write the host keys: %w", err)

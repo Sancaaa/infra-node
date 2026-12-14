@@ -146,7 +146,8 @@ func (r *Remote) Reboot(t Target) error {
 	return r.withConn(t, func(c *conn) error {
 		out, err := c.runRaw(asRoot(t.User, "systemctl reboot"), "")
 		if err != nil {
-			return nil // the host went away under the command
+			//nolint:nilerr // SSH connection drops immediately when the host starts rebooting
+			return nil
 		}
 		if out.exit != 0 {
 			return errors.New("The host refused to reboot: " + firstLine(out.stderr))

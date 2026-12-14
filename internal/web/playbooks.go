@@ -418,7 +418,7 @@ func (s *Server) exportPlaybook(w http.ResponseWriter, r *http.Request, me store
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ansible-%s.zip"`, name))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(archive)
+	_, _ = w.Write(archive) // #nosec G705 -- zip archive binary download with Content-Type: application/zip
 }
 
 func (s *Server) exportAnsibleBundle(w http.ResponseWriter, r *http.Request, me store.User) {
@@ -442,7 +442,7 @@ func (s *Server) exportAnsibleBundle(w http.ResponseWriter, r *http.Request, me 
 	w.Header().Set("Content-Disposition", `attachment; filename="infra-node-ansible.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(archive)
+	_, _ = w.Write(archive) // #nosec G705 -- zip archive binary download with Content-Type: application/zip
 }
 
 func (s *Server) buildAnsibleExportInput(bundleName string, playbooks map[string]string, includeRoles bool) (ansible.ExportInput, error) {

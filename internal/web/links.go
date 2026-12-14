@@ -92,7 +92,7 @@ func (s *Server) saveLinks(w http.ResponseWriter, r *http.Request, me store.User
 		serverError(w, "save the dashboard links", err)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	for _, key := range otherDashboards {
 		if clean[key] == "" {
 			_, err = tx.Exec(`DELETE FROM settings WHERE key = ?`, key)

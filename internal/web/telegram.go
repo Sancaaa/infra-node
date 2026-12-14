@@ -26,15 +26,15 @@ const (
 )
 
 type telegramAlert struct {
-	Key       string // optional deduplication key
-	Severity  string // "critical", "warn", "info"
-	Resolved  bool
-	Title     string
-	Detail    string
-	LinkHash  string // e.g. "#/hosts" or "#/"
-	HostIDs   []int64
-	GroupID   int64
-	Machines  []store.Machine
+	Key      string // optional deduplication key
+	Severity string // "critical", "warn", "info"
+	Resolved bool
+	Title    string
+	Detail   string
+	LinkHash string // e.g. "#/hosts" or "#/"
+	HostIDs  []int64
+	GroupID  int64
+	Machines []store.Machine
 }
 
 // telegramHub manages outbound-only Telegram Bot API polling (/start <code>)
@@ -65,7 +65,7 @@ func newTelegramHub(s *Server, dataDir string) *telegramHub {
 		wake:        make(chan struct{}, 1),
 	}
 	if dataDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(dataDir, filepath.FromSlash(telegramTokenRelPath))); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(dataDir, filepath.FromSlash(telegramTokenRelPath))); err == nil { // #nosec G304 -- fixed telegramTokenRelPath inside controlled dataDir
 			t.token = strings.TrimSpace(string(raw))
 		}
 	}

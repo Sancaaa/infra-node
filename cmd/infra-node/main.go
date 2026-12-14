@@ -82,7 +82,9 @@ func serve(args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ExitOnError)
 	dataDir := flags.String("data", defaultData, "the folder for the database, keys and secrets")
 	listen := flags.String("listen", defaultListen, "address to listen on, as ip:port")
-	flags.Parse(args) // ExitOnError: a bad flag prints the usage and stops
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 
 	loopback, err := checkListen(*listen)
 	if err != nil {

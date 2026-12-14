@@ -87,7 +87,7 @@ func (s *Server) saveR2Settings(w http.ResponseWriter, r *http.Request, me store
 	recip := strings.TrimSpace(req.BackupAgeRecipient)
 	if recip != "" {
 		normalized := strings.ReplaceAll(recip, ",", "\n")
-		if _, err := age.ParseRecipients(strings.NewReader(normalized)); err != nil {
+		if _, err := age.ParseRecipients(strings.NewReader(normalized)); err != nil { //nolint:staticcheck // accept both X25519 (age1) and post-quantum (age1pq1) recipients
 			writeError(w, http.StatusBadRequest, "Invalid age public recipient (expected age1...): "+err.Error())
 			return
 		}

@@ -140,7 +140,7 @@ func BackupPath(dir, id string) (string, error) {
 // keeping at most MaxStateBackups (30) snapshots. Does nothing if no state
 // exists yet.
 func BackupState(dir string, now time.Time) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	data, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate")) // #nosec G304 -- fixed state filename inside managed workspace dir
 	if errors.Is(err, fs.ErrNotExist) || len(data) == 0 {
 		return "", nil
 	}
@@ -218,7 +218,7 @@ func RestoreBackup(dir, id string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- id validated via backupIDRe in BackupPath
 	if errors.Is(err, fs.ErrNotExist) {
 		return fs.ErrNotExist
 	}

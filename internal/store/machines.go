@@ -58,13 +58,13 @@ type MachineExtra struct {
 	MountPoints        []LXCMountPoint `json:"mount_points,omitempty"`
 	HasInitialPassword bool            `json:"has_initial_password,omitempty"`
 	ConfigPending      bool            `json:"config_pending,omitempty"`
-	VMSource           string          `json:"vm_source,omitempty"`       // "clone" | "cloud_image"
-	TemplateVMID       int             `json:"template_vm_id,omitempty"`  // source VM template ID when vm_source == "clone"
-	CloudImage         string          `json:"cloud_image,omitempty"`     // volid when vm_source == "cloud_image"
-	SSHUser            string          `json:"ssh_user,omitempty"`        // cloud-init SSH user (e.g. ubuntu, debian)
-	VLANID             int             `json:"vlan_id,omitempty"`         // optional VLAN tag (1-4094)
-	DiskInterface      string          `json:"disk_interface,omitempty"`  // e.g. scsi0, virtio0
-	DNSServers         []string        `json:"dns_servers,omitempty"`     // optional DNS servers
+	VMSource           string          `json:"vm_source,omitempty"`      // "clone" | "cloud_image"
+	TemplateVMID       int             `json:"template_vm_id,omitempty"` // source VM template ID when vm_source == "clone"
+	CloudImage         string          `json:"cloud_image,omitempty"`    // volid when vm_source == "cloud_image"
+	SSHUser            string          `json:"ssh_user,omitempty"`       // cloud-init SSH user (e.g. ubuntu, debian)
+	VLANID             int             `json:"vlan_id,omitempty"`        // optional VLAN tag (1-4094)
+	DiskInterface      string          `json:"disk_interface,omitempty"` // e.g. scsi0, virtio0
+	DNSServers         []string        `json:"dns_servers,omitempty"`    // optional DNS servers
 	ExtraDisks         []ExtraDisk     `json:"extra_disks,omitempty"`
 	ExtraNICs          []ExtraNIC      `json:"extra_nics,omitempty"`
 	AgentEnabled       *bool           `json:"agent_enabled,omitempty"`

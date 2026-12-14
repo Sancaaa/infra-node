@@ -19,13 +19,13 @@ import (
 // are configured by admins in the settings table.
 
 const (
-	settingGuardrailMaxCores  = "guardrail.max_cores"
-	settingGuardrailMaxMem    = "guardrail.max_memory_mb"
-	settingGuardrailMaxDisk   = "guardrail.max_disk_gb"
-	settingGuardrailPortPol   = "guardrail.public_port_policy"
-	guardrailStatusPass       = "pass"
-	guardrailStatusWarning    = "warning"
-	guardrailStatusBlocked    = "blocked"
+	settingGuardrailMaxCores = "guardrail.max_cores"
+	settingGuardrailMaxMem   = "guardrail.max_memory_mb"
+	settingGuardrailMaxDisk  = "guardrail.max_disk_gb"
+	settingGuardrailPortPol  = "guardrail.public_port_policy"
+	guardrailStatusPass      = "pass"
+	guardrailStatusWarning   = "warning"
+	guardrailStatusBlocked   = "blocked"
 )
 
 type GuardrailPolicy struct {

@@ -19,9 +19,9 @@ const (
 )
 
 var (
-	cfAccountIDRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	awsRegionRe     = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
-	awsAccessKeyRe  = regexp.MustCompile(`^[A-Z0-9]{16,128}$`)
+	cfAccountIDRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	awsRegionRe    = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+	awsAccessKeyRe = regexp.MustCompile(`^[A-Z0-9]{16,128}$`)
 )
 
 // CheckProviderKind validates a stack provider kind (defaulting empty to proxmox).
@@ -83,7 +83,7 @@ func SaveCloudflareSecret(path, token string) error {
 }
 
 func LoadCloudflareSecret(path string) (string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- path built from controlled dataDir/secrets
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -157,7 +157,7 @@ func AWSSecretPath(dataDir string, targetID int64) string {
 }
 
 func SaveAWSSecrets(path string, creds AWSCredentials) error {
-	raw, err := json.MarshalIndent(creds, "", "  ")
+	raw, err := json.MarshalIndent(creds, "", "  ") // #nosec G117 -- intentionally serializes write-only STS credentials to mode-0600 file
 	if err != nil {
 		return fmt.Errorf("encode AWS credentials: %w", err)
 	}
@@ -165,7 +165,7 @@ func SaveAWSSecrets(path string, creds AWSCredentials) error {
 }
 
 func LoadAWSSecrets(path string) (AWSCredentials, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- path built from controlled dataDir/secrets
 	if errors.Is(err, fs.ErrNotExist) {
 		return AWSCredentials{}, nil
 	}

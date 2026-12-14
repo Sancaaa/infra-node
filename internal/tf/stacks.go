@@ -167,7 +167,7 @@ func WriteStackForProvider(dir string, in StackRenderInput) error {
 func ReadStackFiles(dir string) ([][2]string, error) {
 	var out [][2]string
 	for _, name := range stackManagedFiles {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- name is from fixed stackManagedFiles allowlist
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -214,6 +214,7 @@ type stackASTWalker struct {
 
 func (w *stackASTWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
 	if w.err != nil {
+		//nolint:nilerr // first AST violation already stored in w.err
 		return nil
 	}
 	switch n := node.(type) {
@@ -370,7 +371,7 @@ func ParseValidateJSON(data []byte) (bool, []string) {
 // CountStateFileResources inspects <dir>/terraform.tfstate directly to count
 // managed resources without spawning a terraform subprocess.
 func CountStateFileResources(dir string) int {
-	raw, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	raw, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate")) // #nosec G304 -- fixed state filename inside managed workspace dir
 	if err != nil || len(raw) == 0 {
 		return 0
 	}

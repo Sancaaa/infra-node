@@ -58,7 +58,7 @@ func Open(dataDir string) (*Remote, error) {
 
 	// A copy next to the private key, for people who want to look at it or copy
 	// it by hand. The dashboard itself always uses the key it has in memory.
-	if err := os.WriteFile(filepath.Join(dir, "id_ed25519.pub"), []byte(line+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "id_ed25519.pub"), []byte(line+"\n"), 0o644); err != nil { // #nosec G306 -- SSH public key is non-secret and readable at 0644
 		return nil, fmt.Errorf("write the public key: %w", err)
 	}
 
@@ -89,7 +89,7 @@ func (r *Remote) KnownHostsPath() string { return r.known.path }
 // is none. It never overwrites a key that exists, even one it cannot read: that
 // would lock the dashboard out of every host.
 func loadOrCreateKey(path string) (ssh.Signer, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- keyPath controlled under dataDir/keys
 	if err == nil {
 		signer, err := ssh.ParsePrivateKey(data)
 		if err != nil {

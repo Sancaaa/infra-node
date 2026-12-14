@@ -16,19 +16,19 @@ import (
 // profile drift, Proxmox drift, pending updates/reboots, the scheduler, recent
 // runs and one "Next step" card. It makes no network calls of its own.
 type overviewAnswer struct {
-	Hosts             int              `json:"hosts"`
-	Online            int              `json:"online"`
-	WithFailed        int              `json:"with_failed_services"`
-	WithUpdates       int              `json:"with_updates"`
-	NeedReboot        int              `json:"need_reboot"`
-	ConfigFailed      int              `json:"config_failed"`
-	ConfigWaiting     int              `json:"config_waiting"`
-	ConfigDrifted     int              `json:"config_drifted"`
-	Machines          int              `json:"machines"`
-	MachinesPending   int              `json:"machines_pending"`
-	MachinesDrifted   int              `json:"machines_drifted"`
-	ProxmoxConfigured bool             `json:"proxmox_configured"`
-	Attention         []attention      `json:"attention"`
+	Hosts             int                 `json:"hosts"`
+	Online            int                 `json:"online"`
+	WithFailed        int                 `json:"with_failed_services"`
+	WithUpdates       int                 `json:"with_updates"`
+	NeedReboot        int                 `json:"need_reboot"`
+	ConfigFailed      int                 `json:"config_failed"`
+	ConfigWaiting     int                 `json:"config_waiting"`
+	ConfigDrifted     int                 `json:"config_drifted"`
+	Machines          int                 `json:"machines"`
+	MachinesPending   int                 `json:"machines_pending"`
+	MachinesDrifted   int                 `json:"machines_drifted"`
+	ProxmoxConfigured bool                `json:"proxmox_configured"`
+	Attention         []attention         `json:"attention"`
 	ProfileDrift      []hostDrift         `json:"profile_drift"`
 	MachineDrift      []tf.DriftDetail    `json:"machine_drift"`
 	Snoozes           []store.DriftSnooze `json:"snoozes"`

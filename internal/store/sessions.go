@@ -129,7 +129,7 @@ func ListSessions(db *sql.DB, userID int64, now time.Time) ([]Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	sessions := []Session{}
 	for rows.Next() {

@@ -79,7 +79,7 @@ func EnsureVaultPassword(path string) error {
 		return fmt.Errorf("make a vault password: %w", err)
 	}
 	// O_EXCL: if two starts race, one wins and the other keeps what it finds.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- vault password path derived from controlled dataDir
 	if errors.Is(err, fs.ErrExist) {
 		return nil
 	}

@@ -78,27 +78,27 @@ func CreateGroupWithMeta(db *sql.DB, name, environment, notes string, now time.T
 
 // ListGroups returns every group with the ids of its hosts, by name.
 func ListGroups(db *sql.DB) ([]Group, error) {
-	rows, err := db.Query(`SELECT id, name, environment, notes, created_at FROM groups ORDER BY name`)
-	if err != nil {
-		return nil, fmt.Errorf("list groups: %w", err)
-	}
 	groups := []Group{}
 	byID := map[int64]int{}
-	for rows.Next() {
-		var g Group
-		if err := rows.Scan(&g.ID, &g.Name, &g.Environment, &g.Notes, &g.CreatedAt); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read a group: %w", err)
+	if err := func() error {
+		rows, err := db.Query(`SELECT id, name, environment, notes, created_at FROM groups ORDER BY name`)
+		if err != nil {
+			return fmt.Errorf("list groups: %w", err)
 		}
-		g.HostIDs = []int64{}
-		byID[g.ID] = len(groups)
-		groups = append(groups, g)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+		defer rows.Close()
+		for rows.Next() {
+			var g Group
+			if err := rows.Scan(&g.ID, &g.Name, &g.Environment, &g.Notes, &g.CreatedAt); err != nil {
+				return fmt.Errorf("read a group: %w", err)
+			}
+			g.HostIDs = []int64{}
+			byID[g.ID] = len(groups)
+			groups = append(groups, g)
+		}
+		return rows.Err()
+	}(); err != nil {
 		return nil, err
 	}
-	rows.Close()
 
 	members, err := db.Query(`SELECT group_id, host_id FROM group_hosts ORDER BY host_id`)
 	if err != nil {

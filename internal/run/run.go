@@ -145,7 +145,7 @@ func (c Command) exec(ctx context.Context) *exec.Cmd {
 	for i, a := range c.args {
 		argv[i] = a.value
 	}
-	cmd := exec.CommandContext(ctx, c.Name, argv...)
+	cmd := exec.CommandContext(ctx, c.Name, argv...) // #nosec G204 -- Command executes pre-validated fixed binaries without a shell
 	cmd.Dir = c.Dir
 	cmd.Env = append(os.Environ(), c.Env...)
 	if c.Stdin != "" {

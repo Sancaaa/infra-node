@@ -560,7 +560,7 @@ func WriteDNS(dir string, files map[string]string) error {
 func ReadDNS(dir string) ([][2]string, error) {
 	var out [][2]string
 	for _, name := range dnsManagedFiles {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- name is from fixed dnsManagedFiles allowlist
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

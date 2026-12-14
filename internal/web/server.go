@@ -110,17 +110,17 @@ type rebootTiming struct {
 
 func NewServer(db *sql.DB, rem *remote.Remote) *Server {
 	s := &Server{
-		started:    time.Now(),
-		db:         db,
-		remote:     rem,
-		loginLimit: newLoginLimiter(),
-		clock:      time.Now,
-		checks:     make(chan struct{}, 4),
-		anon:       &eventCap{now: time.Now},
-		rebooting:  map[int64]bool{},
-		reboot:     rebootTiming{settle: 10 * time.Second, poll: 5 * time.Second, timeout: 10 * time.Minute},
-		ansible:    ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
-		lockMgr:    NewTargetLockManager(0),
+		started:        time.Now(),
+		db:             db,
+		remote:         rem,
+		loginLimit:     newLoginLimiter(),
+		clock:          time.Now,
+		checks:         make(chan struct{}, 4),
+		anon:           &eventCap{now: time.Now},
+		rebooting:      map[int64]bool{},
+		reboot:         rebootTiming{settle: 10 * time.Second, poll: 5 * time.Second, timeout: 10 * time.Minute},
+		ansible:        ansible.NewRunner(filepath.Join(rem.DataDir(), "ansible")),
+		lockMgr:        NewTargetLockManager(0),
 		tf:             tf.NewRunner(filepath.Join(rem.DataDir(), "terraform"), tf.SecretPath(rem.DataDir())),
 		targetRuntimes: map[int64]*targetRuntime{},
 		dnsRuntimes:    map[int64]*targetRuntime{},
@@ -156,7 +156,7 @@ type handler func(w http.ResponseWriter, r *http.Request, me store.User)
 // route is one line of the API. The table in routes() is the whole API, so a
 // route cannot be added without saying who may use it, and a test can walk it.
 type route struct {
-	pattern string
+	pattern    string
 	action     Action
 	tokenScope string // non-empty allows Bearer API tokens with this scope; empty forbids token auth
 	public     bool   // only login: no session needed

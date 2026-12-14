@@ -269,7 +269,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plan" {
 		for _, a := range os.Args[2:] {
 			if strings.HasPrefix(a, "-out=") {
-				_ = os.WriteFile(strings.TrimPrefix(a, "-out="), []byte(` + "`{\"resource_changes\":[{\"address\":\"proxmox_virtual_environment_container.machine[\\\"web-1\\\"]\",\"change\":{\"actions\":[\"update\"]}}],\"resource_drift\":[]}`" + `), 0o600)
+				_ = os.WriteFile(strings.TrimPrefix(a, "-out="), []byte(`+"`{\"resource_changes\":[{\"address\":\"proxmox_virtual_environment_container.machine[\\\"web-1\\\"]\",\"change\":{\"actions\":[\"update\"]}}],\"resource_drift\":[]}`"+`), 0o600)
 			}
 		}
 		return

@@ -969,3 +969,144 @@ details.builder-advanced > summary {
   color: var(--text-muted);
 }
 .notes-inline { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+
+/* UI/UX Revision: Flush sticky topbar, responsive drawer (<=900px), grouped sidebar,
+   sub-tabs, badge wrapping, scrollable dialog body, and compact environment notices. */
+.sidebar { overflow: hidden; }
+.nav { overflow-y: auto; }
+.nav-label { padding: 12px 10px 4px; font-size: 11px; }
+.nav-label:first-child { padding-top: 6px; }
+.sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(0, 0, 0, 0.45);
+}
+.nav-toggle { display: none; }
+
+.main { padding: 0 40px 88px; }
+.logged-out .main { padding: 32px 40px 96px; }
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  margin: 0 -40px 24px;
+  padding: 10px 40px;
+}
+.topbar-inner { justify-content: space-between; width: 100%; }
+.topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-left: auto; }
+
+@media (min-width: 901px) and (max-width: 1024px) {
+  .app { flex-direction: row; }
+  .sidebar {
+    position: sticky;
+    width: 224px;
+    height: 100vh;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+  }
+  .nav { flex-direction: column; flex-wrap: nowrap; overflow-y: auto; padding-bottom: 8px; }
+  .nav-label { display: block; }
+  .main { padding: 0 24px 72px; }
+  .logged-out .main { padding: 24px; }
+  .topbar { margin: 0 -24px 20px; padding: 10px 24px; }
+  .menu.user-menu { top: auto; bottom: 100%; margin: 0 0 4px; }
+}
+
+@media (max-width: 900px) {
+  .app { flex-direction: column; }
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 45;
+    width: 256px;
+    height: 100vh;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+    transform: translateX(-100%);
+    transition: transform 0.18s ease;
+  }
+  body.nav-open .sidebar {
+    transform: translateX(0);
+    box-shadow: var(--shadow-pop);
+  }
+  body.nav-open .sidebar-backdrop { display: block; }
+  .nav { flex-direction: column; flex-wrap: nowrap; overflow-y: auto; padding-bottom: 8px; }
+  .nav-label { display: block; }
+  .nav-toggle { display: inline-flex; }
+  .menu.user-menu { top: auto; bottom: 100%; margin: 0 0 4px; }
+  .main { padding: 0 16px 72px; }
+  .logged-out .main { padding: 24px 16px; }
+  .topbar { margin: 0 -16px 16px; padding: 10px 16px; }
+}
+
+/* Segmented sub-tabs for Proxmox / Cloud & DNS / Settings */
+.sub-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  margin: 16px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-app);
+}
+.sub-tabs .btn-small {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+.sub-tabs .btn-small:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.sub-tabs .btn-small.active {
+  background: var(--bg);
+  border-color: var(--border-input);
+  color: var(--text);
+  box-shadow: var(--shadow-button);
+}
+
+/* Host table layout & badge wrapping */
+.host-cell-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.host-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.host-tags .tag { margin-right: 0; }
+.nowrap { white-space: nowrap; }
+
+/* Scrollable modal body so Close/Submit stay visible without offscreen scrolling */
+.dialog-scroll {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* Compact collapsible environment notices (e.g. missing ansible binary) */
+.notice.compact.env-notice {
+  margin: 12px 0;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.notice.compact.env-notice > summary {
+  font-weight: 500;
+}
+.notice.compact.env-notice .code-block {
+  margin: 8px 0 0;
+}
+
+.code-file .file { max-height: 360px; }
+.stat-label { white-space: nowrap; }
+.btn:disabled { opacity: 0.55; color: var(--text-muted); }

@@ -304,7 +304,7 @@ func (r *Remote) Forget(t Target) error {
 // the right advice. Other errors pass through unchanged.
 func wrapAuth(err, kind error) error {
 	if isAuthError(err) {
-		return fmt.Errorf("%w (%v)", kind, err)
+		return fmt.Errorf("%w (%w)", kind, err)
 	}
 	return err
 }

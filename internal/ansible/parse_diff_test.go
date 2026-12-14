@@ -96,11 +96,11 @@ func TestParsePlaybookReadsDiffsFailuresAndRoles(t *testing.T) {
 
 func TestFailureMessage(t *testing.T) {
 	cases := map[string]string{
-		`fatal: [web-1]: FAILED! => {"changed": false, "msg": "boom"}`:                    "boom",
+		`fatal: [web-1]: FAILED! => {"changed": false, "msg": "boom"}`:                      "boom",
 		`fatal: [web-1]: UNREACHABLE! => {"msg": "Failed to connect", "unreachable": true}`: "Failed to connect",
-		`fatal: [web-1]: FAILED! => {"changed": false}`:                                   "",
-		`fatal: [web-1]: FAILED! => not json`:                                             "",
-		`fatal: [web-1]: FAILED!`:                                                         "",
+		`fatal: [web-1]: FAILED! => {"changed": false}`:                                     "",
+		`fatal: [web-1]: FAILED! => not json`:                                               "",
+		`fatal: [web-1]: FAILED!`:                                                           "",
 	}
 	for line, want := range cases {
 		if got := failureMessage(line); got != want {

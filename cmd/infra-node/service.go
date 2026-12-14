@@ -34,7 +34,9 @@ func service(args []string) error {
 	case "install":
 		flags := flag.NewFlagSet("service install", flag.ExitOnError)
 		listen := flags.String("listen", defaultListen, "address the service listens on, as ip:port")
-		flags.Parse(args[1:])
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
 		return installService(*listen)
 	case "uninstall":
 		return uninstallService()
@@ -113,7 +115,7 @@ func installService(listen string) error {
 	if err := os.MkdirAll(serviceData, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", serviceData, err)
 	}
-	if err := os.Chmod(serviceData, 0o700); err != nil {
+	if err := os.Chmod(serviceData, 0o700); err != nil { // #nosec G302 -- 0700 directory requires owner execute bit
 		return fmt.Errorf("set %s to 0700: %w", serviceData, err)
 	}
 	if err := chownAll(serviceData, uid, gid); err != nil {
@@ -133,7 +135,7 @@ func installService(listen string) error {
 	}
 
 	fmt.Printf(">>> Unit %s\n", unitPath)
-	if err := os.WriteFile(unitPath, []byte(unitFile(binaryPath, listen)), 0o644); err != nil {
+	if err := os.WriteFile(unitPath, []byte(unitFile(binaryPath, listen)), 0o644); err != nil { // #nosec G306 -- systemd unit files must be world-readable (0644)
 		return fmt.Errorf("write %s: %w", unitPath, err)
 	}
 	if err := runCmd("systemctl", "daemon-reload"); err != nil {
@@ -226,7 +228,7 @@ func chownAll(root string, uid, gid int) error {
 		if err != nil {
 			return err
 		}
-		return os.Lchown(path, uid, gid)
+		return os.Lchown(path, uid, gid) // #nosec G122 -- Lchown sets ownership on root-owned service state dir without following symlinks
 	})
 }
 
@@ -243,14 +245,14 @@ func installBinary(src, dst string) error {
 		return nil
 	}
 
-	in, err := os.Open(src)
+	in, err := os.Open(src) // #nosec G304 -- src resolved via os.Executable + EvalSymlinks
 	if err != nil {
 		return fmt.Errorf("read %s: %w", src, err)
 	}
 	defer in.Close()
 
 	tmp := dst + ".new"
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755) // #nosec G302,G304 -- fixed binaryPath.new staging file with executable 0755 mode
 	if err != nil {
 		return fmt.Errorf("write %s: %w", tmp, err)
 	}
@@ -273,7 +275,7 @@ func installBinary(src, dst string) error {
 // runCmd runs a program with its arguments given one by one (never through a
 // shell) and shows its output.
 func runCmd(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+	cmd := exec.Command(name, args...) // #nosec G204 -- internal service installer invokes fixed binaries without shell
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

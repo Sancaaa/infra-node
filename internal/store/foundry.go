@@ -176,9 +176,9 @@ func DeleteCustomBlueprint(db *sql.DB, id int64) error {
 type GuardrailRule struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
-	Kind      string `json:"kind"`   // all | lxc | vm
-	Field     string `json:"field"`  // name | pool_id | storage | bridge | node | cores | memory_mb | disk_gb | swap_mb | vlan_id | tags | ip_mode | on_boot | nesting
-	Op        string `json:"op"`     // required | starts_with | equals | lte | in
+	Kind      string `json:"kind"`  // all | lxc | vm
+	Field     string `json:"field"` // name | pool_id | storage | bridge | node | cores | memory_mb | disk_gb | swap_mb | vlan_id | tags | ip_mode | on_boot | nesting
+	Op        string `json:"op"`    // required | starts_with | equals | lte | in
 	Value     string `json:"value"`
 	Action    string `json:"action"` // warn | block
 	Message   string `json:"message"`

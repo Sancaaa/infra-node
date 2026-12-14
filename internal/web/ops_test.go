@@ -191,7 +191,7 @@ func TestOperatorQuickActionsAndTheirHistory(t *testing.T) {
 		t.Errorf("logs: %s", rec.Body.String())
 	}
 
-	rec = a.do("POST", "/api/hosts/"+id+"/restart", operator, map[string]string{"unit": "nginx.service"})
+	rec = a.do("POST", "/api/hosts/"+id+"/restart", operator, map[string]string{"unit": "nginx.service", "confirm_target": "web-1"})
 	want(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"state":"active"`) || !strings.Contains(rec.Body.String(), `"exit":0`) {
 		t.Errorf("restart: %s", rec.Body.String())
@@ -270,7 +270,7 @@ func TestRebootWaitsUntilTheHostIsBack(t *testing.T) {
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{Stubs: map[string]string{"systemctl": accepting, "cut": cutStub("3")}})
 	id := a.addHost(admin, s, "web-1")
 
-	rec := a.do("POST", "/api/hosts/"+id+"/reboot", operator, nil)
+	rec := a.do("POST", "/api/hosts/"+id+"/reboot", operator, map[string]any{"confirm_target": "web-1"})
 	want(t, rec, http.StatusAccepted)
 	if !strings.Contains(rec.Body.String(), `"status":"rebooting"`) {
 		t.Errorf("the answer: %s", rec.Body.String())
@@ -284,7 +284,7 @@ func TestRebootWaitsUntilTheHostIsBack(t *testing.T) {
 	if !sent {
 		t.Errorf("the reboot was not sent: %q", callsOf(s))
 	}
-	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", operator, nil), http.StatusConflict) // it is already rebooting
+	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", operator, map[string]any{"confirm_target": "web-1"}), http.StatusConflict) // it is already rebooting
 
 	waitFor(t, "the watcher to finish", func() bool { return a.has("host.reboot.done", store.ResultOK) })
 	if h := a.host(id); h.Status != "online" {
@@ -308,7 +308,7 @@ func TestRebootThatNeverHappenedIsSaidSo(t *testing.T) {
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{Stubs: map[string]string{"systemctl": accepting, "cut": cutStub("129600")}})
 	id := a.addHost(admin, s, "web-1")
 
-	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", admin, nil), http.StatusAccepted)
+	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", admin, map[string]any{"confirm_target": "web-1"}), http.StatusAccepted)
 	waitFor(t, "the watcher to give up", func() bool { return a.has("host.reboot.done", store.ResultFailed) })
 	if h := a.host(id); h.Status != "online" {
 		t.Errorf("a host that kept running is %s", h.Status)
@@ -322,7 +322,7 @@ func TestRebootThatNeverComesBackIsOffline(t *testing.T) {
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{Stubs: map[string]string{"systemctl": "#!/bin/sh\nexit 0\n"}})
 	id := a.addHost(admin, s, "web-1")
 
-	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", admin, nil), http.StatusAccepted)
+	want(t, a.do("POST", "/api/hosts/"+id+"/reboot", admin, map[string]any{"confirm_target": "web-1"}), http.StatusAccepted)
 	s.Close() // it went down and stayed down
 	waitFor(t, "the watcher to give up", func() bool { return a.has("host.reboot.done", store.ResultFailed) })
 	if h := a.host(id); h.Status != "offline" {
@@ -347,9 +347,9 @@ func TestHasRebooted(t *testing.T) {
 		uptime, since time.Duration
 		want          bool
 	}{
-		{3 * time.Second, 40 * time.Second, true},         // up for 3 s, asked 40 s ago
-		{50 * time.Second, 40 * time.Second, true},        // within the margin
-		{2 * time.Hour, 20 * time.Second, false},          // still the old boot
+		{3 * time.Second, 40 * time.Second, true},  // up for 3 s, asked 40 s ago
+		{50 * time.Second, 40 * time.Second, true}, // within the margin
+		{2 * time.Hour, 20 * time.Second, false},   // still the old boot
 		{36 * time.Hour, 10 * time.Minute, false},
 		{0, 0, true},
 	}
@@ -373,7 +373,7 @@ func TestAdminRunsACommandAndItIsWrittenInFull(t *testing.T) {
 		t.Error("an operator's refused command was run or written as run")
 	}
 
-	rec := a.do("POST", path, admin, map[string]any{"command": "echo hello; echo oops >&2; exit 3", "timeout": 10})
+	rec := a.do("POST", path, admin, map[string]any{"command": "echo hello; echo oops >&2; exit 3", "timeout": 10, "confirm_target": "web-1"})
 	want(t, rec, http.StatusOK)
 	var out struct {
 		Stdout   string `json:"stdout"`
@@ -395,7 +395,7 @@ func TestAdminRunsACommandAndItIsWrittenInFull(t *testing.T) {
 	}
 
 	// As root, through sudo (the test server's stand-in): written as such.
-	want(t, a.do("POST", path, admin, map[string]any{"command": "echo root-ish", "root": true}), http.StatusOK)
+	want(t, a.do("POST", path, admin, map[string]any{"command": "echo root-ish", "root": true, "confirm_target": "web-1"}), http.StatusOK)
 	if !strings.Contains(a.eventsText(), "sudo $ echo root-ish") {
 		t.Errorf("a command run as root is not written as such:\n%s", a.eventsText())
 	}
@@ -419,7 +419,7 @@ func TestACommandThatRunsTooLongIsStopped(t *testing.T) {
 	s := remotetest.Start(t, t.TempDir(), remotetest.Options{})
 	id := a.addHost(admin, s, "web-1")
 
-	rec := a.do("POST", "/api/hosts/"+id+"/run", admin, map[string]any{"command": "sleep 2", "timeout": 1})
+	rec := a.do("POST", "/api/hosts/"+id+"/run", admin, map[string]any{"command": "sleep 2", "timeout": 1, "confirm_target": "web-1"})
 	want(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"timed_out":true`) {
 		t.Errorf("answer: %s", rec.Body.String())

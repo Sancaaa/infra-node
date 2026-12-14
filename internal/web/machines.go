@@ -624,7 +624,7 @@ type machineInputReq struct {
 	Template          string                `json:"template"`
 	IPMode            string                `json:"ip_mode"`
 	IPCIDR            string                `json:"ip_cidr"`
-	Gateway           string              `json:"gateway"`
+	Gateway           string                `json:"gateway"`
 	AutoConfigure     bool                  `json:"auto_configure"`
 	GroupIDs          []int64               `json:"group_ids"`
 	Extra             *store.MachineExtra   `json:"extra"`
@@ -1845,7 +1845,7 @@ func (s *Server) terraformPlan(w http.ResponseWriter, r *http.Request, me store.
 		"target_id": targetID, "target_name": targetName, "plan": plan, "plain_summary": summary, "changes": changes,
 		"guardrails": gr, "applicable": applicable, "commands": cmds,
 		"requires_confirm": plan.Summary.Destroy > 0 || plan.Summary.Replace > 0,
-		"snapshot_policy": snapPolicy, "has_inplace_updates": hasInplaceUpdates,
+		"snapshot_policy":  snapPolicy, "has_inplace_updates": hasInplaceUpdates,
 	})
 }
 

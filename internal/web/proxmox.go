@@ -903,13 +903,6 @@ func (s *Server) deleteProxmoxTarget(w http.ResponseWriter, r *http.Request, me 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func scrubSecret(text, secret string) string {
-	if secret != "" {
-		return strings.ReplaceAll(text, secret, "…")
-	}
-	return text
-}
-
 func scrubSecrets(text string, secrets []string) string {
 	for _, secret := range secrets {
 		if secret != "" {

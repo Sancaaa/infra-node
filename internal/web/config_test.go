@@ -422,7 +422,7 @@ func TestTheConfigurationStateOfAHostFollowsWhatWasApplied(t *testing.T) {
 		t.Errorf("after a preview: %s", st)
 	}
 
-	want(t, apply(map[string]any{"mode": "apply", "group_id": gid}), http.StatusOK)
+	want(t, apply(map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"}), http.StatusOK)
 	if st := a.configOf(operator); st["web-1"].State != configApplied || st["web-2"].State != configApplied {
 		t.Errorf("after an apply: %+v", st)
 	}
@@ -438,14 +438,14 @@ func TestTheConfigurationStateOfAHostFollowsWhatWasApplied(t *testing.T) {
 	if o := a.overview(operator); o.ConfigWaiting != 2 || !strings.Contains(strings.Join(o.Attention[0].Issues, " "), "template config changes waiting") {
 		t.Errorf("overview: %+v", o)
 	}
-	want(t, apply(map[string]any{"mode": "apply", "group_id": gid}), http.StatusOK)
+	want(t, apply(map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"}), http.StatusOK)
 	if st := a.configOf(operator)["web-1"].State; st != configApplied {
 		t.Errorf("after applying again: %s", st)
 	}
 
 	// One role alone does not make the whole host applied.
 	want(t, a.setGroupProfile(admin, group, role("base", nil), role("nginx", map[string]any{"nginx_domain": "third.example.com"})), http.StatusNoContent)
-	want(t, apply(map[string]any{"mode": "apply", "group_id": gid, "role": "base"}), http.StatusOK)
+	want(t, apply(map[string]any{"mode": "apply", "group_id": gid, "role": "base", "confirm_target": "web"}), http.StatusOK)
 	if st := a.configOf(operator)["web-1"].State; st != configWaiting {
 		t.Errorf("after applying base only: %s (nginx is still waiting)", st)
 	}
@@ -477,8 +477,8 @@ func TestPlanSaysWhoGetsWhatAndWhoIsLeftOut(t *testing.T) {
 			Name  string   `json:"name"`
 			Roles []string `json:"roles"`
 		} `json:"hosts"`
-		Skipped []struct{ Host, Reason string } `json:"skipped"`
-		Commands []struct{ Command string }     `json:"commands"`
+		Skipped  []struct{ Host, Reason string } `json:"skipped"`
+		Commands []struct{ Command string }      `json:"commands"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
 		t.Fatal(err)
@@ -567,7 +567,7 @@ func TestApplyStreamsALogRecordsTheRunAndChecksAgain(t *testing.T) {
 	want(t, a.setGroupProfile(admin, group, role("base", nil), role("nginx", nil)), http.StatusNoContent)
 	gid := mustID(t, group)
 
-	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid})
+	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"})
 	want(t, rec, http.StatusOK)
 	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
 		t.Errorf("content type %q", ct)
@@ -597,7 +597,7 @@ func TestApplyStreamsALogRecordsTheRunAndChecksAgain(t *testing.T) {
 	}
 
 	// Check again: a second run, and the verdict.
-	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "check_again", "group_id": gid})
+	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "check_again", "group_id": gid, "confirm_target": "web"})
 	want(t, rec, http.StatusOK)
 	answer, final = resultOf(t, rec)
 	if final != "done: ok" || answer.Idempotent == nil || !*answer.Idempotent || len(answer.ChangedAgain) != 0 {
@@ -609,8 +609,8 @@ func TestApplyStreamsALogRecordsTheRunAndChecksAgain(t *testing.T) {
 
 	// A role that is not idempotent is named.
 	want(t, a.setGroupProfile(admin, group, role("base", nil), role("docker", nil)), http.StatusNoContent)
-	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid}), http.StatusOK)
-	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "check_again", "group_id": gid})
+	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"}), http.StatusOK)
+	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "check_again", "group_id": gid, "confirm_target": "web"})
 	answer, _ = resultOf(t, rec)
 	if answer.Idempotent == nil || *answer.Idempotent || len(answer.ChangedAgain) == 0 || answer.ChangedAgain[0] != "Apply the docker role" {
 		t.Errorf("the task that changed again: %+v", answer)
@@ -633,7 +633,7 @@ func TestAFailedHostAndAnUnreachableOneAreSaidInSentences(t *testing.T) {
 	}
 	want(t, a.setGroupProfile(admin, group, role("nginx", nil)), http.StatusNoContent)
 
-	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": mustID(t, group)})
+	rec := a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "group_id": mustID(t, group), "confirm_target": "web"})
 	want(t, rec, http.StatusOK)
 	answer, final := resultOf(t, rec)
 	if final != "done: ok" {
@@ -687,7 +687,7 @@ func TestSSHHardeningIsNeverAppliedWhereItCouldLockTheDashboardOut(t *testing.T)
 	if !strings.Contains(rec.Body.String(), "SSH hardening was left out") || !strings.Contains(rec.Body.String(), "logs in to this host as root") || !strings.Contains(rec.Body.String(), "nothing is left to apply") {
 		t.Errorf("plan for a root host: %s", rec.Body.String())
 	}
-	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": rootHost.ID}), http.StatusConflict)
+	want(t, a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": rootHost.ID, "confirm_target": "rooty"}), http.StatusConflict)
 
 	// Only password login off: nothing locks out a host that uses a key, even as root.
 	want(t, a.do("POST", "/api/hosts/"+itoa(rootHost.ID)+"/profile", admin, map[string]any{"roles": []roleBody{role("ssh_hardening", map[string]any{"ssh_disable_root": false})}}), http.StatusNoContent)
@@ -702,7 +702,7 @@ func TestSSHHardeningIsNeverAppliedWhereItCouldLockTheDashboardOut(t *testing.T)
 	id := a.addHost(admin, s, "web-1")
 	want(t, a.do("POST", "/api/hosts/"+id+"/profile", admin, map[string]any{"roles": []roleBody{role("base", nil), role("ssh_hardening", nil)}}), http.StatusNoContent)
 
-	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": mustID(t, id)})
+	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": mustID(t, id), "confirm_target": "web-1"})
 	want(t, rec, http.StatusOK)
 	answer, _ := resultOf(t, rec)
 	if len(answer.Hosts) != 1 || !answer.Hosts[0].OK || len(answer.Hosts[0].Changed) != 2 {
@@ -717,7 +717,7 @@ func TestSSHHardeningIsNeverAppliedWhereItCouldLockTheDashboardOut(t *testing.T)
 		t.Fatal(err)
 	}
 	want(t, a.setHostProfileRole(admin, id, role("base", map[string]any{"base_timezone": "Asia/Makassar"}), role("ssh_hardening", nil)), http.StatusNoContent)
-	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": mustID(t, id)})
+	rec = a.do("POST", "/api/configure", operator, map[string]any{"mode": "apply", "host_id": mustID(t, id), "confirm_target": "web-1"})
 	want(t, rec, http.StatusOK)
 	answer, _ = resultOf(t, rec)
 	if len(answer.Hosts) != 1 || !strings.Contains(rec.Body.String(), "SSH hardening was left out") || !strings.Contains(rec.Body.String(), "could not log in with its key") {
@@ -746,7 +746,7 @@ func TestConfiguringNeedsAnsibleButEverythingElseDoesNot(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "apt install -y ansible") {
 		t.Errorf("preview: %s", rec.Body.String())
 	}
-	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid}), http.StatusServiceUnavailable)
+	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "apply", "group_id": gid, "confirm_target": "web"}), http.StatusServiceUnavailable)
 	// Looking at the plan, and at the files, does not need it.
 	want(t, a.do("POST", "/api/configure", admin, map[string]any{"mode": "plan", "group_id": gid}), http.StatusOK)
 	want(t, a.do("GET", "/api/code", admin, nil), http.StatusOK)
@@ -781,7 +781,7 @@ func TestNothingToConfigureIsSaidWithTheReasons(t *testing.T) {
 
 	rec := a.do("POST", "/api/configure", admin, map[string]any{"mode": "preview", "group_id": mustID(t, group)})
 	want(t, rec, http.StatusConflict)
-	if !strings.Contains(rec.Body.String(), "nothing to configure") || !strings.Contains(rec.Body.String(), "no profile") {
+	if !strings.Contains(rec.Body.String(), "nothing to configure") || !strings.Contains(rec.Body.String(), "template config") {
 		t.Errorf("answer: %s", rec.Body.String())
 	}
 }

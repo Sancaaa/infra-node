@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +18,10 @@ func TestStage18APITokensLifecycle(t *testing.T) {
 	}
 
 	// Rejects empty/invalid scopes and excessive TTL.
-	if _, _, err := CreateAPIToken(db, "bad-scope", []string{"admin:all"}, "ci-admin", now.Add(24*time.Hour), now); err != ErrBadTokenScope {
+	if _, _, err := CreateAPIToken(db, "bad-scope", []string{"admin:all"}, "ci-admin", now.Add(24*time.Hour), now); !errors.Is(err, ErrBadTokenScope) {
 		t.Fatalf("want ErrBadTokenScope, got %v", err)
 	}
-	if _, _, err := CreateAPIToken(db, "bad-ttl", []string{ScopeReadInventory}, "ci-admin", now.Add(-time.Hour), now); err != ErrBadTokenExpiry {
+	if _, _, err := CreateAPIToken(db, "bad-ttl", []string{ScopeReadInventory}, "ci-admin", now.Add(-time.Hour), now); !errors.Is(err, ErrBadTokenExpiry) {
 		t.Fatalf("want ErrBadTokenExpiry, got %v", err)
 	}
 
@@ -49,7 +50,7 @@ func TestStage18APITokensLifecycle(t *testing.T) {
 	}
 
 	// Expired token is rejected cleanly.
-	if _, _, err := AuthenticateAPIToken(db, plain, now.Add(31*24*time.Hour)); err != ErrNotFound {
+	if _, _, err := AuthenticateAPIToken(db, plain, now.Add(31*24*time.Hour)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected expired token rejected with ErrNotFound, got %v", err)
 	}
 
@@ -63,7 +64,7 @@ func TestStage18APITokensLifecycle(t *testing.T) {
 	if err := RevokeAPIToken(db, tok.ID, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := AuthenticateAPIToken(db, plain, now.Add(2*time.Hour)); err != ErrNotFound {
+	if _, _, err := AuthenticateAPIToken(db, plain, now.Add(2*time.Hour)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected revoked token rejected with ErrNotFound, got %v", err)
 	}
 

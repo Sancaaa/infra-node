@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -210,7 +211,7 @@ func TestStage16GitSyncedRepoScopedPlaybook(t *testing.T) {
 
 	escapeID := mkSrc("escape-src", "escape_pb", "playbooks/escape.yml")
 	want(t, a.do("POST", "/api/git/sources/"+itostr(escapeID)+"/sync", admin, nil), http.StatusBadRequest)
-	if _, err := store.GetPlaybook(a.s.db, "escape_pb"); err != store.ErrNotFound {
+	if _, err := store.GetPlaybook(a.s.db, "escape_pb"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("escape_pb should not be saved, err=%v", err)
 	}
 

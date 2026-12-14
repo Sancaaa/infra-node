@@ -208,7 +208,7 @@ func ListRuns(db *sql.DB, f RunListFilter) ([]RunRecord, error) {
 	}
 	query := `SELECT id, kind, action, target, target_meta_json, user_id, username, status, dry_run, tags, limit_expr, failed_hosts_json, summary, started_at, finished_at FROM runs`
 	if len(conds) > 0 {
-		query += ` WHERE ` + strings.Join(conds, ` AND `)
+		query += ` WHERE ` + strings.Join(conds, ` AND `) // #nosec G202 -- conds are fixed literals with parameterized placeholders
 	}
 	query += ` ORDER BY started_at DESC, rowid DESC LIMIT ?`
 	args = append(args, limit)

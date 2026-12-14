@@ -312,13 +312,13 @@ func TestRenderWritesThePlanAndTheManualVariablesWin(t *testing.T) {
 
 func TestYAMLParams(t *testing.T) {
 	cases := map[string]string{
-		yamlParam(true):                     "true",
-		yamlParam(false):                    "false",
-		yamlParam(8080):                     "8080",
-		yamlParam("a \"b\""):                `"a \"b\""`,
-		yamlParam([]string{}):               "[]",
-		yamlParam([]string{"a", "b c"}):     `["a", "b c"]`,
-		yamlParam([]string{`say "hi"`}):     `["say \"hi\""]`,
+		yamlParam(true):                 "true",
+		yamlParam(false):                "false",
+		yamlParam(8080):                 "8080",
+		yamlParam("a \"b\""):            `"a \"b\""`,
+		yamlParam([]string{}):           "[]",
+		yamlParam([]string{"a", "b c"}): `["a", "b c"]`,
+		yamlParam([]string{`say "hi"`}): `["say \"hi\""]`,
 	}
 	for got, want := range cases {
 		if got != want {

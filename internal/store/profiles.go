@@ -34,7 +34,7 @@ func GetProfile(db *sql.DB, scope string, id int64) ([]ansible.ProfileRole, erro
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT role, params FROM profile_roles WHERE `+column+` = ? ORDER BY id`, id)
+	rows, err := db.Query(`SELECT role, params FROM profile_roles WHERE `+column+` = ? ORDER BY id`, id) // #nosec G202 -- column comes from constant scopeColumns() ("group_id"|"host_id")
 	if err != nil {
 		return nil, fmt.Errorf("read the profile: %w", err)
 	}
@@ -78,7 +78,7 @@ func SetProfile(db *sql.DB, scope string, id int64, roles []ansible.ProfileRole)
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.Exec(`DELETE FROM profile_roles WHERE `+column+` = ?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM profile_roles WHERE `+column+` = ?`, id); err != nil { // #nosec G202 -- column comes from constant scopeColumns() ("group_id"|"host_id")
 		return fmt.Errorf("clear the profile: %w", err)
 	}
 	for _, pr := range roles {
@@ -86,7 +86,7 @@ func SetProfile(db *sql.DB, scope string, id int64, roles []ansible.ProfileRole)
 		if err != nil {
 			return fmt.Errorf("encode the parameters of %s: %w", pr.Role, err)
 		}
-		if _, err := tx.Exec(`INSERT INTO profile_roles (`+column+`, role, params) VALUES (?, ?, ?)`, id, pr.Role, string(params)); err != nil {
+		if _, err := tx.Exec(`INSERT INTO profile_roles (`+column+`, role, params) VALUES (?, ?, ?)`, id, pr.Role, string(params)); err != nil { // #nosec G202 -- column comes from constant scopeColumns() ("group_id"|"host_id")
 			return fmt.Errorf("store %s: %w", pr.Role, err)
 		}
 	}

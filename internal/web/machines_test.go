@@ -21,11 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
 	"infra-node/internal/remote"
 	"infra-node/internal/remote/remotetest"
 	"infra-node/internal/store"
 	"infra-node/internal/tf"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // A stand-in for terraform that reads the dashboard's generated
@@ -135,8 +136,8 @@ if [ "$cmd" = "plan" ]; then
     import_mem=$(cat .stub.import_mem)
   fi
 
-  awk -v nextfile="$next_file" -v rep="$replace_name" -v imp="$import_name" -v impid="$import_vmid" -v impmem="$import_mem" '
-    FNR == NR {
+  awk -v sf="$statefile" -v nextstate="$next_file" -v rep="$replace_name" -v imp="$import_name" -v impid="$import_vmid" -v impmem="$import_mem" '
+    FILENAME == sf {
       st_vmid[$1] = $2; st_node[$1] = $3; st_cores[$1] = $4; st_mem[$1] = $5; st_disk[$1] = $6; st_ip[$1] = $7
       if ($2 + 0 > maxid) maxid = $2 + 0
       next
@@ -145,7 +146,7 @@ if [ "$cmd" = "plan" ]; then
       name=$1; node=$2; cores=$3; mem=$4; disk=$5; ip=$6
       seen[name] = 1
       if (name == imp && impid != "") {
-        print name, impid, node, cores, mem, disk, ip >> nextfile
+        print name, impid, node, cores, mem, disk, ip >> nextstate
         if (impmem != "" && impmem != mem) {
           changes[++n] = sprintf("{\"address\":\"proxmox_virtual_environment_container.machine[\\\"%s\\\"]\",\"change\":{\"actions\":[\"update\"],\"before\":{\"memory\":[{\"dedicated\":%s}]},\"after\":{\"memory\":[{\"dedicated\":%s}]}}}", name, impmem, mem)
         }
@@ -153,11 +154,11 @@ if [ "$cmd" = "plan" ]; then
         if (maxid < 100) maxid = 100
         maxid++
         vmid = maxid
-        print name, vmid, node, cores, mem, disk, ip >> nextfile
+        print name, vmid, node, cores, mem, disk, ip >> nextstate
         changes[++n] = sprintf("{\"address\":\"proxmox_virtual_environment_container.machine[\\\"%s\\\"]\",\"change\":{\"actions\":[\"create\"],\"before\":null,\"after\":{\"node_name\":\"%s\",\"cpu\":[{\"cores\":%s}],\"memory\":[{\"dedicated\":%s}],\"disk\":[{\"size\":%s}]}}}", name, node, cores, mem, disk)
       } else {
         vmid = st_vmid[name]
-        print name, vmid, node, cores, mem, disk, ip >> nextfile
+        print name, vmid, node, cores, mem, disk, ip >> nextstate
         if (name == rep) {
           changes[++n] = sprintf("{\"address\":\"proxmox_virtual_environment_container.machine[\\\"%s\\\"]\",\"action_reason\":\"replace_by_request\",\"change\":{\"actions\":[\"delete\",\"create\"],\"before\":{\"memory\":[{\"dedicated\":%s}]},\"after\":{\"memory\":[{\"dedicated\":%s}]}}}", name, st_mem[name], mem)
         } else if (st_cores[name] != cores || st_mem[name] != mem || st_disk[name] != disk) {
@@ -315,9 +316,10 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 				if len(parts) == 3 && parts[1] == "status" {
 					vmid, _ := strconv.Atoi(parts[0])
 					fp.mu.Lock()
-					if parts[2] == "start" {
+					switch parts[2] {
+					case "start":
 						fp.states[vmid] = "running"
-					} else if parts[2] == "shutdown" || parts[2] == "stop" {
+					case "shutdown", "stop":
 						fp.states[vmid] = "stopped"
 					}
 					fp.mu.Unlock()
@@ -331,9 +333,10 @@ func startFakeProxmox(t *testing.T, tokenID, secret string) *fakeProxmox {
 				vmid, _ := strconv.Atoi(parts[0])
 				if len(parts) == 3 && parts[1] == "status" {
 					fp.mu.Lock()
-					if parts[2] == "start" {
+					switch parts[2] {
+					case "start":
 						fp.vmStates[vmid] = "running"
-					} else if parts[2] == "shutdown" || parts[2] == "stop" {
+					case "shutdown", "stop":
 						fp.vmStates[vmid] = "stopped"
 					}
 					fp.mu.Unlock()
@@ -702,6 +705,7 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(planRec.Body.Bytes(), &rmPlan)
 	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]any{
 		"plan_id":               rmPlan.Plan.ID,
+		"confirm_target":        "default",
 		"acknowledged_warnings": []string{"destroy confirmed"},
 	})
 	want(t, applyRec, http.StatusOK)
@@ -752,6 +756,7 @@ func TestMachinesCreateResizePowerAndRemoveEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(planRec.Body.Bytes(), &rebuildPlan)
 	applyRec = a.do("POST", "/api/terraform/apply", admin, map[string]any{
 		"plan_id":               rebuildPlan.Plan.ID,
+		"confirm_target":        "default",
 		"acknowledged_warnings": []string{"rebuild confirmed"},
 	})
 	want(t, applyRec, http.StatusOK)
@@ -1339,7 +1344,7 @@ func main() {
 							continue
 						}
 						go func(c ssh.Channel, in <-chan *ssh.Request) {
-							defer c.Close()
+							defer func() { _ = c.Close() }()
 							for req := range in {
 								if req.Type == "exec" {
 									if req.WantReply {
